@@ -290,6 +290,8 @@ impl SessionActor {
             self.late_turn_changes.clear();
         }
         let changes = changes.or(late);
+        let as_typed = slot.typed_input.as_ref().is_some_and(|typed| slot.last_model.as_ref().is_some_and(|last| last.iid == typed.iid));
+        let stays_carried = reclaimed.is_none() && !(as_typed && error.is_some());
         // A wait on the person the run ended in (its requests were just taken) closes with it.
         let ended_at = self.deps.clock.now_ms();
         slot.paused.close(ended_at);
@@ -390,12 +392,10 @@ impl SessionActor {
             self.accept_record(meta, Class::Normal, Display::None, Vec::new(), Vec::new());
         }
         // The reminders the turn carried (`ask-turn-settle.mjs:148-164`: deferred delta, workflow, settings, orchestration
-        // mode, working folder, setup): only an accepted turn tells them; a failed or interrupted one leaves them
-        // pending for the next turn.
+        // mode, working folder, setup): told where the message that carries them stays in the conversation, answered or not. A
+        // prompt put back as it was typed, or handed back, leaves them pending for the next turn.
         let carried = slot.notice.take();
-        if matches!(outcome, RunOutcome::Completed(_))
-            && let Some(change) = super::super::reminders::acknowledge(&self.projected.header, &carried, self.deps.clock.now_ms())
-        {
+        if stays_carried && let Some(change) = super::super::reminders::acknowledge(&self.projected.header, &carried, self.deps.clock.now_ms()) {
             let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) });
             self.accept_record(meta, Class::Normal, Display::None, Vec::new(), Vec::new());
         }
@@ -419,7 +419,6 @@ impl SessionActor {
                     (RunPhase::Failed, Some(Slot::Inline(serde_json::to_value(&error).expect("protocol types serialize"))))
                 }
             };
-            let completed = phase == RunPhase::Completed;
             let record = Record::Run(RunRecord { rid: id(turn.as_str()), phase, attribution: None, attempt: None, end: None, at: Some(at), op: None, detail });
             // The settle's stamps are accepted before the record that ends the turn: Node writes the session record before it
             // reports the turn finished, so a list read after `turn/completed` already shows the stamped activity.
@@ -436,9 +435,8 @@ impl SessionActor {
                 self.ended_drafts.insert(turn.as_str().to_owned(), (std::mem::take(&mut slot.journal), marks));
             }
             let mut effects: Vec<Effect> = prep_saved.map(Effect::ItemAck).into_iter().collect();
-            if completed {
-                effects.push(Effect::ItemAck(self.ingest_when_durable()));
-            }
+            // A failed or stopped turn's messages too: a compaction or clear may take them before a later turn ends.
+            effects.push(Effect::ItemAck(self.ingest_when_durable()));
             self.accept_record(record, Class::Control, Display::None, Vec::new(), effects);
             self.remove_draft_when_durable(turn.as_str(), None);
         }
@@ -661,26 +659,15 @@ impl SessionActor {
         self.outbox.end_unit();
     }
 
-    /// Today's `terminalSave.then(() => ingestSessionTurn(session))`: once the completed turn's
-    /// terminal record is durable, its model context goes to the session-search copy. A failed
+    /// Today's `terminalSave.then(() => ingestSessionTurn(session))`: once the ended turn's
+    /// terminal record is durable, the session-search copy takes what the session stored. A failed
     /// save ingests nothing.
     pub(super) fn ingest_when_durable(&self) -> oneshot::Sender<Result<(), RunError>> {
         let (tx, rx) = oneshot::channel();
-        let context = ModelContext {
-            store: self.deps.store.clone(),
-            sensitive: self.deps.sensitive.clone(),
-            lanes: self.deps.lanes,
-            thread: self.id.clone(),
-            input: mixdog_core_api::ids::ItemId::from(String::new()),
-        };
-        let header = self.projected.header.clone();
-        let search = self.deps.search.clone();
+        let (search, id) = (self.deps.search.clone(), self.id.clone());
         tokio::spawn(async move {
-            if !matches!(rx.await, Ok(Ok(()))) {
-                return;
-            }
-            if let Ok(rows) = context.read().await {
-                search.ingest_turn(&context.thread, &header, super::super::search_backfill::search_messages(rows));
+            if matches!(rx.await, Ok(Ok(()))) {
+                search.ingest_turn(&id);
             }
         });
         tx

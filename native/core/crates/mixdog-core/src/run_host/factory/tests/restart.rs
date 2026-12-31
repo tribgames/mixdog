@@ -1200,3 +1200,486 @@ async fn a_retried_prompt_is_in_the_next_turns_model_context_once() {
         .count();
     assert_eq!(transcript_prompts, 2, "the transcript keeps the failed prompt beside the retry's");
 }
+
+/// A provider whose second request is refused for good.
+struct RefusesSecond(Arc<Scripted>, std::sync::atomic::AtomicUsize);
+
+#[async_trait]
+impl ProviderAdapter for RefusesSecond {
+    fn release_send(&self, _: &str) {}
+    fn id(&self) -> &ProviderId {
+        self.0.id()
+    }
+    fn codec(&self) -> &dyn WireCodec {
+        self.0.codec()
+    }
+    fn retry_policy(&self) -> &RetryPolicy {
+        self.0.retry_policy()
+    }
+    fn keepalive(&self) -> &KeepaliveSchedule {
+        self.0.keepalive()
+    }
+    async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+        if self.1.fetch_add(1, Ordering::SeqCst) == 1 {
+            return Err(ProviderError::new(mixdog_core_api::domain::provider::ErrorKind::InvalidRequest, DeliveryState::NotSent));
+        }
+        self.0.attempt(request).await
+    }
+}
+
+/// A turn that told of a setting and was cut after a tool's output, by a failure or by the process dying, leaves its message in
+/// the conversation: the setting put back is told by the next request. One refused before any output told nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_cut_turn_told_is_taken_back_by_the_next_request() {
+    use mixdog_core_prompt::prompt::notice::{OwnedSections, stage_prompt_settings_notice};
+    #[derive(Debug, PartialEq)]
+    enum Cut {
+        BeforeOutput,
+        AfterOutput,
+        Crash,
+    }
+    for cut in [Cut::BeforeOutput, Cut::AfterOutput, Cut::Crash] {
+        let (blocked, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+        let tool = if cut == Cut::Crash { "blocker" } else { "echo" };
+        let first = scripted_rounds(vec![vec![tool_call("c1", tool), tool_use()]]);
+        let second = scripted_rounds(vec![answer_events("later")]);
+        let (rig, workspace) = (Rig::new(), tempfile::tempdir().unwrap());
+        let provider: Arc<dyn ProviderAdapter> = Arc::new(RefusesSecond(first, usize::from(cut == Cut::BeforeOutput).into()));
+        let blocker = Arc::new(Blocker(tool_spec("blocker", true), blocked.clone(), release.clone()));
+        let directory = restartable_with(&rig, &provider, workspace.path(), vec![blocker]);
+        let started = request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start");
+        let Reply::Subscribe(subscribe) = directory.request(started).await.expect("thread/start") else { panic!("thread/start subscribes") };
+        let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
+        let skills = |skills: &str| OwnedSections { skills: skills.into(), ..OwnedSections::default() };
+        let (off, on) = (skills("- tidy: x"), skills("- tidy: x\n- docx: y"));
+        let stage = async |handle: &Arc<mixdog_core_session::session::SessionHandle>, sections: &OwnedSections| {
+            let mut header = handle.live_header().header().as_ref().clone();
+            let unset: Vec<String> = header.keys().filter(|key| key.starts_with("promptSettings")).cloned().collect();
+            header.entry("promptSettings").or_insert_with(|| off.record());
+            stage_prompt_settings_notice(&mut header, sections, 1);
+            header.retain(|key, _| key.starts_with("promptSettings"));
+            let unset: Vec<String> = unset.into_iter().filter(|key| !header.contains_key(key)).collect();
+            let params = json!({ "threadId": id, "set": header, "unset": unset });
+            let patch = CoreRequest { method: Method("thread/header/patch"), params, op: None, ctx: CallContext::internal("test") };
+            handle.request(patch).await.expect("staged");
+        };
+
+        let handle = directory.handle(&id).expect("loaded");
+        stage(&handle, &on).await;
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
+        if cut == Cut::Crash {
+            tokio::time::timeout(Duration::from_secs(30), blocked.notified()).await.expect("the tool started");
+        } else {
+            let ended = || (ended_runs(&rig, &id) > 0 && !handle.turn_busy()).then_some(());
+            eventually_on_awaiting(|| "the failed turn's end".to_owned(), &[handle.stepped()], ended).await;
+        }
+
+        let next: Arc<dyn ProviderAdapter> = second.clone();
+        let resumed = restartable(&rig, &next, workspace.path());
+        let handle = resumed.open_handle(&id, &CallContext::internal("test")).await.expect("the thread reopens");
+        eventually_on_awaiting(|| "the reopen".to_owned(), &[handle.stepped()], || handle.recovered().then_some(())).await;
+        stage(&handle, &off).await;
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "again" } }), "op-2")).await.expect("turn/start");
+        let sent = || (!lock(&second.requests).is_empty() && !handle.turn_busy()).then_some(());
+        eventually_on_awaiting(|| "the next turn's end".to_owned(), &[handle.stepped()], sent).await;
+        let texts = super::effort::user_texts(&lock(&second.requests)[0]);
+        let (go, again) = (texts.first().expect("the cut prompt"), texts.last().expect("the next prompt"));
+        assert!(go.starts_with("go") && again.starts_with("again"), "{cut:?}: {texts:?}");
+        let told = cut != Cut::BeforeOutput;
+        assert_eq!((go.contains("Added: docx"), again.contains("Removed: docx")), (told, told), "{cut:?}: {texts:?}");
+        release.notify_one();
+    }
+}
+
+/// Takes the settings notice out of the message it keeps, as the session's compactor does ahead of a rebuilt prompt, each time it
+/// is `due`; `meanwhile` runs once as it compacts, before anything of it is saved.
+#[derive(Default)]
+struct StripsWhenDue {
+    due: AtomicBool,
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+#[async_trait]
+impl Compactor for StripsWhenDue {
+    fn estimate_tokens(&self, _: &[AgentMessage]) -> u64 {
+        if self.due.load(Ordering::SeqCst) { 1_000_000 } else { 10 }
+    }
+
+    async fn reduces(&self, _: &CompactRequest<'_>) -> bool {
+        self.due.load(Ordering::SeqCst)
+    }
+
+    async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
+        self.due.store(false, Ordering::SeqCst);
+        let mut row = mixdog_agent::message_row::row_of(request.messages.last().expect("the prompt"));
+        if let Some(suffix) = row.pointer("/meta/runtimeUserContext/suffix").and_then(Value::as_str).map(str::to_owned) {
+            let kept = mixdog_agent::compact::fresh::without_settings_notice(&suffix);
+            row["content"] = json!(row["content"].as_str().expect("text").replace(&suffix, &kept));
+            row["meta"]["runtimeUserContext"]["suffix"] = json!(kept);
+        }
+        let meanwhile = lock(&self.meanwhile).take();
+        if let Some(meanwhile) = meanwhile {
+            meanwhile();
+        }
+        let mut output = CompactsOnce::default().compact(request).await?;
+        *output.messages.last_mut().expect("the prompt") = mixdog_agent::message_row::message_of(&row).expect("a message");
+        Ok(output)
+    }
+}
+
+/// A session of turns that compact when `StripsWhenDue` is due, with `header`'s fields.
+async fn compacting_session(
+    rig: &Rig,
+    provider: &Arc<Scripted>,
+    workspace: &std::path::Path,
+    compactor: &Arc<StripsWhenDue>,
+    header: Value,
+) -> (SessionDirectory, ThreadId, Arc<mixdog_core_session::session::SessionHandle>) {
+    let mut deps = rig.deps_parts(rig.store.clone());
+    // Its rows name their message, by which a compaction's are the same items.
+    deps.transcript = Arc::new(mixdog_core_session::session::testing::RecordTranscript::new());
+    deps.runs = Arc::new(RunHostFactory::new(
+        mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
+        mixdog_tools::web::NativeSearchUsageSinks::new(),
+        Arc::new(Compacting {
+            inner: Parts { provider: provider.clone(), workspace: workspace.to_path_buf(), more: Vec::new(), settle: None, effort: None },
+            compactor: compactor.clone(),
+            settings: mixdog_agent::boundary::CompactSettings { auto: true, context_window: Some(100_000), token_calibration: 1.0, ..Default::default() },
+        }),
+    ));
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let started = request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start");
+    let Reply::Subscribe(subscribe) = directory.request(started).await.expect("thread/start") else { panic!("thread/start subscribes") };
+    let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
+    let handle = directory.handle(&id).expect("loaded");
+    let params = json!({ "threadId": id, "set": header });
+    let patch = CoreRequest { method: Method("thread/header/patch"), params, op: None, ctx: CallContext::internal("test") };
+    handle.request(patch).await.expect("the header");
+    (directory, id, handle)
+}
+
+async fn a_turn(rig: &Rig, id: &ThreadId, handle: &Arc<mixdog_core_session::session::SessionHandle>, op: &str, prompt: &str) {
+    let before = ended_runs(rig, id);
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": prompt } }), op)).await.expect("turn/start");
+    let ended = || (ended_runs(rig, id) > before && !handle.turn_busy()).then_some(());
+    eventually_on_awaiting(|| format!("the end of {prompt:?}"), &[&rig.store.committed, handle.stepped()], ended).await;
+}
+
+/// A compaction inside a turn takes the settings notice out of the turn's message: the turn's end does not count it as told, and
+/// the next turn tells it, once. Every other notice stays in the message, is sent with it and is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_compaction_took_out_of_the_turns_message_is_told_by_the_next() {
+    let notice = |head: &str| format!("<system-reminder>\n{head}\n</system-reminder>");
+    let settings = notice("Settings changed during this conversation; each section replaces the matching part of your system prompt.\n\n# Skills\nAdded: docx");
+    let header = json!({
+        "workflowSwitch": { "revision": 1, "from": { "name": "Team" }, "to": { "id": "solo", "name": "Solo" } },
+        "workflowOverlay": { "workflow": { "id": "solo" }, "content": notice("# Workflow Changed\nSolo.") },
+        "orchestrationModeSwitch": { "revision": 2, "to": "plan" },
+        "orchestrationModeOverlay": { "mode": "plan", "content": notice("# Orchestration Mode Changed\nPlan.") },
+        "promptSettingsNotice": { "revision": 3, "content": settings, "record": { "hashes": {}, "texts": {} }, "emitted": ["skills"], "fresh": ["skills"] },
+        "workspaceReroot": { "revision": 5, "seen": { "cwd": "/old" }, "target": { "cwd": "/new" } },
+        "pendingSetupNotice": { "revision": 4, "content": "SETUP-TEXT" },
+    });
+    let told = ["Workflow Changed", "Mode Changed", "Added: docx", "folder is now /new"];
+    let (rig, workspace, provider) = (Rig::new(), tempfile::tempdir().unwrap(), scripted(&["one", "two", "three"]));
+    let compactor = Arc::new(StripsWhenDue { due: true.into(), ..Default::default() });
+    let (_directory, id, handle) = compacting_session(&rig, &provider, workspace.path(), &compactor, header).await;
+    for (op, prompt) in [("op-1", "go"), ("op-2", "again"), ("op-3", "last")] {
+        a_turn(&rig, &id, &handle, op, prompt).await;
+    }
+    let sent: Vec<Vec<String>> = lock(&provider.requests).iter().map(|request| super::effort::user_texts(request)).collect();
+    assert!(sent[0].concat().contains("[summary]") && sent[0].concat().contains("SETUP-TEXT"), "{sent:?}");
+    for text in told {
+        let counts: Vec<usize> = sent.iter().map(|texts| texts.concat().matches(text).count()).collect();
+        let first = usize::from(text != "Added: docx");
+        assert_eq!(counts, [first, 1, 1], "{text}: {sent:?}");
+    }
+    assert_eq!(sent[2].concat().matches("SETUP-TEXT").count(), 1, "{sent:?}");
+}
+
+/// A compaction the disk refused leaves the conversation as it was, on disk and shown, and the turn says so; the next compacts it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_the_disk_refused_is_not_shown_done_and_the_next_one_works() {
+    let (rig, workspace, provider) = (Rig::new(), tempfile::tempdir().unwrap(), scripted(&["one", "three"]));
+    rig.compaction.text_books.store(true, Ordering::SeqCst);
+    let compactor = Arc::new(StripsWhenDue::default());
+    let header = json!({ "workspaceReroot": { "revision": 5, "seen": { "cwd": "/old" }, "target": { "cwd": "/new" } } });
+    let (directory, id, handle) =
+        compacting_session(&rig, &provider, workspace.path(), &compactor, json!({ "provider": "scripted", "model": "m", "contextWindow": 100_000 })).await;
+    a_turn(&rig, &id, &handle, "op-1", "first").await;
+    let patch =
+        CoreRequest { method: Method("thread/header/patch"), params: json!({ "threadId": id, "set": header }), op: None, ctx: CallContext::internal("test") };
+    handle.request(patch).await.expect("staged");
+
+    let count = || handle.live_header().header().get("compaction").and_then(|held| held.get("compactCount")).and_then(Value::as_u64).unwrap_or_default();
+    let compactions = || rig.store.records(&id).iter().filter(|(_, record)| matches!(record, Record::Compacted(_))).count();
+    let shown = || rig.feeds.frames(id.as_str()).iter().filter(|(_, _, params)| params["item"]["type"] == "contextCompaction").count();
+    let failing = rig.store.failing.clone();
+    *lock(&compactor.meanwhile) = Some(Box::new(move || *lock(&failing) = Some("disk full".into())));
+    compactor.due.store(true, Ordering::SeqCst);
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "second" } }), "op-2")).await.expect("turn/start");
+    eventually_on_awaiting(
+        || "the refused compaction's turn".to_owned(),
+        &[handle.stepped()],
+        || (lock(&rig.store.failing).is_some() && !handle.turn_busy()).then_some(()),
+    )
+    .await;
+    let frames = format!("{:?}", rig.feeds.frames(id.as_str()));
+    assert!(frames.contains("The compacted conversation could not be saved."), "the turn says so");
+    assert_eq!((count(), compactions(), shown()), (0, 0, 0));
+    assert_eq!(lock(&provider.requests).len(), 1, "nothing is sent of it");
+
+    *lock(&rig.store.failing) = None;
+    let context = format!("{:?}", directory.model_context(&id).read().await.expect("the context"));
+    assert!(context.contains("first") && context.contains("one") && !context.contains("[summary]"), "{context}");
+    compactor.due.store(true, Ordering::SeqCst);
+    a_turn(&rig, &id, &handle, "op-3", "third").await;
+    assert_eq!((count(), compactions(), shown()), (1, 1, 1));
+    assert!(format!("{:?}", lock(&provider.requests)[1].messages).contains("[summary]"));
+}
+
+/// What the store holds, the header counts and the clients were shown of a session's compactions.
+fn compactions(rig: &Rig, id: &ThreadId, handle: &mixdog_core_session::session::SessionHandle) -> (u64, usize, usize) {
+    let count = handle.live_header().header().get("compaction").and_then(|held| held.get("compactCount")).and_then(Value::as_u64).unwrap_or_default();
+    // A stopped turn's end restarts the context with a silent one.
+    let stored = rig.store.records(id).iter().filter(|(_, record)| matches!(record, Record::Compacted(record) if record.silent != Some(true))).count();
+    let shown = rig.feeds.frames(id.as_str()).iter().filter(|(_, _, params)| params["item"]["type"] == "contextCompaction").count();
+    (count, stored, shown)
+}
+
+/// A turn stopped while its compaction is being saved waits for the save and ends on what came of it: the compacted conversation,
+/// counted and shown, or the old one with no trace of a compaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_stopped_during_its_compactions_save_ends_on_what_was_saved() {
+    for stored in [true, false] {
+        let (rig, workspace, provider) = (Rig::new(), tempfile::tempdir().unwrap(), scripted(&["one", "three"]));
+        rig.compaction.text_books.store(true, Ordering::SeqCst);
+        let compactor = Arc::new(StripsWhenDue::default());
+        let route = json!({ "provider": "scripted", "model": "m", "contextWindow": 100_000 });
+        let (directory, id, handle) = compacting_session(&rig, &provider, workspace.path(), &compactor, route).await;
+        a_turn(&rig, &id, &handle, "op-1", "first").await;
+
+        let (arrived, go) = rig.store.hold_compaction(stored);
+        compactor.due.store(true, Ordering::SeqCst);
+        let started = handle
+            .request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "second" } }), "op-2"))
+            .await
+            .expect("turn/start");
+        let Reply::Value(started) = started else { panic!("turn/start answers a value") };
+        tokio::time::timeout(Duration::from_secs(30), arrived.notified()).await.expect("the save reached the store");
+        // A stop that keeps the prompt: one that hands it back takes the whole turn out, its compaction with it.
+        mixdog_core_api::RunControl::interrupt(&*handle, &TurnId::from(started["turnId"].as_str().expect("turn id")), Some(false)).expect("the stop");
+        go.send(()).expect("the store goes on");
+        eventually_on_awaiting(|| "the stopped turn's end".to_owned(), &[&rig.store.committed, handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+
+        let context = format!("{:?}", directory.model_context(&id).read().await.expect("the context"));
+        assert_eq!((context.contains("[summary]"), context.contains("one")), (stored, !stored), "{context}");
+        let once = usize::from(stored);
+        assert_eq!(compactions(&rig, &id, &handle), (once as u64, once, once), "stored={stored}");
+        a_turn(&rig, &id, &handle, "op-3", "third").await;
+        assert_eq!(compactions(&rig, &id, &handle), (once as u64, once, once), "stored={stored}: none is made again");
+        let sent = format!("{:?}", lock(&provider.requests).last().expect("asked").messages);
+        assert_eq!(sent.contains("[summary]"), stored, "{sent}");
+    }
+}
+
+/// The header changes stored for `id` that move the compaction's time, each with whether its write held the compacted rows.
+fn compaction_times(rig: &Rig, id: &ThreadId) -> Vec<(bool, Value)> {
+    let records = rig.store.records(id);
+    let mut ends = lock(&rig.store.thread_batches).iter().filter(|(thread, _)| thread == id).map(|(_, size)| *size).collect::<Vec<_>>();
+    ends.iter_mut().fold(0, |sum, size| {
+        *size += sum;
+        *size
+    });
+    let write_of = |at: usize| ends.partition_point(|end| *end <= at);
+    let mut out = Vec::new();
+    let mut held = Value::Null;
+    for (at, (_, record)) in records.iter().enumerate() {
+        let Record::Meta(mixdog_store::schema::record::MetaRecord { change: Slot::Inline(change), .. }) = record else { continue };
+        let Some(time) = change.set.get("compaction").map(|compaction| compaction["lastCompactAt"].clone()) else { continue };
+        if time != held {
+            let with_rows = records.iter().enumerate().any(|(row, (_, record))| matches!(record, Record::Compacted(_)) && write_of(row) == write_of(at));
+            out.push((with_rows, Value::Object(change.set.clone())));
+            held = time;
+        }
+    }
+    out
+}
+
+/// A compaction's time, count and context reading are stored with its rows, in the one write of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compactions_time_and_reading_are_stored_with_its_rows() {
+    let (rig, workspace, provider) = (Rig::new(), tempfile::tempdir().unwrap(), scripted(&["one", "two"]));
+    rig.compaction.text_books.store(true, Ordering::SeqCst);
+    let compactor = Arc::new(StripsWhenDue::default());
+    let route = json!({ "provider": "scripted", "model": "m", "contextWindow": 100_000 });
+    let (_directory, id, handle) = compacting_session(&rig, &provider, workspace.path(), &compactor, route).await;
+    a_turn(&rig, &id, &handle, "op-1", "first").await;
+    compactor.due.store(true, Ordering::SeqCst);
+    a_turn(&rig, &id, &handle, "op-2", "second").await;
+    let times = compaction_times(&rig, &id);
+    let [(true, stored)] = times.as_slice() else { panic!("one write, with the rows: {times:?}") };
+    assert!(stored["compaction"]["lastCompactAt"].is_number(), "{stored}");
+    assert_eq!(stored["compaction"]["compactCount"], json!(1), "{stored}");
+    assert!(stored["lastContextTokensStaleAfterCompact"] == json!(true) && stored["contextUsageSnapshot"].is_object(), "{stored}");
+}
+
+/// A stop during the save of a compaction made before the first request hands the prompt back, and the compaction with it: the
+/// conversation, the count, the time and the context reading are those from before the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_handed_back_with_its_prompt_is_not_counted() {
+    let (rig, workspace, provider) = (Rig::new(), tempfile::tempdir().unwrap(), scripted(&["one", "three"]));
+    rig.compaction.text_books.store(true, Ordering::SeqCst);
+    let compactor = Arc::new(StripsWhenDue::default());
+    let route = json!({ "provider": "scripted", "model": "m", "contextWindow": 100_000 });
+    let (directory, id, handle) = compacting_session(&rig, &provider, workspace.path(), &compactor, route).await;
+    a_turn(&rig, &id, &handle, "op-1", "first").await;
+    let reading = || {
+        let header = handle.live_header().header();
+        let compaction = header.get("compaction").cloned().unwrap_or_default();
+        let read = ["lastContextTokens", "contextUsageSnapshot", "contextPressureBaselineTokens", "compactionFoldPending"].map(|key| header.get(key).cloned());
+        (compaction["compactCount"].as_u64().unwrap_or_default(), compaction["lastCompactAt"].clone(), compaction["lastChangedAt"].clone(), read)
+    };
+    let before = reading();
+    let context = || async { format!("{:?}", directory.model_context(&id).read().await.expect("the context")) };
+    let conversation = context().await;
+
+    let (arrived, go) = rig.store.hold_record(|record| matches!(record, Record::Compacted(_)));
+    compactor.due.store(true, Ordering::SeqCst);
+    let started =
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "second" } }), "op-2")).await.expect("turn/start");
+    let Reply::Value(started) = started else { panic!("turn/start answers a value") };
+    tokio::time::timeout(Duration::from_secs(30), arrived.notified()).await.expect("the save reached the store");
+    mixdog_core_api::RunControl::interrupt(&*handle, &TurnId::from(started["turnId"].as_str().expect("turn id")), Some(true)).expect("the stop");
+    go.send(()).expect("the store goes on");
+    eventually_on_awaiting(|| "the stopped turn's end".to_owned(), &[&rig.store.committed, handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+
+    assert_eq!(compactions(&rig, &id, &handle).1, 1, "it was stored");
+    assert_eq!(context().await, conversation);
+    assert_eq!(reading(), before);
+    assert_eq!(before.0, 0);
+}
+
+/// A compaction whose write ended with its outcome unknown is held as any record is: the run goes on from it, it is counted and
+/// shown, no failure is told, and the next turn makes no other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_of_unknown_outcome_is_the_one_everything_goes_on_from() {
+    let (rig, workspace, provider) = (Rig::new(), tempfile::tempdir().unwrap(), scripted(&["one", "two", "three"]));
+    rig.compaction.text_books.store(true, Ordering::SeqCst);
+    let compactor = Arc::new(StripsWhenDue::default());
+    let route = json!({ "provider": "scripted", "model": "m", "contextWindow": 100_000 });
+    let (directory, id, handle) = compacting_session(&rig, &provider, workspace.path(), &compactor, route).await;
+    a_turn(&rig, &id, &handle, "op-1", "first").await;
+    let unknown = rig.store.indeterminate_next.clone();
+    *lock(&compactor.meanwhile) = Some(Box::new(move || unknown.store(true, Ordering::SeqCst)));
+    compactor.due.store(true, Ordering::SeqCst);
+    for (op, prompt) in [("op-2", "second"), ("op-3", "third")] {
+        a_turn(&rig, &id, &handle, op, prompt).await;
+        assert_eq!(compactions(&rig, &id, &handle), (1, 1, 1), "{prompt}");
+        assert!(format!("{:?}", lock(&provider.requests).last().expect("asked").messages).contains("[summary]"), "{prompt}");
+    }
+    assert!(!format!("{:?}", rig.feeds.frames(id.as_str())).contains("could not be saved"));
+    let context = format!("{:?}", directory.model_context(&id).read().await.expect("the context"));
+    assert!(context.contains("[summary]") && context.contains("third"), "{context}");
+}
+
+/// What a compaction inside a turn takes out of the context stays in the session search, however the turn ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_compaction_takes_out_inside_a_turn_is_searchable() {
+    for stopped in [false, true] {
+        let spec = |name: &str| ToolSpec {
+            name: name.into(),
+            title: None,
+            trigger: None,
+            public: true,
+            aliases: Vec::new(),
+            description: name.into(),
+            input_schema: json!({ "type": "object" }),
+            annotations: ToolAnnotations { read_only_hint: Some(true), idempotent_hint: Some(true), ..ToolAnnotations::default() },
+            parallel_safe: true,
+            exclusive_with: Vec::new(),
+        };
+        let (blocked, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+        let call = |id: &str, name: &str| {
+            StreamEvent::ToolCallDone(ToolCall { id: id.into(), name: name.into(), arguments: json!({ "round": 1 }), native_type: None })
+        };
+        let last = if stopped {
+            vec![call("h", "holder"), tool_use()]
+        } else {
+            vec![StreamEvent::TextDelta("all done".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }]
+        };
+        let provider = scripted_rounds(vec![vec![StreamEvent::TextDelta("looking".into()), call("c", "quick"), tool_use()], last]);
+        let (rig, workspace) = (Rig::new(), tempfile::tempdir().unwrap());
+        let data = tempfile::tempdir().expect("data dir");
+        let threads = search_store(data.path()).await;
+        let mut deps = rig.deps_parts(threads.clone());
+        deps.runs = Arc::new(RunHostFactory::new(
+            mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
+            mixdog_tools::web::NativeSearchUsageSinks::new(),
+            Arc::new(Compacting {
+                inner: Parts {
+                    provider,
+                    workspace: workspace.path().to_path_buf(),
+                    more: vec![Arc::new(Blocker(spec("holder"), blocked.clone(), release.clone())), Arc::new(Quick(spec("quick")))],
+                    settle: None,
+                    effort: None,
+                },
+                compactor: Arc::new(CompactsAfterAResult::default()),
+                settings: mixdog_agent::boundary::CompactSettings { auto: true, context_window: Some(1_000), token_calibration: 1.0, ..Default::default() },
+            }),
+        ));
+        let directory = SessionDirectory::new(Arc::new(deps));
+        let reply = directory
+            .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
+            .await
+            .expect("thread/start");
+        let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
+        let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
+        let handle = directory.handle(&id).expect("loaded");
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
+        if stopped {
+            tokio::time::timeout(Duration::from_secs(30), blocked.notified()).await.expect("the held call started within 30 s");
+            handle
+                .stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx: CallContext::internal("test") })
+                .await
+                .expect("stopped");
+        }
+        eventually_on_awaiting(|| "the turn's end".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+        let expected: &[&str] = if stopped { &["go", "looking"] } else { &["go", "looking", "all done"] };
+        searched(&threads, &id, expected).await;
+    }
+}
+
+/// A prompt a hook refused stays out of the session search: what its turn stored says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_prompt_is_not_searchable() {
+    use mixdog_core_session::session::lifecycle_hooks::PromptVerdict;
+    let done = |text: &str| {
+        vec![StreamEvent::TextDelta(text.into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }]
+    };
+    let hooks = Arc::new(TurnHooks::default());
+    let (rig, workspace, data) = (Rig::new(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let threads = search_store(data.path()).await;
+    let mut deps = rig.deps_parts(threads.clone());
+    deps.lifecycle = hooks.clone();
+    let provider = scripted_rounds(vec![done("ok"), done("later")]);
+    deps.runs = Arc::new(RunHostFactory::new(
+        mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
+        mixdog_tools::web::NativeSearchUsageSinks::new(),
+        Arc::new(Parts { provider, workspace: workspace.path().to_path_buf(), more: Vec::new(), settle: None, effort: None }),
+    ));
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let reply = directory
+        .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
+        .await
+        .expect("thread/start");
+    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
+    let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
+    let handle = directory.handle(&id).expect("loaded");
+    for (op, prompt, blocked) in [("op-1", "go", false), ("op-2", "forbidden", true), ("op-3", "third", false)] {
+        *lock(&hooks.verdict) = PromptVerdict { blocked, reason: Some("not now".to_owned()), context: Vec::new() };
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": prompt } }), op)).await.expect("turn/start");
+        eventually_on_awaiting(|| "the turn's end".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+    }
+    searched(&threads, &id, &["go", "ok", "third", "later"]).await;
+}

@@ -496,7 +496,7 @@ fn publish_with(root: &Path, discovery: &Discovery, replace: &dyn Fn(&Path, &Pat
 /// no file names one: the lock's holder has not published yet, or the file is a dead core's.
 pub fn running_core_pid() -> Option<u32> {
     let core = mixdog_app_server_client::discovery::Discovery::read(&path(&runtime_root())).ok()?;
-    running_core(core.pid, &core.core.process_start_time, core.core.control.port).map_or(true, |found| found.is_some()).then_some(core.pid)
+    (!matches!(running_core(core.pid, &core.core.process_start_time, core.core.control.port), Ok(None))).then_some(core.pid)
 }
 
 /// Node watched-file-cache.mjs uses a 50 ms reload debounce, not a polling clock.

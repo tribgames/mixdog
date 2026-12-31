@@ -131,6 +131,7 @@ impl ConfigRunSeams {
         let mut settings = CompactSettings {
             auto,
             agent_owner,
+            prompt_rebuilt: super::prompt_session::rebuilds_prompt(header),
             token_calibration: token_calibration(header.get("provider"), &|name| (self.env)(name)),
             ..CompactSettings::default()
         };

@@ -13,6 +13,7 @@ use mixdog_agent::handed::Handed;
 use mixdog_agent::offload::Artifact;
 use mixdog_agent::offload::ArtifactStore;
 use mixdog_agent::offload::OFFLOAD_PREFIX;
+use mixdog_agent::offload::without_view_lines;
 use mixdog_ai::providers::file_text;
 #[cfg(any(test, feature = "test-support"))]
 use mixdog_core_api::domain::ext::FittedToolImage;
@@ -316,6 +317,7 @@ fn offload_preview(text: &str, preview_budget: usize) -> Option<String> {
     {
         tail = &tail[cut + 1..];
     }
+    let tail = without_view_lines(text, text.len() - tail.len());
     Some(format!("{head}\n... [preview middle omitted] ...\n{tail}"))
 }
 
@@ -920,6 +922,15 @@ mod tests {
             let path = "C:/tmp/artifacts/preview.txt".to_owned();
             Some(mixdog_agent::offload::Artifact { display_path: path.clone(), path, lines: content.lines().count(), sha256: "0".repeat(64) })
         }
+    }
+
+    /// Rows the preview leaves out would else be edited by number under the view named below them.
+    #[test]
+    fn a_preview_names_no_view_in_its_tail() {
+        let rows = (1..=400).map(|n| format!("{n}\trow {n}")).collect::<Vec<_>>().join("\n");
+        let text = format!("[src/a.rs#0A1B2C3D]\n{rows}\n[src/b.rs#4E5F6071]\nlast line");
+        let preview = offload_preview(&text, 512).expect("a preview");
+        assert!(preview.starts_with("[src/a.rs#0A1B2C3D]") && preview.ends_with("last line") && !preview.contains("src/b.rs"), "{preview}");
     }
 
     #[tokio::test]

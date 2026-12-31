@@ -854,10 +854,6 @@ impl SensitiveValues for SensitiveStore {
     fn redact_message(&self, session_id: &str, message: &Value) -> Value {
         SensitiveStore::redact_message(self, session_id, message)
     }
-
-    fn redact_text(&self, session_id: &str, text: &str) -> String {
-        SensitiveStore::redact_text(self, session_id, text)
-    }
 }
 
 #[cfg(test)]

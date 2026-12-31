@@ -691,6 +691,14 @@ pub trait TranscriptSink: Send + Sync {
     /// model context and `rewrite` what the pass took out of it.
     fn replace(&self, messages: &[AgentMessage], rewrite: &Rewrite);
 
+    /// A compaction makes `messages` the model context: whether the owner's store holds it. The run goes on from them only
+    /// then; `false` leaves the owner as it was. Not cancel-safe: once handed over its outcome is waited for, past the run's
+    /// abort too. `pass` is the finished pass, whose time and reading the owner stores with the messages.
+    async fn compacted(&self, messages: &[AgentMessage], rewrite: &Rewrite, _pass: Box<CompactPass>) -> bool {
+        self.replace(messages, rewrite);
+        self.replaced().await
+    }
+
     /// How many times calls have left the session's model context, as the session counts them
     /// (`mixdog_protocol::tool_call_ids::distinct_id`); 0 for a sink with no session behind it.
     fn call_epoch(&self) -> u64 {

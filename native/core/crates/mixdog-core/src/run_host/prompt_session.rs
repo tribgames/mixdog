@@ -21,24 +21,27 @@ use sha2::Sha256;
 
 use crate::run_host::rules::LeadPart;
 use crate::run_host::rules::ProjectInstructionPart;
+use crate::run_host::rules::RuleReader;
 use crate::run_host::rules::build_agent_role_content;
 use crate::run_host::rules::build_base_rules;
 use crate::run_host::rules::build_lead_role_content;
 use crate::run_host::rules::build_mixy_role_content;
 use crate::run_host::rules::build_project_instruction_parts;
-use crate::run_host::rules::custom_rule_files;
 use crate::run_host::rules::format_project_instructions;
 use crate::run_host::rules::project_instruction_files;
 use crate::run_host::rules::read_base_rule_files;
 use crate::run_host::rules::read_harness_meta_files;
 use crate::run_host::rules::read_project_instruction_files;
 use crate::run_host::rules::read_role_rule_files;
+use crate::run_host::rules::read_rule_section_files;
 use crate::run_host::rules::reorder_role_slices;
+use crate::run_host::rules::rule_sections;
 use crate::run_host::rules_lead::LeadPaths;
 use crate::run_host::rules_lead::build_lead_language;
 use crate::run_host::rules_lead::build_lead_language_content;
 use crate::run_host::rules_lead::build_lead_meta_content;
 use crate::run_host::rules_lead::read_lead_files;
+use crate::run_host::rules_lead::user_common;
 use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
 use mixdog_core_prompt::prompt::blocks::SystemBlocks;
 use mixdog_core_prompt::prompt::compose::PART_SEPARATOR;
@@ -82,9 +85,8 @@ pub fn read_session_prompt_sections_files(input: &SessionPromptInput, paths: &Pr
         if base {
             read_base_rule_files(files, root, data_dir);
             read_role_rule_files(files, root, data_dir, input.owner_is_agent, plan.agent_mode && plan.mixy);
-        } else {
-            custom_rule_files(files, data_dir);
         }
+        read_rule_section_files(files, root, data_dir, &rule_reader(input, &plan));
     }
     if plan.include_project_instructions {
         read_project_instruction_files(files, data_dir, input.project_id, input.cwd);
@@ -306,6 +308,11 @@ impl SessionPrompt {
     }
 }
 
+/// Whether a compaction rebuilds the prompt of the session of `header`: one that names what it was composed from.
+pub(crate) fn rebuilds_prompt(header: &Header) -> bool {
+    header.get("promptIdentity").is_some_and(Value::is_object)
+}
+
 /// `scratchEnvironmentLine(sessionId)`.
 pub fn scratch_environment_line(session_id: &str, owner_is_agent: bool, sources: &dyn PromptSources) -> String {
     sources.scratch_dir(session_id).filter(|dir| !dir.is_empty()).map_or_else(String::new, |dir| {
@@ -473,6 +480,17 @@ fn role_fields(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths,
     RoleFields { role_rules, identity_context, mixy_rules, skip_role_catalog: plan.skip_role_catalog, skip_persona: plan.skip_role_catalog }
 }
 
+fn rule_reader<'a>(input: &SessionPromptInput<'a>, plan: &Plan<'_>) -> RuleReader<'a> {
+    RuleReader {
+        omit_tools: input.rule_omit_tools,
+        allow_tools: input.allow_tools,
+        owner_is_agent: input.owner_is_agent,
+        bot_mode: plan.agent_mode,
+        include_lead_brief: !input.delegation_free,
+        mixy: plan.agent_mode && plan.mixy,
+    }
+}
+
 /// The rules a prompt carries: BP1's and the role's.
 struct Rules {
     base: String,
@@ -559,12 +577,17 @@ fn sections_of(
     } else {
         Value::Null
     };
+    let (custom_rules, shipped_rules) =
+        if plan.skip_rules { Default::default() } else { rule_sections(paths.files, paths.plugin_root, paths.data_dir, &rule_reader(input, plan)) };
+    let style_common = if lead_only && include_style { user_common(&lead_paths) } else { None };
+    let style_common = style_common.map(|(path, text)| format!("## {}\n\n{text}", path.display())).unwrap_or_default();
     OwnedSections {
         meta: meta_context,
         // A delegated worker gets no workflow pack (owner-approved difference from Node, B-12): its own rules carry the approval policy.
         workflow: part(input.workflow_context).to_owned(),
         workflow_id: part(input.workflow_id).to_owned(),
         workflow_name: None,
+        workflow_file: String::new(),
         orchestration: if coding_lead { input.orchestration_context.to_owned() } else { String::new() },
         orchestration_mode: if coding_lead { input.orchestration_mode.to_owned() } else { String::new() },
         skills: input.skill_manifest.to_owned(),
@@ -574,7 +597,9 @@ fn sections_of(
         instruction_files_mode: sources.instruction_files_mode(plan.config_mode),
         response_language,
         project_instructions: render_files("projectInstructions", &project_instruction_files(paths.data_dir, project)),
-        custom_rules: if plan.skip_rules { String::new() } else { render_files("customRules", &custom_rule_files(paths.files, paths.data_dir)) },
+        custom_rules,
+        shipped_rules,
+        style_common,
         agent_profile: plan.profile().map(|agent| sources.agent_profile_files(agent)).unwrap_or_default(),
         base_revision,
     }

@@ -26,6 +26,7 @@ use mixdog_core_prompt::prompt::blocks::SystemBlocks;
 use mixdog_core_session::session::EmptyToolSurface;
 use mixdog_core_session::session::NewThreadTools;
 use mixdog_core_session::session::agent_registry::LiveSessions;
+use mixdog_core_session::session::reminders::{MCP_INTRODUCED_KEYS, WORKSPACE_SLICES};
 use mixdog_core_session::session::session_options::LEAD_DISALLOWED_TOOLS;
 use mixdog_core_session::session::session_options::write_lead_record;
 use mixdog_core_session::session::thread_settings::has_conversation_messages;
@@ -133,8 +134,12 @@ use super::workflow_surface::denials::live_denied_tools as denials_live_denied;
 use super::workflow_surface::denials::reaction_disabled;
 use super::workflow_surface::session_class;
 use mixdog_core_prompt::prompt::notice::OwnedSections;
+use mixdog_core_prompt::prompt::notice::keep_told;
 use mixdog_core_prompt::prompt::notice::note_presented;
+use mixdog_core_prompt::prompt::notice::note_told_by;
+use mixdog_core_prompt::prompt::notice::reread_told;
 use mixdog_core_prompt::prompt::notice::stage_prompt_settings_notice;
+use mixdog_core_prompt::prompt::notice::told_unrecorded;
 
 type HiddenAgentLookup = dyn Fn(Option<&str>) -> bool + Send + Sync;
 /// A tool as the session layer holds it (Node's tool object): its definition, with `name`, `title`,
@@ -977,13 +982,15 @@ impl LeadSurfaceHost {
             settle_reroot(&mut session, None);
             let sections = composed.sections.clone();
             land_prompt(&mut session, composed, &model)?;
-            note_presented(session.as_object_mut().expect("session object"), &sections);
+            let map = session.as_object_mut().expect("session object");
+            note_presented(map, &sections);
         }
         let map = session.as_object_mut().expect("session object");
         map.shift_remove("messages");
         // No `load_tool` result of this thread carries a server's instructions: a fork's were its source's.
-        map.shift_remove("mcpInstructionsAnnounced");
-        map.shift_remove("mcpInstructionHashes");
+        for key in MCP_INTRODUCED_KEYS {
+            map.shift_remove(key);
+        }
         // Stamp provenance from the unmodified header's prior denials and `snap` before staging so
         // newly disabled harness tools are owned without adopting pre-existing independent denials.
         let independent = reconciled_independent_denials(header, &snap.feature_only, snap.class, &target.summary, owner_is_agent);
@@ -1053,7 +1060,7 @@ impl LeadSurfaceHost {
     /// tools follow the live gates (`stageToolAvailability`) without touching its prefix. What moved,
     /// if anything; the header is written only when it changed.
     pub async fn stage_gates(&self, thread: &ThreadId) -> Result<Staged, CoreError> {
-        self.stage(thread, true, None).await
+        self.stage(thread, false, true, None).await
     }
 
     /// The chooser can already hold the next turn's pick. Compose for the seated route.
@@ -1222,9 +1229,11 @@ impl LeadSurfaceHost {
         }
         note_presented(&mut next, &composed.sections);
         // The compaction took the `load_tool` results that carried the servers' instructions.
-        if matches!(point, FoldPoint::Compacted) || sent_list::compaction_unsent(header) {
-            next.shift_remove("mcpInstructionsAnnounced");
-            next.shift_remove("mcpInstructionHashes");
+        let compacted = matches!(point, FoldPoint::Compacted) || sent_list::compaction_unsent(header);
+        if compacted {
+            for key in MCP_INTRODUCED_KEYS {
+                next.shift_remove(key);
+            }
         }
         sent_list::drop_told_by_list(&mut next);
         sent_list::stamp_front(&mut next);
@@ -1237,6 +1246,12 @@ impl LeadSurfaceHost {
         } else {
             self.mark_moved(header, &mut next, point);
         }
+        if !compacted {
+            keep_told(header, &mut next);
+            stage_prompt_settings_notice(&mut next, &composed.sections, s.clock.now_ms());
+        } else {
+            reread_told(header, &mut next);
+        }
         // The compaction this fold answers is no longer unsent: its parked intent would fold the next turn start again.
         if matches!(point, FoldPoint::Compacted) && sent_list::compaction_unsent(&next) {
             next.shift_remove("pendingCacheBreakIntent");
@@ -1244,13 +1259,17 @@ impl LeadSurfaceHost {
         Ok((next, moved))
     }
 
-    async fn stage(&self, thread: &ThreadId, tools: bool, notice: Option<&OwnedSections>) -> Result<Staged, CoreError> {
+    /// `resumed`: this process has not reconciled the thread yet.
+    async fn stage(&self, thread: &ThreadId, resumed: bool, tools: bool, notice: Option<&OwnedSections>) -> Result<Staged, CoreError> {
         let s = &self.sources;
         loop {
             let header = s.threads.header(thread).await.map_err(|error| port(thread, error))?;
             let mut next = header.clone();
             let connectors = stage_connector_availability(&mut next, thread, s.connectors.as_ref(), s.clock.now_ms());
             if let Some(sections) = notice {
+                if told_unrecorded(&next, resumed) {
+                    note_told_by(&mut next, &s.messages.messages(thread).await.map_err(|error| port(thread, error))?);
+                }
                 let changed = stage_prompt_settings_notice(&mut next, sections, s.clock.now_ms());
                 if !changed.is_empty() {
                     next.insert("promptFoldPending".to_owned(), Value::Bool(true));
@@ -1303,7 +1322,7 @@ impl LeadSurfaceHost {
         let (composed, _) = self.composed(thread, &own).await?;
         composed.write(&mut own);
         let presented = super::prompt_session::presented_workspace_of(&own);
-        for slice in ["environmentContext", "coreMemoryContext", "instructionFilesContext"] {
+        for slice in WORKSPACE_SLICES {
             header[WORKSPACE_REROOT]["target"][slice] = presented[slice].clone();
         }
         Ok(header)
@@ -1561,7 +1580,7 @@ impl TurnSettings for LeadSurfaceHost {
             self.applied_to(thread).as_ref() == Some(&key) && !truthy(header.get("promptSettingsRecheck")) && !truthy(header.get("harnessFoldPending"));
         // A thread this process did not reconcile yet may come from another build.
         let resumed = self.applied_to(thread).is_none();
-        let staged = self.stage(thread, !unchanged, sections.as_ref().filter(|_| !unchanged)).await.map_err(described)?;
+        let staged = self.stage(thread, resumed, !unchanged, sections.as_ref().filter(|_| !unchanged)).await.map_err(described)?;
         let owed = sent_list::owed(&header) | self.stage_list(thread, resumed, &header, &staged).await.map_err(described)?;
         // After the gates: a tool opened since the compaction is in the catalog the fold builds from.
         if identity {
@@ -1963,6 +1982,9 @@ impl EmptyToolSurface for LeadSurfaceHost {
         }
         if request_prefix(&header) != request_prefix(&next) {
             next.insert("thinkingRebindPending".into(), Value::Bool(true));
+        }
+        if sent_list::was_sent(&header) && !sent_list::compaction_unsent(&header) {
+            keep_told(&header, &mut next);
         }
         Ok(next)
     }

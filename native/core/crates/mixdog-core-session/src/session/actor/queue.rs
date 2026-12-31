@@ -170,11 +170,15 @@ impl SessionActor {
         // The drained entry's `transcriptMeta` starts the turn (`beginTurn`): a bot's message keeps its sender and chain when the
         // process that queued it (and its in-memory start) is gone.
         let mut body = self.deps.transcript.user_message(&input, originals_missing);
+        // The turn starts when the queue drains; the message was sent when it was queued.
+        if let (Some(meta), Some(at)) = (body.pointer_mut("/meta/transcript").and_then(Value::as_object_mut), pending::submitted_at(&next.entry)) {
+            meta.entry("at").or_insert_with(|| json!(at));
+        }
         if pending::typed_entry(&next.entry) {
             pending::record_typed(&mut body);
         }
         if let Some(meta) = pending::steered_meta(&next.entry) {
-            for key in ["sender", "fromAgent", "fromSession", "fromName", "hop", "botChain", "roomRow"] {
+            for key in ["sender", "fromAgent", "fromSession", "fromName", "hop", "botChain", "roomRow", "goalEntry"] {
                 if let Some(value) = meta.get(key) {
                     body["meta"]["transcript"][key] = value.clone();
                 }

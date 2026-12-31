@@ -312,16 +312,15 @@ async fn a_read_before_a_cancelled_jobs_report_does_not_stand_for_it() {
             ..NewJob::default()
         })
         .unwrap();
-    board.set_report_appendix("t1", Arc::new(|_: Option<&str>| "Todo steps left open:\n- tests".to_owned()));
     board.cancel("t1", "stopped", CancelNotice::Default);
     assert!(AgentTasks::reports_later(&board, "t1"));
-    assert_eq!(board.report_read("t1", "lead"), None);
+    assert!(!board.report_read("t1", "lead"));
     board.settle_cancelled("t1", Some(TaskResult::Content("partial".into())));
     let (id, _reply) = mixdog_rt::time::timeout(BEFORE_THE_GRACE, rx.recv()).await.expect("the report goes out").unwrap();
     assert_eq!(id, "t1");
-    assert_eq!((board.report_read("t1", "lead").as_deref(), board.report_read("t1", "other")), (Some("Todo steps left open:\n- tests"), None));
+    assert_eq!((board.report_read("t1", "lead"), board.report_read("t1", "other")), (true, false));
     let view = AgentTasks::view(&board, &ThreadId::from("lead"), "t1").expect("the owner's row");
-    assert!(view.text.ends_with("\n\npartial\n\nTodo steps left open:\n- tests") && !view.head.contains("partial"), "{}", view.text);
+    assert!(view.text.ends_with("\n\npartial") && !view.head.contains("partial"), "{}", view.text);
     assert!(!AgentTasks::reports_later(&board, "t1"));
 }
 

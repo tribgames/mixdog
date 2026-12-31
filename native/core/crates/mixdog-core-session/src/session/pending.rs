@@ -191,6 +191,13 @@ pub(crate) fn steered_meta(entry: &Value) -> Option<Value> {
         let fields = meta.get_or_insert_with(|| Value::Object(Default::default())).as_object_mut().expect("an object");
         fields.insert(mixdog_agent::message_row::TYPED.into(), Value::Bool(true));
     }
+    // The runtime's own prompt (a Goal's, every `isMeta` entry) is stored as any steered one; memory keeps it out by
+    // this. Its deadline warning has a user prompt's mode, so it is named here.
+    let goal = super::goal_lane::is_goal_entry(entry);
+    if goal || entry.get("isMeta") == Some(&Value::Bool(true)) {
+        let fields = meta.get_or_insert_with(|| Value::Object(Default::default())).as_object_mut().expect("an object");
+        fields.insert("goalEntry".into(), if goal { entry["mode"].clone() } else { Value::from("goal-warning") });
+    }
     meta
 }
 
@@ -221,9 +228,10 @@ fn client_submission(entry: &Value) -> Option<&str> {
     entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty())
 }
 
-/// When the client sent the entry (`options.submittedAt`), which its row is stamped with as a turn-start row is.
-fn submitted_at(entry: &Value) -> Option<i64> {
-    entry.pointer("/options/submittedAt").and_then(Value::as_i64)
+/// When the entry was sent: the client's own `options.submittedAt`, else when it was queued. Its row is stamped with
+/// it as a turn-start row is.
+pub(crate) fn submitted_at(entry: &Value) -> Option<i64> {
+    entry.pointer("/options/submittedAt").and_then(Value::as_i64).or_else(|| entry.get("enqueuedAt").and_then(Value::as_i64))
 }
 
 /// The `transcriptMeta` of the steering inputs [`groups`] makes of `entries`, in the same order:
@@ -470,8 +478,14 @@ mod tests {
         for other in [json!({ "mode": "pending-resume" }), json!({ "mode": super::super::goal_lane::CONTINUATION_MODE }), json!({ "isMeta": true })] {
             let mut entry = json!({ "message": "x", "options": { "clientSubmissionId": "sub-3" } });
             entry.as_object_mut().unwrap().extend(other.as_object().unwrap().clone());
-            assert_eq!(meta(&steered(id("q4"), &entry)), None, "{entry}");
-            assert_eq!(meta(&groups(&[(id("q4"), entry)])[0]), None);
+            // A runtime's entry says only which of its prompts it is.
+            let expected = if super::super::goal_lane::is_goal_entry(&entry) {
+                Some(json!({ "goalEntry": entry["mode"] }))
+            } else {
+                (entry["isMeta"] == true).then(|| json!({ "goalEntry": "goal-warning" }))
+            };
+            assert_eq!(meta(&steered(id("q4"), &entry)), expected, "{entry}");
+            assert_eq!(meta(&groups(&[(id("q4"), entry)])[0]), expected);
         }
         // A `transcriptMeta` that claims the entry was typed (a sender's own meta) claims nothing: only the admission records it.
         let claimed = json!({ "message": "x", "transcriptMeta": { "typed": true, "hop": 1 } });
@@ -480,6 +494,13 @@ mod tests {
         let spaced = json!({ "message": "a", "options": { "clientSubmissionId": " sub-4 " }, "transcriptMeta": { "clientSubmissionId": "stale" } });
         let input = steered(id("q5"), &spaced);
         assert_eq!((meta(&input), input.queued_ids), (Some(json!({ "clientSubmissionId": " sub-4 " })), vec![id(" sub-4 ")]));
+    }
+
+    #[test]
+    fn a_goals_deadline_warning_is_kept_out_of_memory() {
+        let warning = super::super::goal_lane::warning_entry("wrap up now", &Default::default(), 1);
+        let row = injected_row(steered(id("q1"), &warning));
+        assert!(mixdog_services::memory::ingest_shape::should_exclude_ingest_message(&row), "{row}");
     }
 
     /// The row a steered input is stored as: the drain's entry, normalized and injected as the run does.

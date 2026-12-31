@@ -29,7 +29,6 @@ use mixdog_tools::orch::skill::{ArmNotice, result_envelope, stub};
 use mixdog_tools::orch::util::PortError;
 use mixdog_tools::policy::ConnectorPermissions;
 use mixdog_tools::policy::SessionSurface;
-use mixdog_tools::policy::surface::loader_unnamed;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -288,9 +287,8 @@ fn notice_of(
     let join = |names: &[&String]| names.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", ");
     let mut lines: Vec<String> = Vec::new();
     if !direct.is_empty() && !bridge {
-        let loader = if loader_unnamed(&clean(session.get("provider"))) { "loading them" } else { "load_tool" };
         lines.push(format!(
-            "Required tools loaded: {}. Their full definitions are available on your next request; use them directly without {loader}.",
+            "Required tools loaded: {}. Their full definitions are available on your next request; use them directly, without loading them again.",
             join(&direct)
         ));
     }
@@ -490,16 +488,13 @@ mod tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::disallowed_methods, reason = "test setup writes a user's rule")]
-    fn a_rule_the_user_wrote_keeps_the_loaders_name() {
-        let data = tempfile::tempdir().expect("data");
-        let rule = data.path().join("rules/shared/user-loader.md");
-        std::fs::create_dir_all(rule.parent().expect("folder")).expect("folder");
-        std::fs::write(&rule, "Fetch it with `load_tool` first.").expect("rule");
-        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
-        let text = build_base_rules(&LiveFiles, &plugin, Some(data.path()), "openai-oauth", "gpt-6.3", &[], None, false, false);
-        assert!(text.contains("Fetch it with `load_tool` first."), "{text}");
-        assert!(text.contains("load it instead of reloading the skill"), "{text}");
+    fn a_loaded_skills_tools_are_told_in_one_sentence_to_every_model() {
+        let told = ["openai-oauth", "anthropic-oauth"]
+            .map(|provider| notice_of(&json!({ "provider": provider }), &[], &["office".to_owned()], &[], None, "").result(""));
+        let sentence =
+            "Required tools loaded: office. Their full definitions are available on your next request; use them directly, without loading them again.";
+        assert!(told[0].contains(sentence), "{}", told[0]);
+        assert_eq!(told[0], told[1]);
     }
 
     #[test]
@@ -531,7 +526,6 @@ mod tests {
             assert_eq!(hop.contains("`edit`"), claude_reads, "{hop}");
             assert_eq!(hop.contains("`apply_patch`"), !claude_reads, "{hop}");
             assert_eq!(hop.contains("load_tool loads"), claude_reads, "{hop}");
-            assert_eq!(hop.contains("with `load_tool`"), claude_reads, "{hop}");
             assert_eq!(sent(from), first);
         }
     }
@@ -578,7 +572,9 @@ mod tests {
                 skill,
                 refusal,
             ]
-            .join("\n");
+            .join("\n")
+            // The one shared sentence that names both loaders.
+            .replace("(`load_tool` or `tool_search`)", "");
             assert!(text.contains("# Skills") && text.contains("<available-deferred-tools>"), "{provider}");
             for (mention, tool) in [
                 ("load_tool", "load_tool"),

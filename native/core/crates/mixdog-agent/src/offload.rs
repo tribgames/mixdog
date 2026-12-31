@@ -123,6 +123,21 @@ fn js_round(x: f64) -> usize {
     (x + 0.5).floor() as usize
 }
 
+/// `text[from..]` without what it holds of view lines: under left-out rows a view would still take their numbers, so a
+/// preview names one only in its head.
+pub fn without_view_lines(text: &str, from: usize) -> String {
+    let mut end = 0;
+    let mut out = String::new();
+    for line in text.split_inclusive('\n') {
+        let start = end;
+        end += line.len();
+        if end > from && !mixdog_tools::fs::is_view_header(line.strip_suffix('\n').unwrap_or(line)) {
+            out.push_str(&line[from.saturating_sub(start)..]);
+        }
+    }
+    out
+}
+
 /// Head and tail of `text` within `max` units, cut on line boundaries when one
 /// is near; `(preview, truncated)`.
 fn build_preview(text: &str, max: usize) -> (String, bool) {
@@ -157,6 +172,7 @@ fn build_preview(text: &str, max: usize) -> (String, bool) {
         tail = &tail[cut + 1..];
     }
     let omitted_kb = js_round((len - u16_len(head) - u16_len(tail)) as f64 / 1024.0).max(1);
+    let tail = without_view_lines(text, text.len() - tail.len());
     (format!("{head}\n... [preview middle omitted — {omitted_kb} KB] ...\n{tail}"), true)
 }
 
@@ -318,6 +334,26 @@ mod tests {
         assert_eq!(offload_result(&store, "read", &big, false).await, big);
         let error = Content::Text(format!("Error: {}", "e".repeat(30_000)).into());
         assert_eq!(offload_result(&store, "grep", &error, false).await, error);
+    }
+    /// Each result is under its own limit; the turn's budget alone cuts one, and its preview must not name a view
+    /// without the rows above it, the line kept whole or cut through its path.
+    #[tokio::test]
+    async fn a_preview_names_no_view_whose_rows_it_left_out() {
+        let store = Store(Mutex::new(Vec::new()));
+        for path in ["a.txt".to_owned(), "d/".repeat(120)] {
+            let rows: String = (1..=3_500).map(|n| format!("{n}\trow {n}\n")).collect();
+            let body = format!("Updated a.txt (1 edit)\n{rows}[{path}#1A2B3C4D]\n3\trow 3");
+            assert!(u16_len(&body) < DEFAULT_THRESHOLD);
+            let mut entries: Vec<_> = (0..5).map(|_| BatchEntry { tool: "edit".into(), content: Content::Text(body.clone().into()) }).collect();
+            offload_batch(&store, &mut entries).await;
+            let cut: Vec<_> =
+                entries.iter().filter_map(|entry| if let Content::Text(text) = &entry.content { is_offloaded(text).then_some(text) } else { None }).collect();
+            assert!(!cut.is_empty());
+            for preview in cut {
+                assert!(!preview.contains("1A2B3C4D"), "{preview}");
+                assert!(preview.contains("\n3\trow 3"), "{preview}");
+            }
+        }
     }
     #[tokio::test]
     async fn cancelling_a_batch_during_persistence_keeps_the_inline_body() {

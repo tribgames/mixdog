@@ -1673,6 +1673,7 @@ async fn second_fault_is_indeterminate_until_rollback_succeeds() {
     assert!(matches!(w.state(), WriterState::PendingRollback { target, second: true, .. } if *target == len));
     let (w, r) = env.append(w, vec![item("b")]).await;
     assert!(matches!(r, Err(AppendError::Refused(_))));
+    assert_eq!(r.as_ref().unwrap_err().outcome(), Outcome::NotApplied, "nothing of a refused batch is written");
     let (w, ords) = env.commit(w, vec![item("b")]).await;
     assert_eq!(ords, vec![1]);
     drop(w);

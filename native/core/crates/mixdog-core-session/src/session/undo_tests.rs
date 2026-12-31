@@ -16,9 +16,6 @@ use mixdog_agent::agent_tool::board::JobBoard;
 use mixdog_agent::agent_tool::board::JobMeta;
 use mixdog_agent::agent_tool::flow::job_starter::JobStarter;
 use mixdog_agent::agent_tool::flow::job_starter::StartContext;
-use mixdog_agent::agent_tool::flow::seams::TurnError;
-use mixdog_agent::agent_tool::flow::seams::TurnResult;
-use mixdog_agent::agent_tool::flow::seams::TurnSessions;
 use mixdog_agent::agent_tool::host::CloseOptions;
 use mixdog_agent::agent_tool::host::Hide;
 use mixdog_agent::agent_tool::host::MemberClose;
@@ -504,6 +501,25 @@ async fn an_undo_of_the_work_a_goal_waits_for_lets_its_thread_unload() {
     assert!(env.directory.handle(&handle.id).is_none(), "nothing keeps it loaded");
 }
 
+/// The turns an undo cuts may have told the model how its tool list changed: it is told again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undo_has_the_tool_list_told_again() {
+    let env = UndoTestEnv::new();
+    let handle = env.start_thread().await;
+    env.run_turn(&handle, "one", "s1").await;
+    env.run_turn(&handle, "two", "s2").await;
+    let patch = CoreRequest {
+        method: Method("thread/header/patch"),
+        params: json!({ "threadId": handle.id, "set": { "toolListOwed": { "changed": { "read": "h" }, "off": [] } }, "unset": [] }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    handle.request(patch).await.expect("the header");
+    let preview = env.preview(&handle, &user_position_at(&handle, 1)).await;
+    env.execute(&handle, &preview.position, &preview.preview_token, UndoMode::ConversationOnly, "op-undo").await.expect("undone");
+    assert_eq!(handle.cell.header.load()["toolListOwed"]["untold"], true);
+}
+
 // ── 1. Happy path: ConversationOnly + idempotent receipt + legacy thread/rewind ──
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -831,34 +847,6 @@ impl Sessions for NoopSessions {
     fn clear_statusline_route(&self, _: &str) {}
 }
 
-struct NoopTurnSessions;
-#[async_trait]
-impl TurnSessions for NoopTurnSessions {
-    fn take_stopped_shell_jobs(&self, _: &str) -> mixdog_agent::agent_tool::flow::seams::StoppedShellJobs {
-        Default::default()
-    }
-    async fn message_count(&self, _: &str) -> usize {
-        0
-    }
-    async fn assistant_texts(&self, _: &str, _: usize) -> Vec<mixdog_agent::agent_tool::flow::seams::AssistantText> {
-        Vec::new()
-    }
-    fn carry_marks(&self, _: &str, _: &str) {}
-    fn redact_text(&self, _: &str, text: &str) -> String {
-        text.to_owned()
-    }
-    fn not_done_report(&self, _: &str) -> String {
-        String::new()
-    }
-    async fn run_turn(&self, _: mixdog_agent::agent_tool::flow::seams::TurnRequest) -> Result<TurnResult, TurnError> {
-        Ok(TurnResult::default())
-    }
-    fn unload_runtime(&self, _: &str, _: &str) {}
-    fn running_tasks(&self, _: &str) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
-        Vec::new()
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn undo_stops_running_turn_and_background_work_and_waits_for_real_exit() {
     let env = UndoTestEnv::new();
@@ -869,8 +857,7 @@ async fn undo_stops_running_turn_and_background_work_and_waits_for_real_exit() {
     let clock = PinnedClock::new(1_700_000_000_000);
     let board = JobBoard::new(clock.clone(), Some(env.directory.clone()), None);
     board.set_provenance(provenance.clone());
-    let starter =
-        JobStarter::new(board.clone(), Arc::new(NoopSessions), Arc::new(NoopTurnSessions), Arc::new(ImmediateAdmission), Arc::new(NoopStarts), Arc::new(|| {}));
+    let starter = JobStarter::new(board.clone(), Arc::new(NoopSessions), Arc::new(ImmediateAdmission), Arc::new(NoopStarts), Arc::new(|| {}));
     let exec = ExecRuntime::new(ExecConfig {
         tasks: Arc::new(mixdog_spawn::tasks::TaskRegistry::new(Arc::new(NoStrips), || 1_700_000_000_000)),
         lanes: IoLanes {

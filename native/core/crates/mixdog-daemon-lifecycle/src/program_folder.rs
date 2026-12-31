@@ -341,7 +341,6 @@ mod tests {
         assert!(program.was_ended(), "the program was ended, not left to end by itself");
     }
 
-    /// Regression: a `git` the core had started wrote into the folder while it was removed, which failed the test that dropped it.
     #[cfg(unix)]
     #[test]
     fn what_a_program_of_the_folder_started_from_elsewhere_is_ended_with_it() {

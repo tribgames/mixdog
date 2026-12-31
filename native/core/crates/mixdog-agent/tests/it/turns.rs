@@ -60,10 +60,6 @@ impl TurnSessions for Sess {
         lock(&self.0.rows).iter().skip(start.saturating_sub(2)).cloned().collect()
     }
 
-    fn not_done_report(&self, _: &str) -> String {
-        String::new()
-    }
-
     async fn run_turn(&self, request: TurnRequest) -> Result<TurnResult, TurnError> {
         let w = &self.0;
         w.log(format!("ask:{}@{}", request.prompt, request.cwd));
@@ -238,7 +234,7 @@ async fn a_job_cancelled_before_its_turn_was_submitted_ends_and_its_card_named_t
         early,
     ));
     let closes = Arc::new(RecordedCloses::default());
-    let starter = JobStarter::new(board.clone(), closes.clone(), Arc::new(Sess(world.clone())), Arc::new(Open), Arc::new(NoStarts), Arc::new(|| {}));
+    let starter = JobStarter::new(board.clone(), closes.clone(), Arc::new(Open), Arc::new(NoStarts), Arc::new(|| {}));
     let scenario = crate::flow_scenarios::rig(&json!({}), None);
     let views = JobViews::new(board.clone(), Arc::new(Reg(scenario.shared.clone())), Arc::new(NoWorkers), clock);
     let ended = Arc::new(tokio::sync::Notify::new());

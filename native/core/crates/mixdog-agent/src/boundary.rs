@@ -115,6 +115,9 @@ fn overrun_tokens(trigger: u64, model_window: u64, configured_reserve: u64) -> u
     ((trigger as f64 * OVERRUN_SHARE) as u64).min(crate::compact::prep::PREP_WRITING_TOKENS).min(room)
 }
 
+/// Told of a rewrite of the transcript the store did not take, which ends the turn.
+const REWRITE_UNSTORED: &str = "The compacted conversation could not be saved.";
+
 /// Minimum share of the compaction trigger before an expired cache compacts a session.
 const COLD_COMPACT_MIN_CONTEXT_PERCENT: f64 = 10.0;
 
@@ -125,6 +128,8 @@ pub struct CompactSettings {
     pub auto: bool,
     /// A delegated agent: its trigger keeps the established precedence.
     pub agent_owner: bool,
+    /// The session's prompt is rebuilt after a compaction: what a settings notice told is in it.
+    pub prompt_rebuilt: bool,
     /// The summary is written in the background near the trigger and swapped in at it (`compaction.precompute`).
     pub precompute: bool,
     /// An idle session's summary is written before its cache expires, for the auto-clear (`compaction.idlePrecompute`).
@@ -845,25 +850,45 @@ impl Run {
         // counts the compaction, and the fold its write left owed is the next turn start's.
         let mut folded = Ok(());
         if changed {
-            self.adopt_compacted(output.messages, &rewrite);
-            compactor.adopted(&self.messages).await;
-            folded = self.fold_compacted().await;
+            compactor.prepare(&output.messages).await;
+        } else {
+            self.prepare_compactor(compactor.as_ref()).await;
         }
         // The gauge's scale: the compacted transcript's estimate plus the request reserve (the provider
         // baseline died with the old transcript).
-        self.prepare_compactor(compactor.as_ref()).await;
-        let after_tokens = policy.estimate_with_reserve(compactor.estimate_tokens(&self.messages));
+        let after_tokens = policy.estimate_with_reserve(compactor.estimate_tokens(&output.messages));
+        // Omit `after` when nothing changed (`pass_change` only reads `after` when `changed` is true).
+        let after = if changed { output.messages.clone() } else { Vec::new() };
+        let done = Box::new(CompactPass {
+            request: pre_pass.clone(),
+            tools: request_tools.clone(),
+            reactive,
+            trigger: trigger_kind.clone(),
+            stage: PassStage::Done { changed, handoff_source, after_tokens, duration_ms: duration(&*self.env.clock), after },
+        });
+        if changed {
+            self.throw_if_aborted()?;
+            self.calls_leave();
+            if !self.env.sink.compacted(&output.messages, &rewrite, done.clone()).await {
+                self.throw_if_aborted()?;
+                let message = REWRITE_UNSTORED.to_owned();
+                let failed = make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) });
+                let compact = event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None);
+                self.report_failed_pass(failed, compact, counts_against_guard);
+                return Err(AgentError::RequestTools(message));
+            }
+            self.adopt_compacted(output.messages);
+            compactor.adopted(&self.messages).await;
+            folded = match self.throw_if_aborted() {
+                Ok(()) => self.fold_compacted().await,
+                stopped => stopped,
+            };
+        }
         let status = if changed { CompactStatus::Compacted } else { CompactStatus::NoChange };
         if counts_against_guard {
             self.compaction_guard.record_compaction();
         }
-        // Omit `after` when nothing changed (`pass_change` only reads `after` when `changed` is true).
-        let done_after = if changed { self.messages.clone() } else { Vec::new() };
-        self.emit(make_pass(
-            pre_pass,
-            request_tools,
-            PassStage::Done { changed, handoff_source, after_tokens, duration_ms: duration(&*self.env.clock), after: done_after },
-        ));
+        self.emit(RunEvent::CompactPass(done));
         self.emit(RunEvent::Compact(event(status, self.messages.len(), after_tokens, duration(&*self.env.clock), rewrite.dropped_count, rewrite.dropped)));
         if counts_against_guard {
             self.emit_compaction_stop_notice();
@@ -902,17 +927,21 @@ impl Run {
         Ok(true)
     }
 
+    /// The history another writer compacted is taken ([`Self::adopt_reloaded`]), and its fold with it. A fold is taken only on
+    /// rows the store holds, and after them: a restart between the two finds the rewritten history with its fold still marked
+    /// owed, never the folded prompt over the old history.
+    pub(crate) async fn fold_reloaded(&mut self) -> Result<(), AgentError> {
+        if !or_cancelled(&self.cancel, self.env.sink.replaced()).await.ok_or(AgentError::Aborted)? {
+            return Err(AgentError::RequestTools(REWRITE_UNSTORED.to_owned()));
+        }
+        self.fold_compacted().await
+    }
+
     /// The prompt fold a rewritten transcript owes, taken now: the request that follows writes the conversation anew, so
     /// the rebuilt system text and tools cost no cache the turn still holds, and none is left for a later turn start to
     /// break. The transcript's thinking is already unbound (`rebind_thinking`).
-    pub(crate) async fn fold_compacted(&mut self) -> Result<(), AgentError> {
-        // Folded only on a rewrite the store holds, and after it: a restart between the two finds the rewritten history
-        // with its fold still marked owed, never the folded prompt over the old history. A rewrite the store did not take
-        // folds nothing: the disk keeps the old history under the old prompt, and the run goes on from the rewritten
-        // transcript it holds under the prompt it has.
-        let stored = or_cancelled(&self.cancel, self.env.sink.replaced()).await.ok_or(AgentError::Aborted)?;
-        if stored
-            && let Some(mcp) = self.env.mcp.clone()
+    async fn fold_compacted(&mut self) -> Result<(), AgentError> {
+        if let Some(mcp) = self.env.mcp.clone()
             && let Some(system) = mcp.fold_compacted().await.map_err(AgentError::RequestTools)?
         {
             let leading = self.messages.iter().take_while(|m| m.message.role == Role::System).count();
@@ -1054,12 +1083,10 @@ impl Run {
         self.env.sink.calls_left(self.call_epoch);
     }
 
-    /// Replaces the live transcript and resets everything keyed to the old
+    /// Replaces the live transcript by the one the store took and resets everything keyed to the old
     /// transcript shape.
-    fn adopt_compacted(&mut self, compacted: Vec<AgentMessage>, rewrite: &Rewrite) {
+    fn adopt_compacted(&mut self, compacted: Vec<AgentMessage>) {
         self.messages = compacted;
-        self.calls_leave();
-        self.env.sink.replace(&self.messages, rewrite);
         self.reset_transcript_keyed_state();
         // The next send intentionally starts a new transcript shape: a tagged break, not an unexplained mismatch.
         self.cache_break_intent = Some("automatic_compaction".to_owned());

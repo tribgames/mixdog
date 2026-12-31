@@ -122,7 +122,8 @@ pub(super) enum Job {
         place: Option<RowPlace>,
         done: tokio::sync::oneshot::Sender<Result<(), RunError>>,
     },
-    Compact(u64, mixdog_core_session::session::run::Compaction),
+    /// A compaction, and where its run waits for what became of it.
+    Compact(u64, mixdog_core_session::session::run::Compaction, Box<mixdog_agent::env::CompactPass>, tokio::sync::oneshot::Sender<bool>),
     /// A rewrite that is not a compaction: the model context restarts at these rows, with no divider.
     Rewound(u64, Vec<(ItemId, Value)>),
     Draft(u64, Value),
@@ -297,6 +298,8 @@ struct SaveJob {
     wait: Result<SaveWait, RunError>,
     label: &'static str,
     is_commit: bool,
+    /// Of a compaction: told whether the session holds it.
+    told: Option<tokio::sync::oneshot::Sender<bool>>,
 }
 
 /// Queues a batch of steers once the turn's last commit is saved: a commit that failed to save fails the batch, and a row
@@ -393,6 +396,7 @@ impl PortSink {
             turn_task(async move {
                 let mut last_commit_seq = 0u64;
                 while let Some(job) = turn_input(queue.recv()).await {
+                    let mut told = None;
                     let (n, queued, failed, is_commit) = match job {
                         Job::Commit(n, item, turn_final, place) => {
                             let handover = row_handover(place).await;
@@ -415,8 +419,9 @@ impl PortSink {
                             handover.handed();
                             (n, queued.map(SaveWait::Queued), "[turn-checkpoint] write failed", false)
                         }
-                        Job::Compact(n, compaction) => {
-                            (n, worker.queue_compacted(compaction).await.map(SaveWait::Queued), "[session] compaction save failed", false)
+                        Job::Compact(n, compaction, pass, waits) => {
+                            told = Some(waits);
+                            (n, worker.queue_compacted(compaction, Some(pass)).await.map(SaveWait::Queued), "[session] compaction save failed", false)
                         }
                         Job::Rewound(n, replacement) => {
                             (n, worker.queue_context_rewound(replacement).await.map(SaveWait::Queued), "[session] context save failed", false)
@@ -425,7 +430,7 @@ impl PortSink {
                         Job::Draft(n, body) => (n, worker.queue_draft(body).await.map(SaveWait::Queued), "[turn-checkpoint] write failed", false),
                     };
                     accepted_tx.send_replace(n);
-                    let _ = saves.send(SaveJob { seq: n, wait: queued, label: failed, is_commit });
+                    let _ = saves.send(SaveJob { seq: n, wait: queued, label: failed, is_commit, told });
                 }
             }),
         ));
@@ -447,6 +452,9 @@ impl PortSink {
                             commit_err.get_or_insert_with(|| error.clone());
                         }
                         tracing::warn!("{}: {error:?}", job.label);
+                    }
+                    if let Some(told) = job.told {
+                        let _ = told.send(saved.is_ok());
                     }
                     done_tx.send_replace(job.seq);
                     save_status_tx.send_replace((job.seq, commit_err.clone()));
@@ -487,6 +495,27 @@ impl PortSink {
     pub(super) fn restart(&self, rows: Vec<(ItemId, HistoryRow)>) {
         let held = lock(&self.turn).len();
         *lock(&self.base) = Base { rows, held };
+    }
+
+    /// `messages` as the model context to restart at: the context itself, and the rows the session is handed.
+    fn rewritten(&self, messages: &[AgentMessage]) -> (Base, Vec<(ItemId, Value)>) {
+        // The run's leading system messages are the header's prompt (`system_messages`, put before the stored rows by `drive`),
+        // not context rows: the next turn's request carries one system set, as `adoptCompactedTranscript` leaves one.
+        let turn = lock(&self.turn);
+        let (first, held) = (turn.first().cloned(), turn.len());
+        drop(turn);
+        let mut rows = Vec::new();
+        let replacement = messages
+            .iter()
+            .skip_while(|m| m.role() == Role::System)
+            .map(|m| {
+                let iid = if m.message_id.is_none() && first.as_deref() == Some(m) { self.applied.input.1.clone() } else { self.iid_of(m) };
+                let row = row_of(m);
+                rows.push((iid.clone(), HistoryRow::of_row(&row, m)));
+                (iid, row)
+            })
+            .collect();
+        (Base { rows, held }, replacement)
     }
 
     /// A message of the context the run starts from, registered under its item and stored body.
@@ -764,38 +793,41 @@ impl TranscriptSink for PortSink {
         Ok(Ticket(self.jobs.row(message.role() == Role::Assistant, turn_final, sealed, item)))
     }
 
-    fn replace(&self, messages: &[AgentMessage], rewrite: &mixdog_agent::env::Rewrite) {
-        // The run's leading system messages are the header's prompt (`system_messages`, put before the stored rows by `drive`),
-        // not context rows: the next turn's request carries one system set, as `adoptCompactedTranscript` leaves one.
-        let mut base = Vec::new();
-        let first_turn = lock(&self.turn).first().cloned();
-        let replacement: Vec<(ItemId, Value)> = messages
-            .iter()
-            .skip_while(|m| m.role() == Role::System)
-            .map(|m| {
-                let iid = if m.message_id.is_none() && first_turn.as_deref() == Some(m) { self.applied.input.1.clone() } else { self.iid_of(m) };
-                let row = row_of(m);
-                base.push((iid.clone(), HistoryRow::of_row(&row, m)));
-                (iid, row)
-            })
-            .collect();
-        self.restart(base);
-        // Only a compaction pass writes a compaction record (and its divider, which an agent-mode session never shows).
-        // Node splices any other rewrite into `state.messages` in place (`route-fallback.mjs:161` for a route's replay
-        // strip): the context restarts silently.
-        if !rewrite.compaction {
-            let job = self.jobs.queue(&mut lock(&self.jobs.observed), |n| Job::Rewound(n, replacement));
-            self.rewrite.store(job, Ordering::SeqCst);
-            return;
+    /// Only a compaction pass writes a compaction record (and its divider, which an agent-mode session never shows). Node
+    /// splices any other rewrite into `state.messages` in place (`route-fallback.mjs:161` for a route's replay strip): the
+    /// context restarts silently.
+    fn replace(&self, messages: &[AgentMessage], _: &mixdog_agent::env::Rewrite) {
+        let (base, replacement) = self.rewritten(messages);
+        *lock(&self.base) = base;
+        let job = self.jobs.queue(&mut lock(&self.jobs.observed), |n| Job::Rewound(n, replacement));
+        self.rewrite.store(job, Ordering::SeqCst);
+    }
+
+    async fn compacted(&self, messages: &[AgentMessage], rewrite: &mixdog_agent::env::Rewrite, pass: Box<mixdog_agent::env::CompactPass>) -> bool {
+        self.port.prepare_report(&pass.request).await;
+        if let mixdog_agent::env::PassStage::Done { after, .. } = &pass.stage {
+            self.port.prepare_report(after).await;
         }
+        // What the pass reported so far, its start among it, is older than what is written with the rows.
+        if let Some(shown) = &self.jobs.shown {
+            let (done, reached) = tokio::sync::oneshot::channel();
+            let _ = shown.send(Shown::Barrier(done));
+            let _ = reached.await;
+        }
+        let (base, replacement) = self.rewritten(messages);
         let compaction = mixdog_core_session::session::run::Compaction {
             replacement,
             at: self.clock.now_ms(),
             dropped_count: rewrite.dropped_count,
             dropped: rewrite.dropped.as_ref().map(dropped_of),
         };
-        let job = self.jobs.queue(&mut lock(&self.jobs.observed), |n| Job::Compact(n, compaction));
-        self.rewrite.store(job, Ordering::SeqCst);
+        let (told, stored) = tokio::sync::oneshot::channel();
+        self.jobs.queue(&mut lock(&self.jobs.observed), |n| Job::Compact(n, compaction, pass, told));
+        let stored = stored.await.unwrap_or(false);
+        if stored {
+            *lock(&self.base) = base;
+        }
+        stored
     }
 
     fn call_epoch(&self) -> u64 {

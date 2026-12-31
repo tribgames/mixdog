@@ -1,10 +1,10 @@
 use mixdog_js::{JsRegex, js_trim, js_words, utf16_len};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use crate::memory::error::Result;
-use crate::memory::ingest_shape::{normalize_ingest_role, session_message_content_for_ingest, should_exclude_ingest_message, stable_session_source_ref};
+use crate::memory::ingest_shape::{normalize_ingest_role, session_message_content_for_ingest, should_exclude_ingest_message};
 use crate::memory::pg::db::{Db, transaction};
 use crate::memory::query_terms::build_fts_prefix_query;
 
@@ -34,6 +34,9 @@ CREATE TABLE IF NOT EXISTS session_search.scrub (
 /// `to_tsvector` rejects a document over 1 MB; a single message never needs
 /// more searchable text than this (in UTF-16 code units).
 const MAX_CONTENT_UNITS: usize = 100_000;
+
+/// Rows per insert statement of a replacement.
+const INSERT_ROWS: usize = 5_000;
 
 const RECORD_STAMP: &str = "INSERT INTO session_search.backfill (session_id, stamp) VALUES ($1, $2)
     ON CONFLICT (session_id) DO UPDATE SET stamp = EXCLUDED.stamp";
@@ -87,23 +90,25 @@ fn strip_system_reminders(text: &str) -> String {
     REMINDER.replace_all_with(text, |_| " ".into())
 }
 
-/// Search rows for a transcript: the human/model prose the memory ingest keeps
-/// (synthetic, tool and runtime rows excluded), minus system reminders.
-/// `ordinal` is the message's index in `messages`.
-pub fn search_rows(session_id: &str, messages: &[Value]) -> Vec<SearchRow> {
-    search_rows_from(session_id, messages, 0)
+/// A stored message as the search takes it: its record's item id names its row, its place in the log orders it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryMessage {
+    pub iid: String,
+    pub ordinal: u64,
+    pub message: Value,
 }
 
-/// [`search_rows`] of the messages that follow the first `start` of a transcript: each row keeps the ordinal (and so the
-/// identity) it has in the whole transcript, so the rows of a tail are the rows the whole transcript would give for it.
-pub fn search_rows_from(session_id: &str, messages: &[Value], start: usize) -> Vec<SearchRow> {
-    if session_id.is_empty() {
-        return Vec::new();
-    }
-    messages.iter().enumerate().filter_map(|(index, message)| search_row(session_id, message, start + index)).collect()
+/// The prefix of the rows named by item id; a `session:` row is an earlier build's, named by place and text.
+const ITEM_REF: &str = "item:";
+
+/// Search rows for stored messages: the human/model prose the memory ingest keeps (synthetic, tool and runtime rows
+/// excluded), minus system reminders.
+pub fn search_rows(session_id: &str, messages: &[HistoryMessage]) -> Vec<SearchRow> {
+    messages.iter().filter_map(|message| search_row(session_id, message)).collect()
 }
 
-pub(crate) fn search_row(session_id: &str, message: &Value, index: usize) -> Option<SearchRow> {
+pub(crate) fn search_row(session_id: &str, stored: &HistoryMessage) -> Option<SearchRow> {
+    let message = &stored.message;
     if session_id.is_empty() || !message.is_object() {
         return None;
     }
@@ -117,9 +122,9 @@ pub(crate) fn search_row(session_id: &str, message: &Value, index: usize) -> Opt
         return None;
     }
     Some(SearchRow {
-        source_ref: stable_session_source_ref(session_id, message, role, &raw, index),
+        source_ref: format!("{ITEM_REF}{session_id}:{}", stored.iid),
         session_id: session_id.to_owned(),
-        ordinal: i32::try_from(index).unwrap_or(i32::MAX),
+        ordinal: i32::try_from(stored.ordinal).unwrap_or(i32::MAX),
         role,
         ts: message_ts(message),
         content,
@@ -228,112 +233,59 @@ impl SessionSearchDb {
         self.db.scope()
     }
 
-    /// Idempotent append of a transcript's searchable messages; returns the
-    /// count of newly stored rows. Re-sending a stored message is a no-op.
-    pub async fn append(&self, session_id: &str, messages: &[Value]) -> Result<u64> {
-        self.append_from(session_id, messages, 0).await
+    /// Idempotent append of the searchable ones of `messages`; returns the count of newly stored rows.
+    pub async fn append(&self, session_id: &str, messages: &[HistoryMessage]) -> Result<u64> {
+        self.append_rows(&search_rows(session_id, messages)).await
     }
 
-    /// [`Self::append`] of the messages that follow the first `start` of the transcript ([`search_rows_from`]).
-    pub async fn append_from(&self, session_id: &str, messages: &[Value], start: usize) -> Result<u64> {
-        let rows = search_rows_from(session_id, messages, start);
+    pub(crate) async fn append_rows(&self, rows: &[SearchRow]) -> Result<u64> {
         if rows.is_empty() {
             return Ok(0);
         }
         transaction(&self.db, async |tx| {
             tx.batch_execute("SET LOCAL lock_timeout = 0").await?;
-            insert_rows(&***tx, &rows).await
+            insert_rows(&***tx, rows).await
         })
         .await
     }
 
-    /// In one transaction: every stored row of `session_id` whose content
-    /// `redact` changes is deleted, the rows of the transcript as stored
-    /// (`redacted_messages`) are written, and a deleted row that is no message
-    /// of the transcript is written again with its content redacted.
+    /// Whether the session holds rows an earlier build stored, and the place of its newest row named by item id.
+    pub(crate) async fn indexed(&self, session_id: &str) -> Result<(bool, Option<u64>)> {
+        let rows = self
+            .waiting(
+                "SELECT count(*) FILTER (WHERE source_ref NOT LIKE $2), max(ordinal) FILTER (WHERE source_ref LIKE $2)
+                 FROM session_search.messages WHERE session_id = $1",
+                &[&session_id, &format!("{ITEM_REF}%")],
+            )
+            .await?;
+        let through: Option<i32> = rows[0].get(1);
+        Ok((rows[0].get::<_, i64>(0) > 0, through.and_then(|ordinal| u64::try_from(ordinal).ok())))
+    }
+
+    /// In one transaction, so a search never finds the session empty: its stored rows give way to `rows`. With `scrub`
+    /// (values were marked sensitive) the replaced versions leave the disk too before this returns.
     ///
-    /// A row is matched to its message by its own identity (role, original
-    /// timestamp or else ordinal, tool ids, content): the identity
-    /// `plain_messages` — the same transcript before redaction — gives that
-    /// message. Every other deleted row (its message was compacted away) has
-    /// no message to derive an identity from; its replacement gets a fresh
-    /// random id, so no two rows merge and no id is derived from the
-    /// plaintext. Returns the count of deleted rows.
-    ///
-    /// `FOR UPDATE` locks only rows that exist: a write of the same session
-    /// still in flight is not seen, so callers must not overlap it with this
-    /// one (the ingest queue runs a session's writes one at a time).
-    ///
-    /// Returns once the replaced versions have left the disk too (`scrub`).
-    pub async fn replace(
-        &self,
-        session_id: &str,
-        plain_messages: &[Value],
-        redacted_messages: &[Value],
-        redact: &(dyn Fn(&str) -> String + Sync),
-    ) -> Result<usize> {
-        let deleted = self.replace_rows(session_id, plain_messages, redacted_messages, redact).await?;
-        self.scrub().await?;
-        Ok(deleted)
+    /// The ingest queue runs a session's writes one at a time, so none is in flight meanwhile.
+    pub async fn replace(&self, session_id: &str, rows: &[SearchRow], scrub: bool) -> Result<()> {
+        self.replace_rows(session_id, rows, scrub).await?;
+        self.scrub().await
     }
 
     /// `replace`'s transaction (log_rewrite.rs, M1): it records the scrub it makes owed.
-    pub(crate) async fn replace_rows(
-        &self,
-        session_id: &str,
-        plain_messages: &[Value],
-        redacted_messages: &[Value],
-        redact: &(dyn Fn(&str) -> String + Sync),
-    ) -> Result<usize> {
-        let rows = search_rows(session_id, redacted_messages);
-        let previous: HashSet<String> = search_rows(session_id, plain_messages).into_iter().map(|row| row.source_ref).collect();
+    pub(crate) async fn replace_rows(&self, session_id: &str, rows: &[SearchRow], scrub: bool) -> Result<()> {
         transaction(&self.db, async |tx| {
             // The cluster commits asynchronously (`synchronous_commit = off`): a kill could lose this
             // commit, and with it the record of the owed scrub, while the plain rows stay.
             // Another mark's scrub may hold the table (`waiting`).
             tx.batch_execute("SET LOCAL synchronous_commit = on; SET LOCAL lock_timeout = 0").await?;
-            let stored = tx
-                .query(
-                    "SELECT source_ref, ordinal, role, ts, content, position FROM session_search.messages
-                  WHERE session_id = $1 FOR UPDATE",
-                    &[&session_id],
-                )
-                .await?;
-            let mut changed = Vec::new();
-            for row in &stored {
-                let content: String = row.get(4);
-                let redacted = redact(&content);
-                if redacted != content {
-                    changed.push((row, redacted));
-                }
+            let deleted = tx.execute("DELETE FROM session_search.messages WHERE session_id = $1", &[&session_id]).await?;
+            for chunk in rows.chunks(INSERT_ROWS) {
+                insert_rows(&***tx, chunk).await?;
             }
-            if !changed.is_empty() {
-                let refs: Vec<String> = changed.iter().map(|(row, _)| row.get::<_, String>(0)).collect();
-                tx.execute("DELETE FROM session_search.messages WHERE source_ref = ANY($1::text[])", &[&refs]).await?;
-            }
-            let mut all = rows;
-            for (row, content) in &changed {
-                let source_ref: String = row.get(0);
-                if previous.contains(&source_ref) {
-                    continue;
-                }
-                let role: String = row.get(2);
-                all.push(SearchRow {
-                    source_ref: format!("session:{session_id}:{}", random_hex()),
-                    session_id: session_id.to_owned(),
-                    ordinal: row.get(1),
-                    role: if role == "user" { "user" } else { "assistant" },
-                    ts: row.get(3),
-                    content: content.clone(),
-                    position: row.get(5),
-                });
-            }
-            insert_rows(&***tx, &all).await?;
-            let deleted = changed.len();
-            if deleted > 0 {
+            if scrub && deleted > 0 {
                 tx.execute("INSERT INTO session_search.scrub (id) VALUES (1) ON CONFLICT DO NOTHING", &[]).await?;
             }
-            Ok(deleted)
+            Ok(())
         })
         .await
     }
@@ -382,19 +334,13 @@ impl SessionSearchDb {
         Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
     }
 
-    pub(crate) async fn store_backfill(&self, session_id: &str, rows: &[SearchRow], stamp: &str) -> Result<()> {
+    pub(crate) async fn record_backfill_stamp(&self, session_id: &str, stamp: &str) -> Result<()> {
         transaction(&self.db, async |tx| {
             tx.batch_execute("SET LOCAL lock_timeout = 0").await?;
-            insert_rows(&***tx, rows).await?;
             tx.execute(RECORD_STAMP, &[&session_id, &stamp]).await?;
             Ok(())
         })
         .await
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn record_backfill_stamp(&self, session_id: &str, stamp: &str) -> Result<()> {
-        self.store_backfill(session_id, &[], stamp).await
     }
 
     /// The best-matching message of each session, strongest sessions first.
@@ -447,9 +393,4 @@ impl SessionSearchDb {
             })
             .collect())
     }
-}
-
-fn random_hex() -> String {
-    // 12 random bytes as hex, like the Node product's `randomBytes(12)`.
-    uuid::Uuid::new_v4().simple().to_string()[..24].to_owned()
 }

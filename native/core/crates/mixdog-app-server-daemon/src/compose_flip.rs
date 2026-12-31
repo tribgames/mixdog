@@ -3361,7 +3361,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // The one session-search writer of the memory service: `SessionDeps.search` and the import sessions ingest through it.
     // Under `MIXDOG_DAEMON_SKIP_MEMORY=1` the process has no memory runtime, and its session-search copy would start one.
     let skip_memory = (b.env)("MIXDOG_DAEMON_SKIP_MEMORY").as_deref() == Some("1");
-    let session_search = Arc::new(mixdog_core_session::session::SessionSearchTurns::new((!skip_memory).then(|| memory.search())));
+    let session_search = Arc::new(mixdog_core_session::session::SessionSearchTurns::new((!skip_memory).then(|| memory.search()), stored_sessions.clone()));
     // The search-copy debts the owed rewrites leave (and an earlier boot's) are discharged through the memory stack; without
     // a memory runtime they stay owed for a boot that has one, and no search answers those sessions meanwhile.
     if !skip_memory {
@@ -3567,6 +3567,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let transcript_files =
         mixdog_core_session::session::transcript_writer::TranscriptFiles::new(&mixdog_home, b.tokens.durability_io, clock.clone(), sensitive.clone());
     transcript_files.attach_ingest(memory.clone());
+    transcript_files.attach_attachments(mixdog_store::blobs::BlobStore::new(&b.data_dir));
     let purge = mixdog_core_session::session::delete::PurgeHooks::new(mixdog_core_session::session::purge::PurgeOwners {
         data_dir: b.data_dir.clone(),
         mixdog_home: mixdog_home.clone(),

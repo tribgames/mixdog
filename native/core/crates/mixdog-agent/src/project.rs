@@ -201,7 +201,7 @@ pub fn is_control_marker(text: &str) -> bool {
 /// Node distinguishes boundary removal from turn retention: only matching producer provenance
 /// permits slicing a request, while `is_protected_context_user` also recognizes legacy envelope-only
 /// rows. Leaving an unmarked row unsliced does not make it a retainable instruction.
-pub(crate) fn strip_runtime_user_context(message: &AgentMessage) -> AgentMessage {
+pub fn strip_runtime_user_context(message: &AgentMessage) -> AgentMessage {
     let context = message
         .stored
         .as_ref()
@@ -441,6 +441,26 @@ fn sent_short(m: &AgentMessage) -> bool {
     m.stored.as_ref().is_none_or(|row| mark(row) == Some(serde_json::Value::Bool(true)))
 }
 
+/// In the `meta` of a steered message a compaction kept once the model had answered it: it goes without the note from then on.
+const STEER_ANSWERED: &str = "steerAnswered";
+
+fn steer_answered(m: &AgentMessage) -> bool {
+    m.stored.as_ref().and_then(|row| row.get("meta")?.get(STEER_ANSWERED)?.as_bool()) == Some(true)
+}
+
+/// Marks the steered messages of `messages` that a visible reply follows as answered. Only for a conversation being compacted:
+/// it changes what was sent.
+pub(crate) fn mark_answered_steers(messages: &mut [AgentMessage]) {
+    let replies =
+        |m: &AgentMessage| m.role() == Role::Assistant && !crate::compact::messages::is_protected_context_ack(m) && !mixdog_js::js_trim(&m.text()).is_empty();
+    let Some(reply) = messages.iter().rposition(replies) else { return };
+    for m in messages[..reply].iter_mut().filter(|m| m.typed && m.source == Some(Source::Steering) && !steer_answered(m)) {
+        let mut row = crate::message_row::row_of(m);
+        row["meta"][STEER_ANSWERED] = true.into();
+        m.stored = row.as_object().cloned().map(|row| std::sync::Arc::new(row.into()));
+    }
+}
+
 /// [`with_steering_note`] for a stored-shape content value (`string` or parts array), for paths that send a
 /// steered message without [`project_for_wire`].
 pub fn with_steering_note_value(content: &serde_json::Value) -> serde_json::Value {
@@ -558,7 +578,9 @@ pub fn project_for_wire(messages: &[AgentMessage]) -> Vec<Message> {
                     wire.content = envelope_content(source, kind);
                 }
                 None if wire.typed && wire.source.is_none() => wire.source = Some(MessageSource::Prompt),
-                None if m.typed && m.source == Some(Source::Steering) => wire.content = with_steering_note(&m.message.content, sent_short(m)),
+                None if m.typed && m.source == Some(Source::Steering) && !steer_answered(m) => {
+                    wire.content = with_steering_note(&m.message.content, sent_short(m));
+                }
                 None => {}
             }
             wire

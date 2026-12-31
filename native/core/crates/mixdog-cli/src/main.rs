@@ -344,7 +344,7 @@ async fn ctl_request(action: CtlAction) -> Result<mixdog_app_server_client::ctl:
 
     // A process table that cannot answer proves nothing: the call goes to the listener.
     let client = CtlClient::local(|core| {
-        mixdog_app_server_daemon::discovery::running_core(core.pid, &core.core.process_start_time, core.core.control.port).map_or(true, |found| found.is_some())
+        !matches!(mixdog_app_server_daemon::discovery::running_core(core.pid, &core.core.process_start_time, core.core.control.port), Ok(None))
     })
     .await?;
     match action {

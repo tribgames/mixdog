@@ -423,13 +423,14 @@ async fn outside_turn_cancel_right_after_compaction_commit_leaves_session_unset_
     .await;
 
     let live_header = handle.live_header().header();
+    // The stop came before the agent did anything: read against the stored summary, nothing stands behind it and the prompt is
+    // handed back.
+    let context = world.directory.model_context(&id).read().await.expect("the stored context");
+    assert!(context.is_empty(), "{context:?}");
     assert!(!live_header.contains_key(HELD), "agentSession must be unset atomically with Record::Compacted even when cancelled");
-    assert_eq!(live_header.get("lastContextTokens"), Some(&json!(0)), "lastContextTokens must be reset atomically with Record::Compacted");
-    assert_eq!(
-        live_header.get("compactionFoldPending"),
-        Some(&json!(true)),
-        "compactionFoldPending must still be marked atomically when promptIdentity is present"
-    );
+    assert_eq!(live_header.get("lastContextTokens"), Some(&json!(210_000)), "the reading is the one of the context that is back");
+    assert_eq!(live_header.get("compactionFoldPending"), None, "a compaction handed back with its prompt owes no fold");
+    assert_eq!(live_header["compaction"].get("compactCount"), None, "nor is it counted: {}", live_header["compaction"]);
 
     let records = world.rig.store.records(&id);
     let stored = records.iter().position(|(_, r)| matches!(r, Record::Compacted(_))).expect("Record::Compacted written");
@@ -441,11 +442,75 @@ async fn outside_turn_cancel_right_after_compaction_commit_leaves_session_unset_
                 Record::Meta(meta)
                     if matches!(&meta.change, Slot::Inline(change)
                         if change.unset.iter().any(|k| k == HELD)
-                            && change.set.get("lastContextTokens") == Some(&json!(0)))
+                            && change.set.get("lastContextTokens") == Some(&json!(0))
+                            && change.set.get("compactionFoldPending") == Some(&json!(true))
+                            && change.set["compaction"]["compactCount"] == json!(1)
+                            && change.set["compaction"]["lastCompactAt"].is_number())
             )
         })
         .expect("atomic Record::Meta unsetting agentSession and resetting lastContextTokens");
     assert!(stored < left, "Record::Compacted ({stored}) must precede paired Record::Meta ({left})");
+}
+
+/// A stop while the store holds an agent's summary: the turn's end waits for what comes of the save, then hands the prompt back,
+/// and the conversation is the one from before the turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_during_the_save_of_an_agents_summary_ends_the_turn_only_after_it() {
+    let returned = Arc::new(tokio::sync::Notify::new());
+    let agent = Arc::new(Agent { mid_turn_compact_window: Some(256_000), mid_turn_compact_cancelled: Some(returned.clone()), ..Agent::default() });
+    let header = json!({ "provider": "outside", "model": "default", "contextWindow": 256_000, "compactBoundaryTokens": 256_000, "lastContextTokens": 210_000, "lastHandoff": "earlier" });
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    let world = turn_world_at(
+        scripted(&[]),
+        Arc::new(NoMcp),
+        Vec::new(),
+        false,
+        None,
+        None,
+        Arc::new(MockFileService::default()),
+        false,
+        Arc::new(Fixed),
+        Arc::new(HeaderCompactConfig),
+        false,
+        None,
+    )
+    .await;
+    let (id, handle) = started_thread(&world, header).await;
+    let internal = |method: &'static str, params: Value| CoreRequest { method: Method(method), params, op: None, ctx: CallContext::internal("test") };
+    let said = json!([{ "role": "user", "content": "said before" }, { "role": "assistant", "content": "answered before" }]);
+    handle.request(internal("thread/inheritedRows/append", json!({ "messages": said }))).await.expect("the conversation so far");
+    let context = || async { format!("{:?}", world.directory.model_context(&id).read().await.expect("the context")) };
+    let conversation = context().await;
+    let summary: Vec<Value> = ["summary", "of", "more rows than it takes out"].map(|text| json!({ "role": "user", "content": text })).into();
+    *lock(&world.rig.compaction.heir_rows) = Some(summary);
+
+    let (arrived, go) = world.rig.store.hold_record(|record| matches!(record, Record::Compacted(_)));
+    let started = handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "new work" } }), "op-1")).await;
+    let Reply::Value(started) = started.expect("turn/start") else { panic!("turn/start answers a value") };
+    tokio::time::timeout(Duration::from_secs(30), arrived.notified()).await.expect("the summary reached the store");
+    let turn = mixdog_protocol::TurnId::from(started["turnId"].as_str().expect("turn id"));
+    mixdog_core_api::RunControl::interrupt(&*handle, &turn, Some(true)).expect("the stop");
+    tokio::time::timeout(Duration::from_secs(30), returned.notified()).await.expect("the agent's run ended with the save still held");
+    // The turn's end has every chance to go ahead of the save here; a header write accepted now stands before it only if it did not.
+    for _ in 0..1_000 {
+        tokio::task::yield_now().await;
+    }
+    let patch = internal("thread/header/patch", json!({ "threadId": id, "set": { "markedDuringTheSave": true } }));
+    let mut marking = Box::pin(handle.request(patch));
+    assert!(futures::poll!(&mut marking).is_pending(), "it waits for the save ahead of it");
+    go.send(()).expect("the store goes on");
+    marking.await.expect("the mark");
+    until(&world, &handle, "the stopped turn's end", || true).await;
+
+    let records = world.rig.store.records(&id);
+    let header_write = |found: &dyn Fn(&mixdog_store::schema::record::HeaderChange) -> bool| {
+        records.iter().position(|(_, record)| matches!(record, Record::Meta(meta) if matches!(&meta.change, Slot::Inline(change) if found(change))))
+    };
+    let marked = header_write(&|change| change.set.contains_key("markedDuringTheSave")).expect("the mark");
+    let ended = header_write(&|change| change.unset.iter().any(|key| key == "lastHandoff")).expect("the turn's end");
+    assert!(marked < ended, "the turn ended ahead of the save: {marked} {ended}");
+    assert_eq!(records.iter().filter(|(_, record)| matches!(record, Record::Rewind(_))).count(), 1, "the prompt is handed back");
+    assert_eq!(context().await, conversation);
 }
 
 /// Regression: when `History::compact` returns `Ok(None)` (nothing to compact), same-turn continuation rounds suppress

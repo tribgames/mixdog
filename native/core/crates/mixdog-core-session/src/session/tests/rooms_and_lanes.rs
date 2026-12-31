@@ -163,8 +163,6 @@ async fn a_reply_committed_while_the_io_lane_is_full_lands_once_it_has_room() {
     drop(full);
     eventually_on!(&[&rig.ingests.1], || (lock(&rig.ingests.0).len() == 1).then_some(())).await;
     assert_eq!(*lock(&committed), Some(Ok(())));
-    let (_, messages) = lock(&rig.ingests.0)[0].clone();
-    assert_eq!(messages[1]["text"], "re: hello", "{messages:?}");
 }
 
 /// A Lead turn submitted while the io-interactive lane is full is accepted once it has room, not refused as closed.

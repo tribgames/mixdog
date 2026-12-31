@@ -1344,7 +1344,7 @@ impl SessionActor {
         let (gauge, thread) = (self.deps.context_status.clone(), self.id.clone());
         let (ack, durable) = oneshot::channel();
         // No turn: the divider is shown live with no turn id, as a card outside a turn is.
-        self.on_producer(ProducerMsg::Compacted { turn: TurnId::from(""), compaction, header, ack });
+        self.on_producer(ProducerMsg::Compacted { turn: TurnId::from(""), compaction, header, pass: None, ack });
         tokio::spawn(async move {
             let answer = match durable.await {
                 Ok(Ok(())) => {

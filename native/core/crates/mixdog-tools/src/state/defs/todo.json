@@ -1,7 +1,7 @@
 {
   "name": "todo",
   "title": "Todo",
-  "description": "Your own steps for the current request, at most 12. set replaces the list for a new request; init refuses over unfinished work; advance closes active and starts next; done closes active or listed; drop abandons; rm removes.",
+  "description": "Your own steps for the current request. set replaces the list for a new request; init refuses over unfinished work; advance closes active and starts next; done closes active or listed; drop abandons; rm removes.",
   "annotations": {
     "title": "Todo",
     "readOnlyHint": false,

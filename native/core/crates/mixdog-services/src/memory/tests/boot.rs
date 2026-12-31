@@ -9,7 +9,6 @@ use crate::memory::boot::{MemoryBoot, MemoryStack};
 use crate::memory::embed::config::{self, DEFAULT_MODEL_ID};
 use crate::memory::runtime::RuntimeFlags;
 use crate::memory::sensitive::SensitiveStore;
-use crate::memory::session_search::ingest::IngestSession;
 
 /// A start that fails after the postmaster is up stops it before the error leaves (`pg_ctl stop`), and one that succeeds does not.
 #[tokio::test(start_paused = true)]
@@ -668,7 +667,7 @@ async fn a_started_stack_serves_the_close_ingest_and_the_turn_search_copy() {
     let text =
         stack.module().memory(json!({ "action": "ingest_session", "sessionId": "boot-1", "cwd": dir.path().to_string_lossy(), "messages": messages })).await;
     assert!(text.starts_with("ingest_session:"), "{text}");
-    stack.search().ingest_turn(IngestSession { id: "boot-1".into(), messages, agent_only: false });
+    stack.search().ingest_turn(crate::memory::tests::session_search::Stored::one("boot-1", messages), "boot-1");
     stack.search().settle("boot-1").await;
     assert!(stack.search().db().session_ids().await.expect("ids").contains("boot-1"));
     stack.stop().await.expect("stops");

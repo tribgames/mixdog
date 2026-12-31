@@ -12,9 +12,10 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::prompt_notice::Revisions;
+use mixdog_core_prompt::prompt::notice;
 
 const CORE_MEMORY_HEADING: &str = "# Core Memory\n";
-pub(crate) const WORKSPACE_SLICES: [&str; 3] = ["environmentContext", "coreMemoryContext", "instructionFilesContext"];
+pub const WORKSPACE_SLICES: [&str; 3] = ["environmentContext", "coreMemoryContext", "instructionFilesContext"];
 
 /// A staged reminder a turn carries: the revision its acknowledgement names (`None`: the record holds none, so
 /// nothing can acknowledge it) and its text.
@@ -220,11 +221,13 @@ fn acknowledge_deferred(header: &mut Header, revision: i64, now: i64) -> bool {
     true
 }
 
-/// `acknowledgePendingWorkflowNotice` / `acknowledgePendingOrchestrationModeNotice`: the switch of `revision` goes.
-fn acknowledge_switch(header: &mut Header, key: &str, revision: i64) -> bool {
+/// `acknowledgePendingWorkflowNotice` / `acknowledgePendingOrchestrationModeNotice`: the switch of `revision` goes. It told of
+/// `sections`.
+fn acknowledge_switch(header: &mut Header, key: &str, revision: i64, sections: &[&str]) -> bool {
     let acknowledged = header.get(key).filter(|pending| truthy(pending)).is_some_and(|pending| revision_of(pending.get("revision")) == Some(revision));
     if acknowledged {
         header.shift_remove(key);
+        notice::note_told(header, sections.iter().copied());
     }
     acknowledged
 }
@@ -240,14 +243,22 @@ fn acknowledge_workspace(header: &mut Header, revision: i64) -> bool {
     if let Some(cwd) = target.and_then(|target| target.get("cwd")) {
         seen.insert("cwd".into(), cwd.clone());
     }
+    let mut told = Vec::new();
     for slice in WORKSPACE_SLICES {
-        if let Some(value) = target.and_then(|target| target.get(slice)) {
-            seen.insert(slice.into(), value.clone());
+        if let Some(value) = target.and_then(|target| target.get(slice))
+            && seen.insert(slice.into(), value.clone()).as_ref() != Some(value)
+        {
+            told.extend(match slice {
+                "instructionFilesContext" => Some("instructionFiles"),
+                "coreMemoryContext" => Some("coreMemory"),
+                _ => None,
+            });
         }
     }
     let mut next = pending.as_object().cloned().unwrap_or_default();
     next.insert("seen".into(), Value::Object(seen));
     header.insert("workspaceReroot".into(), Value::Object(next));
+    notice::note_folder_told(header, &told);
     true
 }
 
@@ -260,29 +271,107 @@ fn acknowledge_setup(header: &mut Header, revision: i64) -> bool {
     acknowledged
 }
 
-/// The staged working-folder change with nothing of it told.
+/// The folder of a prompt whose conversation tells another one, staged to be told.
+fn folder_to_tell(cwd: &Value) -> Value {
+    json!({ "version": 1, "revision": 1, "rootCwd": cwd, "seen": {}, "target": { "cwd": cwd } })
+}
+
+/// The staged working-folder change with nothing of it told; the prompt's folder, where a notice told one before the prompt
+/// was composed anew.
 fn retell_workspace(header: &Header) -> Option<HeaderChange> {
-    let mut pending = header.get("workspaceReroot").filter(|pending| pending.is_object())?.clone();
-    pending["seen"] = json!({});
+    let staged = header.get("workspaceReroot").filter(|pending| pending.is_object()).cloned().map(|mut pending| {
+        pending["seen"] = json!({});
+        pending
+    });
+    let pending = staged.or_else(|| notice::was_told(header, notice::FOLDER).then(|| folder_to_tell(header.get("cwd").unwrap_or(&Value::Null))))?;
     let mut change = HeaderChange::default();
     change.set.insert("workspaceReroot".into(), pending);
     Some(change)
 }
 
-/// Which MCP servers' instructions were given with their tools, forgotten.
+/// Header: which MCP servers' instructions were given with their tools.
+pub const MCP_INTRODUCED_KEYS: [&str; 2] = ["mcpInstructionsAnnounced", "mcpInstructionHashes"];
+
+/// [`MCP_INTRODUCED_KEYS`], forgotten.
 fn retell_mcp(header: &Header) -> Option<HeaderChange> {
-    let unset: Vec<String> =
-        ["mcpInstructionsAnnounced", "mcpInstructionHashes"].into_iter().filter(|key| header.contains_key(*key)).map(str::to_owned).collect();
+    let unset: Vec<String> = MCP_INTRODUCED_KEYS.into_iter().filter(|key| header.contains_key(*key)).map(str::to_owned).collect();
     (!unset.is_empty()).then(|| HeaderChange { unset, ..HeaderChange::default() })
 }
 
-/// The header changes that have the model told again what its prompt does not say of the settings, the working folder and the
-/// MCP servers: turns that may have told it left the conversation.
+/// The header changes that have the model told again what its front does not say of the tools, the settings, the working folder
+/// and the MCP servers: turns that may have told it left the conversation (a rewind, an undo, a fork).
 pub fn retell(header: &Header) -> impl Iterator<Item = HeaderChange> {
-    [mixdog_core_prompt::prompt::notice::retell_change(header), retell_workspace(header), retell_mcp(header)].into_iter().flatten()
+    let tools = super::thread_switches::retell_tool_list(header);
+    tools.into_iter().chain(retell_notices(header)).chain(retell_mcp(header))
 }
 
-/// What an accepted turn acknowledges (`commitAskTurn`, `ask-turn-settle.mjs:148-164`, in Node's order: deferred
+/// [`retell`] of the settings and the working folder alone.
+pub(crate) fn retell_notices(header: &Header) -> impl Iterator<Item = HeaderChange> {
+    [notice::retell_change(header), retell_workspace(header)].into_iter().flatten()
+}
+
+/// Of the reminders a turn `carried`, those its input still tells as a compaction left it in the conversation (`kept`): a
+/// compaction takes the settings notice out of it where the prompt it has rebuilt states the settings.
+pub(crate) fn still_told(carried: Revisions, kept: Option<&Value>) -> Revisions {
+    let Some(suffix) = kept.and_then(told_suffix) else { return Revisions::default() };
+    Revisions { settings: carried.settings.filter(|_| suffix.contains(notice::NOTICE_OPEN)), ..carried }
+}
+
+/// The runtime's own suffix a message still ends with; `None` for a bare or trimmed prompt, which may still record the context
+/// it no longer carries.
+pub fn told_suffix(message: &Value) -> Option<&str> {
+    let suffix = message.pointer("/meta/runtimeUserContext/suffix")?.as_str().filter(|suffix| !suffix.is_empty())?;
+    let held = match message.get("content")? {
+        Value::String(text) => text.ends_with(suffix),
+        Value::Array(parts) => parts.last().and_then(|part| part.get("text")).and_then(Value::as_str) == Some(suffix),
+        _ => false,
+    };
+    held.then_some(suffix)
+}
+
+/// The staged reminders `message` says as they stand now. One staged or reworded since is not in it and stays pending.
+/// `mode_instructions`: the text of a mode switch that holds none.
+pub fn told_by(message: &Value, header: &Header, mode_instructions: Option<&str>) -> Revisions {
+    let Some(suffix) = told_suffix(message) else { return Revisions::default() };
+    let staged = |notice: Option<Notice>| notice.filter(|notice| suffix.contains(&notice.content)).and_then(|notice| notice.revision);
+    let orchestration = orchestration_notice(header).and_then(|mode| {
+        let text = |instructions| super::thread_switches::mode_notice_text(&mode.mode, true, &[], instructions);
+        let content = mode.overlay.clone().or_else(|| mode_instructions.map(text))?;
+        mode.revision.filter(|_| suffix.contains(&content))
+    });
+    Revisions {
+        settings: notice::snapshot_pending(header).filter(|(_, content)| suffix.contains(content)).map(|(revision, _)| revision),
+        workflow: staged(workflow_notice(header)),
+        orchestration,
+        workspace: staged(workspace_notice(header)),
+        setup: staged(setup_notice(header)),
+        deferred: None,
+    }
+}
+
+/// What the header of `heir`, whose prompt is its own, takes with the conversation of `source`: what its notices told, and the
+/// heir's workflow, mode and folder to be told where they told another.
+pub(crate) fn told_with_rows(source: &Header, heir: &Header) -> Header {
+    use super::thread_switches::{current_mode, workflow_ref};
+    let mut after = heir.clone();
+    notice::keep_told(source, &mut after);
+    let workflow = |header: &Header| workflow_ref(header.get("workflow").unwrap_or(&Value::Null));
+    let (from, to) = (workflow(source), workflow(heir));
+    if notice::was_told(source, "workflow") && !to.is_null() && from["id"] != to["id"] {
+        after.insert("workflowSwitch".into(), json!({ "version": 1, "revision": 1, "from": from, "to": to }));
+    }
+    let (from, to) = (current_mode(source), current_mode(heir));
+    if notice::was_told(source, "orchestration") && from != to {
+        after.insert("orchestrationModeSwitch".into(), json!({ "version": 1, "revision": 1, "from": from, "to": to }));
+    }
+    let cwd = heir.get("cwd").unwrap_or(&Value::Null);
+    if notice::was_told(source, notice::FOLDER) && workspace_notice(heir).is_none() && !same_workspace_path(&text_of(source.get("cwd")), &text_of(Some(cwd))) {
+        after.insert("workspaceReroot".into(), folder_to_tell(cwd));
+    }
+    after.into_iter().filter(|(key, value)| heir.get(key) != Some(value)).collect()
+}
+
+/// What a turn whose message stays in the conversation acknowledges (`commitAskTurn`, `ask-turn-settle.mjs:148-164`, in Node's order: deferred
 /// delta, workflow, settings, orchestration mode, working folder, setup): the header change, `None` when nothing
 /// the turn carried is still pending at the revision it carried.
 pub fn acknowledge(header: &Header, revisions: &Revisions, now: i64) -> Option<HeaderChange> {
@@ -292,13 +381,13 @@ pub fn acknowledge(header: &Header, revisions: &Revisions, now: i64) -> Option<H
         acknowledged |= acknowledge_deferred(&mut after, revision, now);
     }
     if let Some(revision) = revisions.workflow {
-        acknowledged |= acknowledge_switch(&mut after, "workflowSwitch", revision);
+        acknowledged |= acknowledge_switch(&mut after, "workflowSwitch", revision, &["workflow", "orchestration"]);
     }
     if let Some(revision) = revisions.settings {
-        acknowledged |= mixdog_core_prompt::prompt::notice::acknowledge_pending(&mut after, revision);
+        acknowledged |= notice::acknowledge_pending(&mut after, revision);
     }
     if let Some(revision) = revisions.orchestration {
-        acknowledged |= acknowledge_switch(&mut after, "orchestrationModeSwitch", revision);
+        acknowledged |= acknowledge_switch(&mut after, "orchestrationModeSwitch", revision, &["orchestration"]);
     }
     if let Some(revision) = revisions.workspace {
         acknowledged |= acknowledge_workspace(&mut after, revision);

@@ -112,6 +112,11 @@ pub trait Conversation: Send + Sync {
         Ok(None)
     }
 
+    /// The turn's `input` as it is sent behind a summary, whose rebuilt prompt says what its notices told.
+    fn sent_input(&self, input: Value) -> Value {
+        input
+    }
+
     /// The session's folder as it stands now, which a workspace move during the turn changed: the folder the agent's
     /// session that goes on from a summary is opened in. `None` where the conversation does not read it.
     fn live_cwd(&self) -> Option<AbsPath> {
@@ -1799,6 +1804,10 @@ async fn begin(
                 }
                 let archive_accessible = session_can_read_archive(&session, context.calls.as_deref());
                 lead.push(summary.render_lead(archive_accessible));
+                let sent = conversation.sent_input(input.clone());
+                if sent != input {
+                    blocks = prompt_blocks_with_attachments(&sent, capabilities, attachments.as_ref()).await.0;
+                }
             }
             Ok(None) => {}
             Err(why) => {

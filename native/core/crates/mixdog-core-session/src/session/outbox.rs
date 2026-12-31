@@ -18,6 +18,7 @@ use std::sync::Arc;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::Reply;
 use mixdog_core_api::domain::approval::ApprovalId;
+use mixdog_core_api::ids::ItemId;
 use mixdog_core_api::ids::OpId;
 use mixdog_core_api::ids::QueuedId;
 use mixdog_core_api::ids::TurnId;
@@ -121,6 +122,18 @@ pub(crate) struct SteerCommitEffect {
     pub routines: Vec<(String, super::control::RoutineStart)>,
 }
 
+/// What a run's compaction leaves of the run once it is stored: its last message and its input as the compaction kept them.
+pub(crate) struct RunCompacted {
+    pub turn: TurnId,
+    pub last: Option<(ItemId, Value)>,
+    pub input: Option<Value>,
+    /// The header the compaction found, which a prompt handed back returns to.
+    pub before: Arc<mixdog_store::schema::record::Header>,
+    /// The run's own pass made it.
+    pub own_pass: bool,
+    pub ack: oneshot::Sender<Result<(), RunError>>,
+}
+
 /// What happens when an entry is released, or fails.
 pub(crate) enum Effect {
     Reply {
@@ -183,6 +196,12 @@ pub(crate) enum Effect {
         before: super::delegation::TurnChain,
         after: super::delegation::TurnChain,
     },
+    /// A run waits for its compaction: a save rolled back withdraws the unit, so the run changes only with what is stored.
+    RunCompacted(Box<RunCompacted>),
+    /// A steered row is stored: its line goes to the transcript the memory watcher tails.
+    Transcribe {
+        row: Value,
+    },
     /// Deferred routine settlement and rollback state for an atomic native steering unit.
     SteerCommit(Box<SteerCommitEffect>),
 }
@@ -239,7 +258,7 @@ pub(crate) fn answers_a_client(entry: &Entry) -> bool {
 /// shown only once durable; any other is shown as soon as it exists.
 fn withdrawn_on_failure(entry: &Entry) -> bool {
     answers_a_client(entry)
-        || entry.effects.iter().any(|effect| matches!(effect, Effect::InputDurable | Effect::Decided(_)))
+        || entry.effects.iter().any(|effect| matches!(effect, Effect::InputDurable | Effect::Decided(_) | Effect::RunCompacted(_)))
         || entry.durable.as_ref().is_some_and(|durable| durable.retain)
 }
 

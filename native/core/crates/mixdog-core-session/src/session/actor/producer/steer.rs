@@ -410,7 +410,8 @@ impl SessionActor {
                 last_model_after_iid = Some(row.iid.as_str().to_owned());
                 run.last_model = Some(row.clone());
             }
-            self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
+            let effects = transcribed(&record);
+            self.accept_record(record, Class::Normal, display, Vec::new(), effects);
         }
         delta.suppressed.retain(|key| self.suppressed.contains(key));
         let steer_effect = super::super::super::outbox::SteerCommitEffect {
@@ -1044,7 +1045,8 @@ impl SessionActor {
             {
                 run.last_model = Some(row.clone());
             }
-            self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
+            let effects = transcribed(&record);
+            self.accept_record(record, Class::Normal, display, Vec::new(), effects);
         }
     }
 

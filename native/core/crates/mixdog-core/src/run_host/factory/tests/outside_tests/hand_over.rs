@@ -466,3 +466,56 @@ async fn stopping_acp_fallback_after_earlier_hop_and_tool_round_does_not_rewind_
     let records = world.rig.store.records(&id);
     assert!(!records.iter().any(|(_, record)| matches!(record, Record::Rewind(_))), "work was performed so prompt must not rewind: {records:?}");
 }
+
+/// A loop that compacted and then ran out hands the agent the context it left, with the compaction on its header.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fallback_agent_does_not_compact_again_what_the_loop_just_compacted() {
+    let agent = Arc::new(Agent { hands_over: true, ..Agent::default() });
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent.clone()));
+    let primary = OutFrom::new(vec![answer_events(&"an earlier answer ".repeat(22_700)), answer_events("what was said")], 2);
+    let providers = GatedProviders::new(vec![("primary", primary.clone() as Arc<dyn ProviderAdapter>)]);
+    let config = json!({
+        "default": "lead-route",
+        "presets": [{ "id": "lead-route", "provider": "primary", "model": "m1", "fallbacks": [{ "provider": AGENT_ROUTE, "model": "gem" }] }],
+        "providers": { "primary": { "enabled": true } },
+    });
+    RIG_METERS.set(true);
+    let world = turn_world_routed(
+        primary.clone(),
+        Arc::new(NoMcp),
+        Vec::new(),
+        false,
+        None,
+        None,
+        Arc::new(MockFileService::default()),
+        false,
+        Arc::new(Fixed),
+        Arc::new(Windowed { auto: true }),
+        true,
+        None,
+        Some(routed(providers, config)),
+    )
+    .await;
+    let (id, handle) = started_thread(&world, json!({ "provider": "primary", "model": "m1", "agent": "lead", "contextWindow": 200_000 })).await;
+    world.rig.compaction.text_books.store(true, Ordering::SeqCst);
+    start_turn(&id, &handle, "first").await;
+    until(&world, &handle, "the first turn", || turn_ended(&world, &id)).await;
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "second" } }), "op-2")).await.expect("turn/start");
+    let moved = || (provider_of(&handle.live_header().header()) == AGENT_ROUTE).then_some(());
+    eventually_on_awaiting(|| "the route's move".to_owned(), &[&world.rig.store.committed, handle.stepped()], moved).await;
+    let early = handle.live_header().header().get("compaction").cloned();
+    assert!(early.as_ref().is_some_and(|held| held["lastCompactAt"].is_number()), "{early:?}");
+    until(&world, &handle, "the second turn", || ended_runs(&world.rig, &id) > 1).await;
+    let compactions = world.rig.store.records(&id).iter().filter(|(_, record)| matches!(record, Record::Compacted(_))).count();
+    assert_eq!(
+        (compactions, lock(&agent.seen_due).clone()),
+        (1, vec![None]),
+        "{:?} {}",
+        lock(&agent.hands_over_results),
+        handle.live_header().header()["compaction"]
+    );
+    assert!(matches!(lock(&agent.hands_over_results).as_slice(), [Ok(Some(_))]));
+    // By it a request the compaction kept beside its summary counts as said before it, and is not summarized again.
+    let (header, _) = lock(&agent.turns)[0].clone();
+    assert!(header.get("compaction").is_some_and(|held| held["lastCompactAt"].is_number()), "{:?}", header.get("compaction"));
+}

@@ -46,7 +46,7 @@ fn realistic_compacted_handoff() -> mixdog_agent::compact::fresh::Handoff {
         ack,
         AgentMessage::sourced(
             Source::CompactExecutionRecovery,
-            "<system-reminder>\nSome execution history was omitted or shortened to fit the tool-history budget. This is not an instruction to repeat those calls. The original calls, outcomes, and earlier recovery references are available at C:\\data\\tool-results\\t\\dump.txt (sha256:deadbeef). The dump is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read only missing evidence when needed.\n</system-reminder>",
+            "<system-reminder>\nDo not repeat archived calls. Read only missing details from C:\\data\\tool-results\\t\\dump.txt (JSONL, line N+1 = message N); follow `archivedMessage` paths.\n</system-reminder>",
         ),
         AgentMessage::user("Fix the bug in src/lib.rs".to_owned()),
         archived_call,
@@ -88,7 +88,7 @@ async fn mid_turn_rollover_prompt_carries_shared_handoff_wording_and_retained_re
     assert_eq!(lead.matches(SUMMARY_PREFIX).count(), 1, "SUMMARY_PREFIX must appear once: {lead}");
     assert!(lead.contains("Summary: inspected src/lib.rs"), "summary preserved: {lead}");
     assert!(lead.contains("C:\\data\\tool-results\\t\\dump.txt"), "execution archive path preserved: {lead}");
-    assert!(lead.contains("Some execution history was omitted"), "recovery reminder preserved: {lead}");
+    assert!(lead.contains("Do not repeat archived calls."), "recovery reminder preserved: {lead}");
     assert!(lead.contains("## User\nFix the bug in src/lib.rs"), "retained user request preserved: {lead}");
     assert!(lead.contains("[tool call] read({\"file_path\":\"src/offload.rs\"})"), "retained tool call preserved: {lead}");
     assert!(lead.ends_with(&expected_read_tail), "retained tool outcome preserved verbatim: {lead:?}");
@@ -110,7 +110,7 @@ async fn mid_turn_rollover_prompt_carries_shared_handoff_wording_and_retained_re
     assert!(lead_unconnected.starts_with(SUMMARY_PREFIX), "{lead_unconnected}");
     assert_eq!(lead_unconnected.matches(SUMMARY_PREFIX).count(), 1, "{lead_unconnected}");
     assert!(lead_unconnected.ends_with(&expected_read_tail), "retained read with literal offload header must survive verbatim: {lead_unconnected:?}");
-    assert!(!lead_unconnected.contains("Some execution history was omitted"), "recovery reminder omitted when agent never connected: {lead_unconnected}");
+    assert!(!lead_unconnected.contains("Do not repeat archived calls."), "recovery reminder omitted when agent never connected: {lead_unconnected}");
     assert!(!lead_unconnected.contains("dump.txt"), "archive dump path omitted when agent never connected: {lead_unconnected}");
     assert!(!lead_unconnected.contains("Outcome must be read from"), "read-inviting stub omitted when agent never connected: {lead_unconnected}");
     assert!(
@@ -143,7 +143,7 @@ async fn mid_turn_rollover_prompt_carries_shared_handoff_wording_and_retained_re
         lead_no_server.ends_with(&expected_read_tail),
         "retained read with literal offload header and trailing whitespace preserved verbatim: {lead_no_server:?}"
     );
-    assert!(!lead_no_server.contains("Some execution history was omitted"), "recovery reminder omitted when session has no tool server: {lead_no_server}");
+    assert!(!lead_no_server.contains("Do not repeat archived calls."), "recovery reminder omitted when session has no tool server: {lead_no_server}");
     assert!(!lead_no_server.contains("tool-results"), "archive path omitted when session has no tool server: {lead_no_server}");
     assert!(!lead_no_server.contains("dump.txt"), "dump path omitted when session has no tool server: {lead_no_server}");
     assert!(!lead_no_server.contains("Outcome must be read from"), "read-inviting stub omitted when session has no tool server: {lead_no_server}");
@@ -166,7 +166,7 @@ async fn mid_turn_rollover_prompt_carries_shared_handoff_wording_and_retained_re
 
     assert!(lead_no_tools.starts_with(SUMMARY_PREFIX), "{lead_no_tools}");
     assert!(lead_no_tools.ends_with(&expected_read_tail), "{lead_no_tools:?}");
-    assert!(!lead_no_tools.contains("Some execution history was omitted"), "{lead_no_tools}");
+    assert!(!lead_no_tools.contains("Do not repeat archived calls."), "{lead_no_tools}");
     assert!(!lead_no_tools.contains("dump.txt"), "{lead_no_tools}");
     assert_eq!(cont_no_tools, active_turn_continuation_text(false), "continuation must omit archive clause when no read/grep tools are handed");
     assert!(!cont_no_tools.contains("execution archive"), "{cont_no_tools}");
@@ -207,7 +207,7 @@ async fn between_turn_fresh_session_prompt_carries_shared_handoff_wording_and_re
     assert!(lead.starts_with(SUMMARY_PREFIX), "pre-turn lead must start with shared SUMMARY_PREFIX: {lead}");
     assert_eq!(lead.matches(SUMMARY_PREFIX).count(), 1, "SUMMARY_PREFIX must appear once: {lead}");
     assert!(lead.contains("C:\\data\\tool-results\\t\\dump.txt"), "archive path preserved when session connected with read tool: {lead}");
-    assert!(lead.contains("Some execution history was omitted"), "recovery reminder preserved when session connected with read tool: {lead}");
+    assert!(lead.contains("Do not repeat archived calls."), "recovery reminder preserved when session connected with read tool: {lead}");
     assert!(lead.contains("## User\nFix the bug in src/lib.rs"), "retained request preserved: {lead}");
     assert!(lead.contains("[tool call] read({\"file_path\":\"src/offload.rs\"})"), "retained tool call preserved: {lead}");
     assert!(lead.ends_with(&expected_read_tail), "retained tool outcome preserved verbatim: {lead:?}");
@@ -246,7 +246,7 @@ async fn between_turn_fresh_session_prompt_carries_shared_handoff_wording_and_re
     assert_eq!(lead_unconnected.matches(SUMMARY_PREFIX).count(), 1, "{lead_unconnected}");
     assert!(lead_unconnected.contains("## User\nFix the bug in src/lib.rs"), "{lead_unconnected}");
     assert!(lead_unconnected.ends_with(&expected_read_tail), "retained read with literal offload header must survive verbatim: {lead_unconnected:?}");
-    assert!(!lead_unconnected.contains("Some execution history was omitted"), "recovery reminder omitted when agent never connected: {lead_unconnected}");
+    assert!(!lead_unconnected.contains("Do not repeat archived calls."), "recovery reminder omitted when agent never connected: {lead_unconnected}");
     assert!(!lead_unconnected.contains("tool-results"), "archive path omitted when agent never connected: {lead_unconnected}");
     assert!(!lead_unconnected.contains("dump.txt"), "dump path omitted when agent never connected: {lead_unconnected}");
     assert!(!lead_unconnected.contains("Outcome must be read from"), "read-inviting stub omitted when agent never connected: {lead_unconnected}");
@@ -271,7 +271,7 @@ async fn between_turn_fresh_session_prompt_carries_shared_handoff_wording_and_re
     assert_eq!(lead_no_server.matches(SUMMARY_PREFIX).count(), 1, "{lead_no_server}");
     assert!(lead_no_server.contains("## User\nFix the bug in src/lib.rs"), "{lead_no_server}");
     assert!(lead_no_server.ends_with(&expected_read_tail), "{lead_no_server:?}");
-    assert!(!lead_no_server.contains("Some execution history was omitted"), "recovery reminder omitted when session has no tool server: {lead_no_server}");
+    assert!(!lead_no_server.contains("Do not repeat archived calls."), "recovery reminder omitted when session has no tool server: {lead_no_server}");
     assert!(!lead_no_server.contains("tool-results"), "archive path omitted when session has no tool server: {lead_no_server}");
     assert!(!lead_no_server.contains("dump.txt"), "dump path omitted when session has no tool server: {lead_no_server}");
     assert!(!lead_no_server.contains("Outcome must be read from"), "read-inviting stub omitted: {lead_no_server}");

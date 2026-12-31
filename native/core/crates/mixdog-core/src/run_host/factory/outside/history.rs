@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Whether a summary of the turn is stored; held from before one is handed to the store until the turn has taken it.
+#[allow(clippy::disallowed_types, reason = "held over one save on purpose: the turn's end waits for what came of it")]
+pub(super) type SummaryStored = tokio::sync::Mutex<bool>;
+
 /// The conversation a session holds from before a turn, for an agent that starts without it.
 pub struct History {
     pub(super) port: RunPort,
@@ -33,6 +37,9 @@ pub struct History {
     pub(super) due: Option<(u64, u64)>,
     /// Set once automatic compaction fails in this turn so continuation rounds of the same turn do not storm.
     pub(super) compaction_failed: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) compacted: Arc<SummaryStored>,
+    /// The session's prompt is rebuilt after a compaction: the turn's input goes on without its settings notice.
+    pub(super) prompt_rebuilt: bool,
     /// Where the prompt fold a stored summary owes is taken, as a run of the loop takes its compaction's.
     pub(super) fold: Arc<dyn mixdog_agent::env::McpCatalog>,
     /// The system messages of the session's prompt as the fold of the last summary this history stored left them,
@@ -42,6 +49,37 @@ pub struct History {
     pub(super) calls: Arc<HandedCalls>,
     /// The session's folder as it stands now.
     pub(super) live_cwd: Option<mixdog_agent::tools::LiveCwd>,
+}
+
+/// The turn's `input` as a compaction that rebuilds the prompt keeps it: without its settings notice. The runtime's text comes out
+/// where the input has it, with what a round added around it.
+pub(super) fn without_settings_notice(mut input: Value) -> Value {
+    let Some(suffix) = input.pointer("/meta/runtimeUserContext/suffix").and_then(Value::as_str).filter(|suffix| !suffix.is_empty()).map(str::to_owned) else {
+        return input;
+    };
+    let kept = mixdog_agent::compact::fresh::without_settings_notice(&suffix);
+    if kept == suffix {
+        return input;
+    }
+    let drop_from = |text: &mut Value| {
+        let Some(at) = text.as_str().and_then(|text| text.rfind(&suffix)) else { return false };
+        let whole = text.as_str().unwrap_or_default();
+        *text = Value::String(format!("{}{kept}{}", &whole[..at], &whole[at + suffix.len()..]));
+        true
+    };
+    match &mut input["content"] {
+        Value::Array(parts) => {
+            let at = parts.iter_mut().rposition(|part| part.get_mut("text").is_some_and(drop_from));
+            if let Some(at) = at.filter(|at| parts[*at]["text"] == "" && parts.len() > 1) {
+                parts.remove(at);
+            }
+        }
+        content => {
+            drop_from(content);
+        }
+    }
+    input["meta"]["runtimeUserContext"]["suffix"] = json!(kept);
+    input
 }
 
 /// The reading and the trigger of a context that reached the session's compaction trigger: the pressure a provider's
@@ -250,6 +288,11 @@ impl History {
         lock(&self.rebuilt).clone()
     }
 
+    /// The turn's `input` as it is sent behind a summary: without its settings notice where the summary's fold rebuilt the prompt.
+    pub fn sent_input(&self, input: Value) -> Value {
+        if matches!(&*lock(&self.rebuilt), Ok(Some(_))) { without_settings_notice(input) } else { input }
+    }
+
     /// The session's folder as it stands now, which a workspace move during the turn changed; `None` where the turn
     /// does not read it.
     pub fn live_cwd(&self) -> Option<mixdog_core_api::domain::common::AbsPath> {
@@ -428,7 +471,9 @@ impl History {
         };
         push_rows(&mut replacement, &mut present_ids, &before);
         present_ids.insert(anchor_input.0.clone());
-        replacement.push(anchor_input.clone());
+        let kept_input = anchor_input.1.clone();
+        let kept_input = if self.prompt_rebuilt { without_settings_notice(kept_input) } else { kept_input };
+        replacement.push((anchor_input.0.clone(), kept_input));
         push_rows(&mut replacement, &mut present_ids, &after);
         for (iid, body) in &self.after_input {
             if present_ids.insert(iid.clone()) {
@@ -438,21 +483,30 @@ impl History {
         let kept_count = if include_input_in_text || !self.taken_over.is_empty() { replacement.len() } else { before.len() + after.len() };
         let now_ms = self.clock.now_ms();
         let compaction = Compaction { replacement, at: now_ms, dropped_count: rows.len().saturating_sub(kept_count) as u64, dropped: None };
-        // Commit Record::Compacted together with the header reset (and AGENT_SESSION unset when leaving the agent
-        // session) in a single atomic outbox unit so a cancel after queueing can never leave Record::Compacted paired
-        // with the old agent session or stale lastContextTokens.
-        let now = mixdog_js::json_number(now_ms as f64);
-        let set = [("lastContextTokens", json!(0)), ("lastContextTokensUpdatedAt", now), ("lastContextTokensStaleAfterCompact", json!(false))]
-            .into_iter()
-            .map(|(key, value)| (key.to_owned(), value))
-            .collect();
+        // The agent's session is left in the unit of Record::Compacted, so a cancel after queueing can never pair the
+        // summary with the old agent session; the session states the count, time and reading there itself.
         let unset = if leave_agent_session { vec![mixdog_core_session::session::turn_ops::AGENT_SESSION.to_owned()] } else { Vec::new() };
-        let header_change = mixdog_store::schema::record::HeaderChange { set, unset, patch: Default::default() };
-        self.port.compacted_with_header(compaction, header_change).await.map_err(|error| format!("the summary could not be stored: {error:?}"))?;
-        // The calls the summary took out leave the session's context: the ids of the calls that enter it from here on
+        let header_change = mixdog_store::schema::record::HeaderChange { unset, ..Default::default() };
+        let mut compacted = self.compacted.clone().lock_owned().await;
+        if self.port.is_cancelled() {
+            return Err("the turn was stopped before the summary was stored".to_owned());
+        }
+        // The calls the summary takes out leave the session's context: the ids of the calls that enter it from here on
         // are told apart from theirs.
         self.port.calls_left(self.port.call_epoch() + 1);
-        self.held.store(before.len(), Ordering::SeqCst);
+        let (port, held, before) = (self.port.clone(), self.held.clone(), before.len());
+        // On its own, as a stop drops this future: what is handed over is taken when it is stored.
+        let stored = mixdog_rt::spawn(
+            "run-outside-summary",
+            mixdog_rt::TaskClass::Work,
+            mixdog_rt::carry_task_locals(async move {
+                port.compacted_with_header(compaction, header_change).await?;
+                held.store(before, Ordering::SeqCst);
+                *compacted = true;
+                Ok::<_, RunError>(())
+            }),
+        );
+        stored.await.unwrap_or(Err(RunError::Closed)).map_err(|error| format!("the summary could not be stored: {error:?}"))?;
         let stored = self.clock.now_ms();
         // The write marked the prompt fold it owes. Taken now, the agent's session that goes on from the summary is
         // opened under the prompt the next turn is asked with; one that fails stays owed to the next turn start and

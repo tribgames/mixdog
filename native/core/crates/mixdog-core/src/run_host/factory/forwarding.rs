@@ -127,12 +127,7 @@ pub(super) fn send_prepared(out: &mpsc::UnboundedSender<Shown>, port: &RunPort, 
             match &shown {
                 Shown::Usage(report) => port.prepare_report(&report.outgoing).await,
                 Shown::Check(check) => port.prepare_report(&check.messages).await,
-                Shown::Pass(pass) => {
-                    port.prepare_report(&pass.request).await;
-                    if let mixdog_agent::env::PassStage::Done { after, .. } = &pass.stage {
-                        port.prepare_report(after).await;
-                    }
-                }
+                Shown::Pass(pass) => port.prepare_report(&pass.request).await,
                 _ => {}
             }
             shown
@@ -236,7 +231,7 @@ pub(super) async fn forward_report(port: &RunPort, shown: Shown) -> Result<(), R
             }
             Ok(())
         }
-        // Unwrapped by the forwarder before it gets here.
+        // Taken by the forwarder before it gets here.
         Shown::Prepared(_) => Ok(()),
     }
 }

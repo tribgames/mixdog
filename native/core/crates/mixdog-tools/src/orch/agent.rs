@@ -127,8 +127,6 @@ pub struct TaskReport {
     pub executions: Vec<String>,
     /// How the work ended.
     pub status: String,
-    /// What the report tells beyond the view's result.
-    pub rest: String,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -498,10 +496,6 @@ pub fn render_task(v: &TaskView, include_diagnostics: bool) -> String {
                 TaskResult::Json(value) => value.clone(),
             })),
         }
-    }
-    if let Some(rest) = v.report.as_ref().map(|report| report.rest.as_str()).filter(|rest| !rest.is_empty()) {
-        lines.push(String::new());
-        lines.push(rest.to_owned());
     }
     lines.join("\n")
 }

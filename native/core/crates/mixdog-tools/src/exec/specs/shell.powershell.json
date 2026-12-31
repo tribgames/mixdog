@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "compressible": true
   },
-  "description": "Run programs, builds, tests, and computation. Never use for dedicated-tool work: Get-Content/cat/type→read; Select-String/findstr/rg→grep; Get-ChildItem/ls/dir→glob/list; file changes→edit/apply_patch. Git/gh run without pager, editor, or prompt. Keep output small: status -sb; log --oneline -n N; diff --stat, then -U1 -- <paths>; gh --json/--jq, --limit, failed logs only. Plain diff omits untracked files; config writes are repo-local; partial staging via patch + git apply --cached; worktrees: worktree (git worktree: list only). Holds 60s; then, or on new user input (if mid-turn steering is supported), backgrounds with task_id (keeps running); its result arrives as a notice. Notices that come during a hold are delivered when the command returns. Never sleep/poll-loop: use background:true or wait_ms. Cancel a server started only for a check once the check is done; one the user asked for stays. A read-type call placed after shell runs only when shell ends; place independent reads before it. Output is shown only to you; relay what the user needs.",
+  "description": "Run programs, builds, tests, and computation. Never use for dedicated-tool work: Get-Content/cat/type→read; Select-String/findstr/rg→grep; Get-ChildItem/ls/dir→glob/list; file changes→edit/apply_patch. Keep git/gh output small (--stat, -n, --json). Plain diff omits untracked files; partial staging via patch + git apply --cached. A command still running after 60 s, or when the user writes mid-turn (where supported), goes to the background with a task_id; its result arrives as a notice, so never sleep or poll for it. wait_ms changes the hold; background:true starts it there. Cancel a server started only for a check once the check is done; one the user asked for stays. Place independent reads before a shell call: reads after it wait.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -19,7 +19,7 @@
       },
       "command": {
         "type": "string",
-        "description": "PowerShell: ; independent, if ($LASTEXITCODE) { return } dependent; single-quote jq/regex, never \\\"; no Bash heredocs/</dev/null; Select-Object shapes command output only; multiline python/node via @'…'@ | python - (node -); 2>$null; /c/→C:\\; $PID reserved."
+        "description": "PowerShell: ; independent, if ($LASTEXITCODE) { return } dependent; single-quote jq/regex, never \\\"; no Bash heredocs; multiline python/node via @'…'@ | python - (node -)."
       },
       "cwd": {
         "type": "string",

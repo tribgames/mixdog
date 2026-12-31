@@ -44,7 +44,7 @@
       },
       "prompt": {
         "type": "string",
-        "description": "Spawn brief: goal/why, scope/out-of-scope, done-when; target and result, not steps."
+        "description": "Spawn brief."
       },
       "message": {
         "type": "string",
@@ -63,11 +63,11 @@
         "enum": [
           "worktree"
         ],
-        "description": "spawn only, not with cwd (same-tag inherits): copy + build dir until integrated."
+        "description": "spawn only, when the user asks for a worktree; not with cwd (same-tag inherits): copy + build dir until integrated."
       },
       "context": {
         "type": "string",
-        "description": "spawn/send: user decisions, verified facts (path:line), what was ruled out, and files worth reading; constraints go in prompt."
+        "description": "spawn/send: verified context the agent needs for its judgment; constraints go in prompt."
       },
       "attachments": {
         "type": "array",

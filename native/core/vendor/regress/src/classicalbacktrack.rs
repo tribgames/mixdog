@@ -413,7 +413,6 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         // Oh no where is the continuation? It's one past the loop body, which is one
         // past the loop. Strap in!
         let continuation = ip + 2;
-        // Backtracking is possible.
         if greedy {
             if min_pos != max_pos {
                 self.bts.push(BacktrackInsn::GreedyLoop1Char {

@@ -22,6 +22,7 @@ use super::execution_tail::build_execution_tail_fitting;
 use super::execution_tail::transcript_dump;
 use super::file_restore::FileRestoreState;
 use super::file_restore::FileRestorer;
+use super::file_restore::MAX_RESTORED_FILES;
 use super::file_restore::RestoreOptions;
 use super::file_restore::RestoreTime;
 use super::file_restore::TimedRestorer;
@@ -29,8 +30,9 @@ use super::messages::context_ack_message;
 use super::messages::is_protected_context_ack;
 use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
+use super::messages::request_start;
 use super::messages::split_protected_context_indexed;
-use super::sizes::{CompactSizes, in_window};
+use super::sizes::{CompactSizes, INDEX_MAX_TOKENS, estimated, in_window};
 use super::skills::{CurrentSkills, SkillState, is_restored_load};
 use super::triggers::RequestMediaLimit;
 use crate::message::AgentMessage;
@@ -355,6 +357,8 @@ pub struct FreshOptions {
     /// Node `latestUserPrefix`: the current Goal snapshot the kept latest request carries ahead of
     /// its text, or the standalone context row when no real request is left.
     pub latest_user_prefix: String,
+    /// The prompt is rebuilt after the compaction and states the settings: no kept request tells of them.
+    pub prompt_rebuilt: bool,
     /// Ephemeral per-request tail reminder (`send.rs` `TailReminder`) appended on the next send,
     /// when known (`None` for manual/between-turns compaction).
     pub tail_reminder: Option<String>,
@@ -518,11 +522,14 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
         }
     }
     let latest_user = latest_actual_user_instruction_index(&conversation);
+    // A steered turn is still told by the message that began it.
+    let begun_by = latest_user.and_then(|index| request_start(&conversation, index));
     // Project older requests before budgeting; the shared user-message rules still decide tail retention.
     let mut live = Vec::with_capacity(conversation.len());
     let mut live_input_indices = preserves_indices.then(|| Vec::with_capacity(conversation.len()));
     for (index, (m, orig_idx)) in conversation.into_iter().zip(conversation_indices).enumerate() {
-        let kept = if Some(index) == latest_user { m } else { ctx.attachments.reference_media(&strip_runtime_user_context(&m)).await };
+        let kept =
+            if Some(index) == latest_user || Some(index) == begun_by { m } else { ctx.attachments.reference_media(&strip_runtime_user_context(&m)).await };
         if stays_live(&kept) {
             live.push(kept);
             if let Some(indices) = &mut live_input_indices {
@@ -602,6 +609,13 @@ fn transcript_pointer(dump: &Artifact) -> String {
         "{TRANSCRIPT_POINTER_LEAD} {} (JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message). Read it only for exact details this summary lacks, such as code, error text or output written earlier.",
         dump.display_path
     )
+}
+
+/// The dump the header of `summary` names.
+fn summary_dump(summary: &AgentMessage) -> Option<String> {
+    let text = summary.text();
+    let named = text.lines().find_map(|line| line.strip_prefix(TRANSCRIPT_POINTER_LEAD))?;
+    Some(named.split_once(" (JSONL:")?.0.trim().to_owned())
 }
 
 /// The summary message for a handoff, plus the UTF-8 bytes and tokens added beyond the compact
@@ -684,10 +698,15 @@ fn post_process_tail(
     opts: &FreshOptions,
 ) -> Vec<AgentMessage> {
     skills.reconcile_tail(&mut volatile);
-    if let Some(latest) = latest_user
-        && let Some(index) = volatile.iter().rposition(|m| m.role() == Role::User && m.message.content == latest.message.content)
-    {
-        volatile[index] = prepend_latest_user_context(&volatile[index], &opts.latest_user_prefix);
+    let latest = latest_user.as_ref().and_then(|latest| volatile.iter().rposition(|m| m.role() == Role::User && m.message.content == latest.message.content));
+    for (index, message) in volatile.iter_mut().enumerate() {
+        if Some(index) == latest {
+            *message = prepend_latest_user_context(message, &opts.latest_user_prefix, opts.prompt_rebuilt);
+        } else if let Some(cleaned) =
+            with_clean_context(message, &|context| without_restated(&GOAL_STATE_REMINDER.replace_all_with(context, |_| String::new()), opts.prompt_rebuilt))
+        {
+            *message = cleaned;
+        }
     }
     volatile.extend(continuation.clone());
     // Older compacted sessions may have only synthetic Goal turns left: the current snapshot is kept
@@ -724,7 +743,7 @@ fn make_stable_head(
     stable_head.extend(summary.clone());
     stable_head.extend(stable_ack);
     stable_head.extend(skills.restored_rows());
-    stable_head.extend(skills.reload_lines(volatile));
+    stable_head.extend(skills.reload_line(volatile));
     stable_head
 }
 
@@ -757,15 +776,31 @@ static GOAL_STATE_REMINDER: LazyLock<JsRegex> =
 static TODO_STATE_REMINDER: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r"<system-reminder>\s*<todo_state>[\s\S]*?<\/todo_state>\s*<\/system-reminder>\s*", "gi"));
 
-/// The settings notice (`mixdog_core_prompt::prompt::notice`): the prompt composed anew after the compaction holds the
-/// settings as they stand, which may have moved on from what the notice told.
+/// The settings notice (`mixdog_core_prompt::prompt::notice`): a prompt composed anew after it holds the settings as they stand,
+/// which may have moved on from what it told. A notice of another workflow, orchestration mode or working folder says more
+/// than that prompt does and stays. The user's texts it quotes may name the closing tag: its own ends the paragraph.
 static SETTINGS_NOTICE: LazyLock<JsRegex> =
-    LazyLock::new(|| JsRegex::new_static(r"<system-reminder>\s*Settings changed during this conversation;[\s\S]*?<\/system-reminder>\s*", "gi"));
+    LazyLock::new(|| JsRegex::new_static(r"<system-reminder>\s*Settings changed during this conversation;[\s\S]*?<\/system-reminder>(?=\n\n|\s*$)\s*", "gi"));
 
-/// Runtime context without what is stated anew after a compaction: a todo snapshot, a settings notice.
-fn without_restated(context: &str) -> String {
+/// Runtime context without what is stated anew after a compaction: a todo snapshot, and by a rebuilt prompt the settings.
+fn without_restated(context: &str, prompt_rebuilt: bool) -> String {
     let context = TODO_STATE_REMINDER.replace_all_with(context, |_| String::new());
-    SETTINGS_NOTICE.replace_all_with(&context, |_| String::new())
+    if prompt_rebuilt { without_settings(&context) } else { context }
+}
+
+fn without_settings(context: &str) -> String {
+    SETTINGS_NOTICE.replace_all_with(context, |_| String::new())
+}
+
+/// The recorded suffix of a message as it stands without its settings notice.
+pub fn without_settings_notice(suffix: &str) -> String {
+    clean_suffix(suffix, &without_settings)
+}
+
+/// A context's suffix after `clean`, without the separators that then end it: a text part of nothing but those is refused.
+fn clean_suffix(suffix: &str, clean: &dyn Fn(&str) -> String) -> String {
+    let kept = clean(suffix);
+    if kept == suffix { kept } else { mixdog_js::js_trim_end(&kept).to_owned() }
 }
 
 /// `withRuntimeUserContext`'s content: text gains `prefix` and `suffix`, parts gain them as text blocks.
@@ -785,28 +820,31 @@ fn runtime_user_context(meta: &serde_json::Map<String, JsonValue>, message: &Age
     Some((context.get("prefix")?.as_str()?.to_owned(), context.get("suffix")?.as_str()?.to_owned()))
 }
 
-fn strip_restated_context(message: &AgentMessage) -> AgentMessage {
-    let Some(stored) = &message.stored else {
-        return message.clone();
-    };
-    let mut row = stored.to_map();
-    let mut meta = row.get("meta").and_then(JsonValue::as_object).cloned().unwrap_or_default();
-    let Some((old_prefix, old_suffix)) = runtime_user_context(&meta, message) else {
-        return message.clone();
-    };
-    let clean_prefix = without_restated(&old_prefix);
-    let clean_suffix = without_restated(&old_suffix);
+/// `message` with its recorded runtime context put through `clean`; `None` when that changes nothing, or would leave a message
+/// of no content.
+fn with_clean_context(message: &AgentMessage, clean: &dyn Fn(&str) -> String) -> Option<AgentMessage> {
+    let meta = message.stored.as_ref()?.get("meta")?.as_object()?;
+    let (old_prefix, old_suffix) = runtime_user_context(meta, message)?;
+    let clean_prefix = clean(&old_prefix);
+    let clean_suffix = clean_suffix(&old_suffix, clean);
     if clean_prefix == old_prefix && clean_suffix == old_suffix {
-        return message.clone();
+        return None;
     }
-    let Some(content) = stripped_content(&message.message.content, &old_prefix, &old_suffix) else {
-        return message.clone();
-    };
+    let own = stripped_content(&message.message.content, &old_prefix, &old_suffix)?;
     let new_prefix = match mixdog_js::js_trim(&clean_prefix) {
         "" => String::new(),
         kept => format!("{kept}\n\n"),
     };
-    let content = with_prefix(&content, &new_prefix, &clean_suffix);
+    let content = with_prefix(&own, &new_prefix, &clean_suffix);
+    let empty = match &content {
+        Content::Text(body) => mixdog_js::js_trim(body).is_empty(),
+        Content::Parts(parts) => parts.is_empty(),
+    };
+    if empty {
+        return None;
+    }
+    let mut meta = meta.clone();
+    let mut row = message.stored.as_ref()?.to_map();
     if new_prefix.is_empty() && clean_suffix.is_empty() {
         meta.shift_remove("runtimeUserContext");
     } else {
@@ -819,21 +857,28 @@ fn strip_restated_context(message: &AgentMessage) -> AgentMessage {
     }
     if let Content::Text(body) = &content {
         row.insert("content".to_owned(), JsonValue::String(body.to_string()));
+    } else if let (Content::Parts(old), Some(JsonValue::Array(parts))) = (&message.message.content, row.get_mut("content"))
+        && parts.len() == old.len()
+    {
+        let block = |text: &str| (!text.is_empty()).then(|| serde_json::json!({ "type": "text", "text": text }));
+        let own = parts[usize::from(!old_prefix.is_empty())..parts.len() - usize::from(!old_suffix.is_empty())].to_vec();
+        *parts = block(&new_prefix).into_iter().chain(own).chain(block(&clean_suffix)).collect();
     }
     let mut out = message.clone();
     out.message.content = content;
     out.stored = Some(std::sync::Arc::new(row.into()));
-    out
+    Some(out)
 }
 
 /// `prependLatestUserContext`: the latest request with `prefix` (trimmed) ahead of its own text
 /// as producer-owned runtime context. Its own context comes off first; a Goal or todo snapshot
 /// its suffix carried is replaced by the one the prefix brings, and any stale todo snapshot or
-/// settings notice is removed even when the new prefix carries none.
-fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMessage {
+/// settings notice a rebuilt prompt answers is removed even when the new prefix carries none.
+fn prepend_latest_user_context(message: &AgentMessage, prefix: &str, prompt_rebuilt: bool) -> AgentMessage {
+    let clean = |context: &str| without_restated(context, prompt_rebuilt);
     let text = mixdog_js::js_trim(prefix);
     if text.is_empty() {
-        return strip_restated_context(message);
+        return with_clean_context(message, &clean).unwrap_or_else(|| message.clone());
     }
     // A message the run built has no stored row yet: its text one is the base the meta rides on.
     let mut row = match (&message.stored, &message.message.content) {
@@ -862,7 +907,7 @@ fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMes
     if text.contains("<goal_state>") {
         suffix = GOAL_STATE_REMINDER.replace_all_with(&suffix, |_| String::new());
     }
-    suffix = without_restated(&suffix);
+    suffix = clean_suffix(&suffix, &clean);
     let prefix = format!("{text}\n\n");
     let content = with_prefix(&content, &prefix, &suffix);
     if message.stored.is_none()
@@ -886,11 +931,6 @@ fn finalize_assembled(messages: &[AgentMessage], base: &[AgentMessage], assemble
     // becomes, after every edit (a Goal prefix, a referenced attachment, a shortened result).
     crate::recovery::rebind_thinking(messages, &mut result, end);
     rebase_effort(base, result)
-}
-
-/// The most the index of what is left out takes in a window of `window`: its file lines can pass its own share.
-fn index_room(opts: &FreshOptions, window: u64) -> u64 {
-    in_window(opts.sizes.index, window, opts.token_calibration) * 2
 }
 
 /// What of `share` restored content may take beside the `kept` tokens of a rebuild of `before`: below `ceiling`, and no more
@@ -917,9 +957,10 @@ async fn fresh_layout(
     let replace_conversation = replaces_conversation(opts);
     let uncovered = uncovered_from(source, messages, opts);
     let covered = &source.live[..uncovered.unwrap_or(source.live.len())];
+    let previous_dump = source.previous_summary.as_ref().and_then(summary_dump);
     let (summary, transcript, summary_body_bytes, summary_body_tokens) = if replace_conversation {
         // A preview names the path the dump would take, so it measures the same header the real pass writes.
-        let transcript = transcript_dump(&ctx.tail, &source.live).await;
+        let transcript = transcript_dump(&ctx.tail, &source.live, previous_dump.as_deref()).await;
         let (message, body_bytes, body_tokens) = fresh_context_summary_message_measured(ctx, covered, handoff, transcript.as_ref());
         (Some(message), transcript, body_bytes, body_tokens)
     } else {
@@ -936,6 +977,7 @@ async fn fresh_layout(
         token_calibration: opts.token_calibration,
         uncovered,
         sizes: opts.sizes,
+        previous_dump: previous_dump.as_deref(),
     };
     let tail_reminder = opts.tail_reminder.as_deref();
     let held_skills = &*skills;
@@ -969,7 +1011,7 @@ async fn fresh_layout(
     // room of neither.
     let size = |layout: &Layout| ctx.tail.meter.compact_messages(&layout.finalized);
     let window = tail_options.context_window;
-    let kept = size(&named).saturating_add(index_room(opts, window));
+    let kept = size(&named).saturating_add(estimated(INDEX_MAX_TOKENS, opts.token_calibration));
     let room = restore_room(in_window(opts.sizes.skills, window, opts.token_calibration), before_tokens, kept, ceiling);
     skills.restore_within(room, &named.tail.volatile, ctx.tail.meter);
     if skills.restores_any() {
@@ -1130,6 +1172,7 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         return Ok(PlannedFresh { result: FreshResult { messages: base, fresh_context: false }, summary_body_tokens: 0 });
     }
     let mut source = split_fresh_source(ctx, &base).await;
+    crate::project::mark_answered_steers(&mut source.live);
     // The caller compares the result with the transcript as it came.
     let before_tokens = before_tokens.min(ctx.tail.meter.compact_messages(messages));
     let mut skills = SkillState::read(&source.live, resolver, opts.preview, &opts.restore_time).await;
@@ -1190,17 +1233,19 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
     )
     .await;
     let window = if opts.context_window > 0 { opts.context_window } else { budget_tokens };
-    let index_tokens = in_window(opts.sizes.index, window, opts.token_calibration);
     if replace_conversation {
-        file_state.list_dropped(&source.live, &rebuilt, meter, index_tokens);
+        file_state.list_dropped(&source.live, &rebuilt);
     }
     let rebuilt_tokens = meter.compact_messages(&rebuilt);
-    // What is left out is named even where nothing more fits below the ceiling; the file lines can pass the index's own share.
-    let limit = budget.max(ceiling).max(rebuilt_tokens.saturating_add(index_room(opts, window)).min(widest));
+    let index_tokens = estimated(INDEX_MAX_TOKENS, opts.token_calibration);
+    // What is left out is named even where nothing more fits below the ceiling.
+    let limit = budget.max(ceiling).max(rebuilt_tokens.saturating_add(index_tokens).min(widest));
     let result = if file_state.should_emit(replace_conversation, layout.tail.omitted_groups) {
+        let files = in_window(opts.sizes.files, window, opts.token_calibration);
         let restore_opts = RestoreOptions {
             available_budget: limit.saturating_sub(rebuilt_tokens),
-            excerpt_tokens: restore_room(in_window(opts.sizes.files, window, opts.token_calibration), before_tokens, rebuilt_tokens, ceiling),
+            excerpt_tokens: restore_room(files, before_tokens, rebuilt_tokens, ceiling),
+            file_tokens: files / MAX_RESTORED_FILES as u64,
             index_tokens,
             preview: opts.preview,
         };

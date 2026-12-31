@@ -319,6 +319,7 @@ fn left_turn(sink: &PortSink, rows: &StoredRows, input_item: &ItemId, preloaded_
         context.push((sink.iid_of(message), stored(message)));
     }
     let len = context.len();
+    let input = at.map_or(input, |at| context[at].1.clone());
     match at {
         Some(at) if !produced && at + 1 == len => {
             context.truncate(at);
@@ -788,7 +789,7 @@ async fn prepare_drive(
     }
     let turn_transcript = transcripts.as_ref().and_then(|files| files.turn(thread.as_str(), &header, &prior));
     if let Some(transcript) = &turn_transcript {
-        transcript.user(input_body.get("content").unwrap_or(&Value::Null));
+        transcript.prompt(&input_body);
     }
     // `dispatchPromptSubmit` (`turn-prepare.mjs:185-208`), after the prompt row and before the model is asked: a handler's
     // block refuses the turn (`prompt blocked by hook: <reason>`), a hook failure decides nothing, and the context the
@@ -807,7 +808,10 @@ async fn prepare_drive(
         if let Err(error) = port.context_restored(stored).await {
             tracing::warn!("[session] the refused prompt could not be removed from the model context: {error:?}");
         }
-        return Err(failed(format!("prompt blocked by hook: {}", verdict.reason.as_deref().unwrap_or_default()), Value::Null));
+        return Err(failed(
+            format!("{} {}", mixdog_core_session::session::search_backfill::REFUSED_PROMPT, verdict.reason.as_deref().unwrap_or_default()),
+            Value::Null,
+        ));
     }
     let turn_context = super::super::lifecycle_hooks::turn_context(own_context.as_deref(), &verdict.context);
     let compaction_guard = mixdog_agent::limits::CompactionGuard::default();
@@ -1573,7 +1577,9 @@ impl RunEnd {
         if let AgentError::Outside(moved) = &failure.error
             && let Some(agents) = ctx.outside.clone().filter(|agents| agents.serves(&moved.header))
         {
-            let mut header = moved.header.clone();
+            // The header as the run left it: a compaction ahead of the hop is counted on it since.
+            let _ = self.end_port.writes_landed().await;
+            let mut header = ctx.parts.live_header(&ctx.thread).filter(|live| agents.serves(live)).unwrap_or_else(|| moved.header.clone());
             apply_header_change(&mut header, left.saved);
             publish_agent_route(&ctx.liveness, &ctx.thread, &header);
             let turn_left = left_turn(&self.sink, &self.rows, &ctx.input_item, &left.preloaded_after_input);

@@ -33,6 +33,8 @@ pub struct Sections<'a> {
     pub project_instructions: &'a str,
     pub custom_rules: &'a str,
     pub agent_profile: &'a str,
+    /// The user's shared part of the output styles, as a file.
+    pub style_common: &'a str,
 }
 
 /// `hashOf`: the first 16 hex digits of the SHA-256 of the trimmed text.
@@ -74,8 +76,12 @@ pub fn prompt_settings_record(sections: &Sections) -> Value {
     let text = |value: &str| Value::String(value.to_owned());
     let mut texts = Map::new();
     texts.insert("meta".into(), text(sections.meta));
+    if !sections.style_common.is_empty() {
+        texts.insert("styleCommon".into(), text(sections.style_common));
+    }
     if !sections.workflow_id.is_empty() {
         texts.insert("workflowId".into(), text(sections.workflow_id));
+        texts.insert("workflow".into(), text(sections.workflow));
     }
     texts.insert("orchestration".into(), text(sections.orchestration));
     texts.insert("orchestrationMode".into(), text(sections.orchestration_mode));

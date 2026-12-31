@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use mixdog_agent::agent_tool::board::{Completion, JobBoard, JobMeta, JobOwner, NewJob};
 use mixdog_agent::agent_tool::flow::job_starter::{JobStarter, StartContext};
-use mixdog_agent::agent_tool::flow::seams::{TurnError, TurnResult, TurnSessions};
+use mixdog_agent::agent_tool::flow::seams::TurnResult;
 use mixdog_agent::agent_tool::host::{CloseOptions, Hide, MemberClose, MemberOutcome, OpenSession, Sessions};
 use mixdog_core_api::ThreadHandle;
 use mixdog_core_api::call::{CallContext, CoreRequest, Reply};
@@ -180,34 +180,6 @@ impl Sessions for RecordingSessions {
     fn clear_statusline_route(&self, _session_id: &str) {}
 }
 
-struct NoopTurnSessions;
-#[async_trait]
-impl TurnSessions for NoopTurnSessions {
-    fn take_stopped_shell_jobs(&self, _session_id: &str) -> mixdog_agent::agent_tool::flow::seams::StoppedShellJobs {
-        Default::default()
-    }
-    async fn message_count(&self, _session_id: &str) -> usize {
-        0
-    }
-    async fn assistant_texts(&self, _session_id: &str, _start: usize) -> Vec<mixdog_agent::agent_tool::flow::seams::AssistantText> {
-        Vec::new()
-    }
-    fn carry_marks(&self, _session_id: &str, _owner_session_id: &str) {}
-    fn redact_text(&self, _session_id: &str, text: &str) -> String {
-        text.to_owned()
-    }
-    fn not_done_report(&self, _session_id: &str) -> String {
-        String::new()
-    }
-    async fn run_turn(&self, _request: mixdog_agent::agent_tool::flow::seams::TurnRequest) -> Result<TurnResult, TurnError> {
-        Ok(TurnResult::default())
-    }
-    fn unload_runtime(&self, _session_id: &str, _reason: &str) {}
-    fn running_tasks(&self, _session_id: &str) -> Vec<mixdog_agent::agent_tool::flow::seams::RunningTask> {
-        Vec::new()
-    }
-}
-
 pub(super) fn exec_runtime(dir: &std::path::Path, notifier: Option<Arc<dyn mixdog_tools::exec::TaskNotifier>>) -> Arc<ExecRuntime> {
     exec_runtime_on(dir, notifier, WakeHub::new())
 }
@@ -275,8 +247,7 @@ impl UndoHarness {
         let board = JobBoard::new(clock.clone(), Some(directory.clone()), None);
         board.set_provenance(provenance.clone());
         let sessions = Arc::new(RecordingSessions::default());
-        let starter =
-            JobStarter::new(board.clone(), sessions.clone(), Arc::new(NoopTurnSessions), Arc::new(ImmediateAdmission), Arc::new(NoopStarts), Arc::new(|| {}));
+        let starter = JobStarter::new(board.clone(), sessions.clone(), Arc::new(ImmediateAdmission), Arc::new(NoopStarts), Arc::new(|| {}));
 
         let processes = Arc::new(ControlledProcesses::default());
         let exec_runtime = exec_runtime(dir.path(), Some(directory.clone()));

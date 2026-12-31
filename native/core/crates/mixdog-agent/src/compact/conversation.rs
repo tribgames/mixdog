@@ -102,6 +102,7 @@ fn should_exclude(m: &AgentMessage) -> bool {
         meta_source,
         skill_body: m.source == Some(Source::Skill),
         has_tool_calls: !m.tool_calls().is_empty(),
+        typed: m.typed,
     })
 }
 

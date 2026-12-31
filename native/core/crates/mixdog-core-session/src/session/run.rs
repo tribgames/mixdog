@@ -1229,8 +1229,10 @@ pub(crate) enum ProducerMsg {
         compaction: Compaction,
         /// The header fields the compaction sets with it (a manual compaction's `compaction`
         /// record, its reset reading, its re-armed reminders), written in the one meta record
-        /// that counts the compaction. `None`: the pass' own telemetry counts it.
+        /// that counts the compaction. A run's compaction is counted by the actor, beside what its caller states here.
         header: Option<DeferredHeader>,
+        /// The finished pass that made it, whose telemetry and context reading are written with it.
+        pass: Option<Box<mixdog_agent::env::CompactPass>>,
         ack: oneshot::Sender<Result<(), RunError>>,
     },
     ContextRewound {
@@ -1741,7 +1743,7 @@ impl RunPort {
         self.shown(RunShown::ToolStream).await
     }
 
-    /// A stage of the compaction pass before a send, whose [`Self::prepare_report`] is done (for its request, and for what a finished pass left).
+    /// A stage of the compaction pass before a send, whose [`Self::prepare_report`] is done for its request.
     pub async fn compact_pass_prepared(&self, pass: Box<mixdog_agent::env::CompactPass>) -> Result<(), RunError> {
         self.shown(RunShown::Pass(pass)).await
     }
@@ -1859,8 +1861,8 @@ impl RunPort {
         Ok(Queued { rx, scoped: false })
     }
 
-    /// Waits for the save of what was handed on: a row's or draft's even past the run's abort (an aborted run's rows are
-    /// still written), a context change's only while the run lasts.
+    /// Waits for the save of what was handed on: a row's, draft's or compaction's even past the run's abort (what an aborted
+    /// run handed on is still written), another context change's only while the run lasts.
     pub async fn saved(&self, queued: Queued) -> Result<(), RunError> {
         let Queued { rx, scoped } = queued;
         let saved = async move { rx.await.map_err(|_| RunError::Closed)? };
@@ -2099,9 +2101,10 @@ impl RunPort {
         self.call(ProducerMsg::ContextRewound { turn: self.turn.clone(), replacement, unchanged: true, ack }, rx).await?
     }
 
-    /// Appends the `compacted` record and resolves once it is durable (or failed).
+    /// Appends the `compacted` record and resolves once it is durable, past the run's abort too. `Err`: nothing of it is kept.
+    /// One whose write ended with its outcome unknown counts as written, as every record the session goes on holding.
     pub async fn compacted(&self, compaction: Compaction) -> Result<(), RunError> {
-        let queued = self.queue_compacted(compaction).await?;
+        let queued = self.queue_compacted(compaction, None).await?;
         self.saved(queued).await
     }
 
@@ -2119,19 +2122,20 @@ impl RunPort {
         self.meters.compact_for_heir(&self.thread, rows, budget_tokens, true, None).await
     }
 
-    /// [`Self::compacted`], handed on; its save is told by [`Self::saved`].
-    pub async fn queue_compacted(&self, compaction: Compaction) -> Result<Queued, RunError> {
+    /// [`Self::compacted`], handed on with the pass that made it, whose [`Self::prepare_report`] is done (for its request, and
+    /// for what it left); its save is told by [`Self::saved`].
+    pub async fn queue_compacted(&self, compaction: Compaction, pass: Option<Box<mixdog_agent::env::CompactPass>>) -> Result<Queued, RunError> {
         let (ack, rx) = oneshot::channel();
-        self.send(ProducerMsg::Compacted { turn: self.turn.clone(), compaction, header: None, ack }).await?;
-        Ok(Queued { rx, scoped: true })
+        self.send(ProducerMsg::Compacted { turn: self.turn.clone(), compaction, header: None, pass, ack }).await?;
+        Ok(Queued { rx, scoped: false })
     }
 
     /// [`Self::compacted_with_header`], handed on; its save is told by [`Self::saved`].
     pub async fn queue_compacted_with_header(&self, compaction: Compaction, header: mixdog_store::schema::record::HeaderChange) -> Result<Queued, RunError> {
         let (ack, rx) = oneshot::channel();
         let header: DeferredHeader = Box::new(move |_| header);
-        self.send(ProducerMsg::Compacted { turn: self.turn.clone(), compaction, header: Some(header), ack }).await?;
-        Ok(Queued { rx, scoped: true })
+        self.send(ProducerMsg::Compacted { turn: self.turn.clone(), compaction, header: Some(header), pass: None, ack }).await?;
+        Ok(Queued { rx, scoped: false })
     }
 }
 fn resolution_sent_before_cancel(rx: &mut oneshot::Receiver<ApprovalResolution>) -> ApprovalResolution {

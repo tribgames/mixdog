@@ -433,7 +433,7 @@ fn deletes(batch: &[CommitRecord]) -> bool {
     use mixdog_store::schema::record::Record;
     batch.iter().any(|commit| {
         matches!(&*commit.record, Record::Meta(meta)
-            if matches!(&meta.change, Slot::Inline(change) if change.set.get(mixdog_store::summary::DELETED) == Some(&serde_json::Value::Bool(true))))
+            if matches!(&meta.change, Slot::Inline(change) if mixdog_store::summary::is_deleted(&change.set)))
     })
 }
 

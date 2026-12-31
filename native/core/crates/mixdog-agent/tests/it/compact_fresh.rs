@@ -253,10 +253,32 @@ async fn the_latest_request_is_kept_without_its_settings_notice() {
     let suffix = format!("\n\n{notice}\n\n{other}");
     let rows = [serde_json::json!({ "role": "user", "content": format!("go{suffix}"), "meta": { "runtimeUserContext": { "prefix": "", "suffix": suffix } } })];
     for prefix in ["", "<system-reminder>\n<goal_state>ship it</goal_state>\n</system-reminder>"] {
-        let options = FreshOptions { context_window: 500_000, latest_user_prefix: prefix.into(), ..Default::default() };
+        let options = FreshOptions { context_window: 500_000, latest_user_prefix: prefix.into(), prompt_rebuilt: true, ..Default::default() };
         let kept: String = compact_active_turn_with(&rows, options).await.iter().map(|m| m.text()).collect();
         assert!(kept.contains("go") && kept.contains("agent list"), "{kept}");
         assert!(!kept.contains("Rule B."), "{kept}");
+    }
+}
+
+/// A notice leaves the turn's message only where the rebuilt prompt states it, the settings' own; any other stays, also behind a
+/// prompt steered in.
+#[tokio::test]
+async fn the_turns_message_is_kept_with_the_notices_no_prompt_states() {
+    for told in ["Settings changed during this conversation; x", "# Workflow Changed", "# Orchestration Mode Changed", "# Working Folder Changed"] {
+        let suffix = format!(
+            "\n\n<system-reminder>\n{told}\nOld text with a </system-reminder> quoted.\n</system-reminder>\n\n<system-reminder>\nagent list\n</system-reminder>"
+        );
+        let rows = [
+            serde_json::json!({ "role": "user", "content": format!("go{suffix}"), "meta": { "runtimeUserContext": { "prefix": "", "suffix": suffix } } }),
+            serde_json::json!({ "role": "user", "content": "and this", "meta": { "source": "steering" } }),
+        ];
+        for (steered, prompt_rebuilt) in [(false, false), (false, true), (true, false), (true, true)] {
+            let options = FreshOptions { context_window: 500_000, prompt_rebuilt, ..Default::default() };
+            let kept: String = compact_active_turn_with(&rows[..=usize::from(steered)], options).await.iter().map(|m| m.text()).collect();
+            assert!(kept.contains("go") && kept.contains("and this") == steered && kept.contains("agent list"), "{kept}");
+            let stays = !(prompt_rebuilt && told.starts_with("Settings"));
+            assert_eq!((kept.contains("Old text"), kept.contains("quoted")), (stays, stays), "steered={steered} rebuilt={prompt_rebuilt}: {kept}");
+        }
     }
 }
 
@@ -301,7 +323,7 @@ async fn an_omitted_signed_step_ends_the_open_round() {
     assert_pairs(&body);
 }
 
-/// Regression (#343): in a 1,600-token window the recovery reminder and a reference to the latest
+/// Regression (#343): in a 1,200-token window the recovery reminder and a reference to the latest
 /// group do not both fit the tool-history budget; the reminder names the group's archived lines
 /// itself, and they lead back to the original calls and results.
 #[tokio::test]
@@ -315,7 +337,7 @@ async fn a_wide_latest_group_compacts_in_a_window_too_small_for_two_notices() {
     let mut rows = vec![serde_json::json!({ "role": "user", "content": "go" }), serde_json::json!({ "role": "assistant", "content": "", "toolCalls": calls })];
     rows.extend((0..40).map(|i| serde_json::json!({ "role": "tool", "toolCallId": format!("c{i}"), "content": format!("result-{i}") })));
     let messages: Vec<_> = rows.iter().map(node_message).collect();
-    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 1_600, preserve_conversation: false, ..Default::default() })
+    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 1_200, preserve_conversation: false, ..Default::default() })
         .await
         .expect("a wide latest group must compact in any window");
     assert!(out.tool_tokens <= out.tool_budget, "{} tokens", out.tool_tokens);
@@ -323,7 +345,7 @@ async fn a_wide_latest_group_compacts_in_a_window_too_small_for_two_notices() {
     assert!(out.messages.iter().all(|m| m.tool_calls().is_empty() && m.role() != mixdog_core_api::domain::provider::Role::Tool));
     let reminder = out.messages.iter().map(|m| m.text()).find(|t| t.contains("The latest execution group")).expect("the named range");
     assert!(!out.messages.iter().any(|m| m.text().contains("archived without interpretation")), "one notice only");
-    let path = reminder.split("available at ").nth(1).unwrap().split(" (sha256").next().unwrap();
+    let path = reminder.split("missing details from ").nth(1).unwrap().split(" (JSONL").next().unwrap();
     let range = reminder.split("is on lines ").nth(1).unwrap().split('.').next().unwrap();
     let (first, last) = range.split_once('-').unwrap();
     let (first, last): (usize, usize) = (first.parse().unwrap(), last.parse().unwrap());

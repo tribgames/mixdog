@@ -19,7 +19,7 @@ use super::view::is_view_header;
 use super::view::locate;
 
 /// What `edit`'s description adds while the line-edit setting is on.
-const EDIT_NOTE: &str = " By lines: edits=[{lines:[first,last]|before:n|after:n, text}], inclusive numbers of whole rows shown by read, grep, code_graph bodies or edit in an earlier response; pass view for [path#TAG]. Text replaces those lines (\"\" deletes).";
+const EDIT_NOTE: &str = " By lines: edits=[{lines:[first,last]|before:n|after:n, text}], inclusive numbers of whole rows shown by read, grep, code_graph bodies or edit in an earlier response; pass view for [path#TAG]. With lines, text replaces them (\"\" deletes); with before or after, text must not be empty. One form per item.";
 /// What `read`'s description adds while the line-edit setting is on.
 pub const READ_NOTE: &str = " `[path#TAG]` names the view edit takes line numbers from.";
 
@@ -29,7 +29,7 @@ pub(super) fn edit_line_spec(base: &ToolSpec) -> ToolSpec {
     if let Some(properties) = spec.input_schema.get_mut("properties").and_then(JsonValue::as_object_mut) {
         properties.insert(
             "view".to_owned(),
-            serde_json::json!({ "type": "string", "description": "The TAG of the [path#TAG] line the line numbers come from (an edit's or refusal's stands below its rows); with it the lines are followed through this session's own edits and, after the file changed otherwise, found again where their text or the lines right beside them still tell which they are. Without it the numbers are those earlier responses' reads, searches and edits showed, and a line that has moved or changed since is refused." }),
+            serde_json::json!({ "type": "string", "description": "TAG of the `[path#TAG]` the line numbers come from: the lines are followed through later changes where their text or neighbours still tell which they are; without it, a line that has moved or changed since is refused." }),
         );
         // An item is of one form or the other; which keys it needs is told by the call's own refusal, as not every
         // provider takes a schema of alternatives.

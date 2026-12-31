@@ -40,16 +40,12 @@ use quote::Quoter;
 use user_words::Words;
 
 const ARCHIVE_THRESHOLD_TOKENS: u64 = 512;
-/// Only the newest reminder survives a compaction; it names the dumps it
-/// replaced (each dump holds the reminder that preceded it).
-const MAX_EARLIER_DUMPS: usize = 4;
-const EARLIER_DUMPS_SEPARATOR: &str = " | ";
 /// Below this a reference line saves little and every blob is one more file.
 const ARCHIVE_BLOB_MIN_BYTES: usize = 16_384;
 const ARCHIVE_FAILED: &str = "compact: execution history could not be archived; original context preserved";
 
-static RECOVERY_PATH: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"available at (.+?) \(sha256:", ""));
-static EARLIER_DUMPS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^Earlier dumps \(older first\): (.+)$", "m"));
+static RECOVERY_PATH: LazyLock<JsRegex> =
+    LazyLock::new(|| JsRegex::new_static(r"(?:available at|missing details from) (.+?) \((?:sha256:|JSONL, line N\+1)", ""));
 
 /// A transcript message as the stored row Node wrote: model-visible fields in
 /// stored key order, display ids and UI diffs left out.
@@ -81,7 +77,7 @@ impl TailContext<'_> {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct TailOptions {
+pub struct TailOptions<'a> {
     pub context_window: u64,
     pub preserve_conversation: bool,
     /// The provider's tokens to one estimated token; 0 reads as 1.
@@ -89,6 +85,8 @@ pub struct TailOptions {
     /// The first message the summary does not cover: everything from there on is kept, cut where it has to be.
     pub uncovered: Option<usize>,
     pub sizes: CompactSizes,
+    /// The dump the previous summary names, which no message of the transcript does.
+    pub previous_dump: Option<&'a str>,
 }
 
 #[derive(Debug)]
@@ -259,8 +257,8 @@ fn without_stale_replay(messages: &[AgentMessage], prefix_kept: bool) -> Vec<Age
 /// One message per line (JSONL): line N + 1 holds message index N. A line that
 /// reaches `ARCHIVE_BLOB_MIN_BYTES` is stored once per session as its own
 /// content-addressed file and the dump repeats only a reference to it. The session's sensitive
-/// values are redacted in both (Node `redactSensitiveMessages`).
-async fn serialize_archive(ctx: &TailContext<'_>, transcript: &[AgentMessage]) -> Result<String, String> {
+/// values are redacted in both (Node `redactSensitiveMessages`). References to the earlier dumps close it.
+async fn serialize_archive(ctx: &TailContext<'_>, transcript: &[AgentMessage], previous_dump: Option<&str>) -> Result<String, String> {
     let rows = ctx.redactor.redact(transcript.iter().map(|m| ctx.rows.model_row(m)).collect());
     // Conservative capacity so oversized rows externalized to blobs do not pre-allocate their full size.
     let mut out = String::with_capacity(transcript.len().saturating_mul(256).min(64 * 1024));
@@ -278,12 +276,19 @@ async fn serialize_archive(ctx: &TailContext<'_>, transcript: &[AgentMessage]) -
         if let Some(id) = message.tool_call_id() {
             reference.insert("toolCallId".to_owned(), JsonValue::String(id.to_owned()));
         }
-        let mut wrapper = serde_json::Map::new();
-        wrapper.insert("archivedMessage".to_owned(), JsonValue::Object(reference));
-        out.push_str(&mixdog_js::json_stringify(&JsonValue::Object(wrapper)));
-        out.push('\n');
+        push_reference(&mut out, reference);
+    }
+    // After the last message, whose numbers they leave alone: the way to what earlier compactions dropped.
+    for path in earlier_dumps(transcript, previous_dump) {
+        push_reference(&mut out, serde_json::Map::from_iter([("path".to_owned(), JsonValue::String(path))]));
     }
     Ok(out)
+}
+
+fn push_reference(out: &mut String, reference: serde_json::Map<String, JsonValue>) {
+    let wrapper = serde_json::Map::from_iter([("archivedMessage".to_owned(), JsonValue::Object(reference))]);
+    out.push_str(&mixdog_js::json_stringify(&JsonValue::Object(wrapper)));
+    out.push('\n');
 }
 
 /// `withoutMessageIdsReplacer` (`message-ids.mjs`): every `meta` whose `transcript.messageId` is a string loses the id and
@@ -311,28 +316,29 @@ fn without_message_ids(value: &mut JsonValue) {
     }
 }
 
-/// Dump paths a recovery reminder names, oldest first.
-fn recovery_archive_paths(m: &AgentMessage) -> Vec<String> {
-    let content = m.text();
-    let own = RECOVERY_PATH.captures(&content).and_then(|c| c.get(1)).map(str::to_owned);
-    let mut paths: Vec<String> =
-        EARLIER_DUMPS.captures(&content).and_then(|c| c.get(1)).map(|c| c.split(EARLIER_DUMPS_SEPARATOR).map(str::to_owned).collect()).unwrap_or_default();
-    paths.extend(own);
-    paths
+/// The dumps a recovery reminder names, oldest first: its own, and those before it that one up to 1.5.10 lists.
+fn noted_dumps(m: &AgentMessage) -> Vec<String> {
+    let text = m.text();
+    let listed = text.lines().find_map(|line| line.strip_prefix("Earlier dumps (older first): "));
+    let own = RECOVERY_PATH.captures(&text).and_then(|c| c.get(1)).map(str::to_owned);
+    listed.into_iter().flat_map(|paths| paths.split(" | ")).map(str::to_owned).chain(own).collect()
 }
 
-/// The reminder naming the new dump and the earlier ones it supersedes, and
-/// `latest`'s lines in it when the reminder stands in for that group too.
-fn recovery_reminder(archive: &Artifact, previous: &[AgentMessage], latest: Option<GroupSpan>) -> AgentMessage {
+/// The dumps written before the one of `transcript`, oldest first: those its reminders name, and `previous_dump`.
+fn earlier_dumps(transcript: &[AgentMessage], previous_dump: Option<&str>) -> Vec<String> {
+    let reminders = transcript.iter().filter(|m| m.source == Some(Source::CompactExecutionRecovery));
     let mut seen = HashSet::new();
-    let earlier_all: Vec<String> = previous.iter().flat_map(recovery_archive_paths).filter(|p| seen.insert(p.clone())).filter(|p| *p != archive.path).collect();
-    let earlier = &earlier_all[earlier_all.len().saturating_sub(MAX_EARLIER_DUMPS)..];
-    let earlier_line = if earlier.is_empty() { String::new() } else { format!("\nEarlier dumps (older first): {}", earlier.join(EARLIER_DUMPS_SEPARATOR)) };
+    // A display path has other separators.
+    reminders.flat_map(noted_dumps).chain(previous_dump.map(str::to_owned)).filter(|path| seen.insert(path.replace('\\', "/"))).collect()
+}
+
+/// The reminder naming the new dump, and `latest`'s lines in it when the reminder stands in for that group too.
+fn recovery_reminder(archive: &Artifact, latest: Option<GroupSpan>) -> AgentMessage {
     let latest_line = latest
         .map_or(String::new(), |g| format!(" The latest execution group (message indices {}-{}) is on lines {}-{}.", g.start, g.end - 1, g.start + 1, g.end));
     let text = format!(
-        "<system-reminder>\nSome execution history was omitted or shortened. Do not repeat those calls: the originals are available at {} (sha256:{}). It is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read there only what is missing.{latest_line}{}\n</system-reminder>",
-        archive.path, archive.sha256, earlier_line
+        "<system-reminder>\nDo not repeat archived calls. Read only missing details from {} (JSONL, line N+1 = message N); follow `archivedMessage` paths.{latest_line}\n</system-reminder>",
+        archive.path
     );
     let mut message = AgentMessage::sourced(Source::CompactExecutionRecovery, text.clone());
     // Node writes this row as `{ role, meta, content }`; the key order is part of what the budget measures.
@@ -541,26 +547,26 @@ fn assemble_tail(messages: Vec<AgentMessage>, mut kept: BTreeMap<usize, KeptGrou
 async fn ensure_archive(
     ctx: &TailContext<'_>,
     transcript: &[AgentMessage],
-    previous: &[AgentMessage],
+    previous_dump: Option<&str>,
     archive: &mut Option<Artifact>,
     recovery: &mut Vec<AgentMessage>,
 ) -> Result<(), String> {
     if archive.is_none() {
-        let text = serialize_archive(ctx, transcript).await?;
+        let text = serialize_archive(ctx, transcript, previous_dump).await?;
         *archive = Some(ctx.store(&text).await.ok_or(ARCHIVE_FAILED)?);
-        *recovery = vec![recovery_reminder(archive.as_ref().expect("just stored"), previous, None)];
+        *recovery = vec![recovery_reminder(archive.as_ref().expect("just stored"), None)];
     }
     Ok(())
 }
 
 /// The whole of `transcript` as the dump a recovery reminder names. Artifacts are content-addressed, so the
 /// execution archive a pass writes of the same transcript is this file; `None` when it could not be stored.
-pub(super) async fn transcript_dump(ctx: &TailContext<'_>, transcript: &[AgentMessage]) -> Option<Artifact> {
-    let text = serialize_archive(ctx, transcript).await.ok()?;
+pub(super) async fn transcript_dump(ctx: &TailContext<'_>, transcript: &[AgentMessage], previous_dump: Option<&str>) -> Option<Artifact> {
+    let text = serialize_archive(ctx, transcript, previous_dump).await.ok()?;
     ctx.store(&text).await
 }
 
-pub async fn build_execution_tail(ctx: &TailContext<'_>, transcript: &[AgentMessage], options: &TailOptions) -> Result<TailOutput, String> {
+pub async fn build_execution_tail(ctx: &TailContext<'_>, transcript: &[AgentMessage], options: &TailOptions<'_>) -> Result<TailOutput, String> {
     build_execution_tail_fitting(ctx, transcript, options, None).await
 }
 
@@ -586,7 +592,7 @@ fn tail_anchor(messages: &[AgentMessage], first_kept: usize, latest: Option<usiz
 pub(super) async fn build_execution_tail_fitting(
     ctx: &TailContext<'_>,
     transcript: &[AgentMessage],
-    options: &TailOptions,
+    options: &TailOptions<'_>,
     replay_fit: Option<ReplayFit<'_>>,
 ) -> Result<TailOutput, String> {
     let room = |tokens| in_window(tokens, options.context_window, options.token_calibration);
@@ -595,13 +601,12 @@ pub(super) async fn build_execution_tail_fitting(
     let groups = execution_groups(&messages);
     let stale = stale_observations(&messages);
     let latest = latest_actual_user_instruction_index(&messages);
-    let previous_recovery: Vec<AgentMessage> = messages.iter().filter(|m| m.source == Some(Source::CompactExecutionRecovery)).cloned().collect();
     let mut books = Books {
-        // One reminder at most: the newest, which replaces any earlier ones.
-        recovery: previous_recovery.last().cloned().into_iter().collect(),
+        // One reminder at most: the newest, whose dump leads to the ones before it.
+        recovery: messages.iter().rfind(|m| m.source == Some(Source::CompactExecutionRecovery)).cloned().into_iter().collect(),
         ..Books::default()
     };
-    let source = TailSource { ctx, messages: &messages, transcript, previous_recovery: &previous_recovery, groups: &groups, stale: &stale };
+    let source = TailSource { ctx, messages: &messages, transcript, previous_dump: options.previous_dump, groups: &groups, stale: &stale };
     let budget = if options.preserve_conversation {
         let budget = room(WITHOUT_SUMMARY_MAX_TOKENS);
         source.keep_whole_steps(budget, &mut books).await?;
@@ -637,7 +642,7 @@ pub(super) async fn build_execution_tail_fitting(
         let initial_bytes = measure_replay(&build_out(&kept, &recovery));
         if initial_bytes > limit {
             let mut best = (initial_bytes, kept.clone(), recovery.clone(), tokens);
-            ensure_archive(ctx, transcript, &previous_recovery, &mut archive, &mut recovery).await?;
+            ensure_archive(ctx, transcript, options.previous_dump, &mut archive, &mut recovery).await?;
             while kept.len() > 1 && tokens + execution_tokens(ctx, &recovery) > budget {
                 drop_oldest_group(ctx, &messages, &mut kept, &mut tokens);
             }
@@ -685,7 +690,7 @@ pub(super) async fn build_execution_tail_fitting(
                     if fits_latest(&standin, &recovery) {
                         found = Some(standin);
                     } else {
-                        let named = vec![recovery_reminder(dump, &previous_recovery, Some(latest_group))];
+                        let named = vec![recovery_reminder(dump, Some(latest_group))];
                         if execution_tokens(ctx, &named) <= budget {
                             recovery = named;
                             let empty_fits = fits_latest(&[], &recovery);
@@ -740,14 +745,14 @@ struct TailSource<'a> {
     ctx: &'a TailContext<'a>,
     messages: &'a [AgentMessage],
     transcript: &'a [AgentMessage],
-    previous_recovery: &'a [AgentMessage],
+    previous_dump: Option<&'a str>,
     groups: &'a [GroupSpan],
     stale: &'a HashMap<usize, super::observation::Found>,
 }
 
 impl TailSource<'_> {
     async fn ensure_archive(&self, books: &mut Books) -> Result<(), String> {
-        ensure_archive(self.ctx, self.transcript, self.previous_recovery, &mut books.archive, &mut books.recovery).await
+        ensure_archive(self.ctx, self.transcript, self.previous_dump, &mut books.archive, &mut books.recovery).await
     }
 
     /// Whether message `index` holds the instructions of a skill the newest step loaded.
@@ -781,7 +786,7 @@ impl TailSource<'_> {
     async fn keep_beside_summary(&self, newest: u64, recent: u64, words: Option<u64>, uncovered: usize, books: &mut Books) -> Result<(), String> {
         let (ctx, messages) = (self.ctx, self.messages);
         // Named in every quote; the reminder names it only once something is cut or left out.
-        let dump = transcript_dump(ctx, self.transcript).await;
+        let dump = transcript_dump(ctx, self.transcript, self.previous_dump).await;
         let quoter = Quoter::new(messages, dump.as_ref().map_or("", |dump| &dump.sha256));
         let older = match self.groups.split_last() {
             Some((latest, older)) => {
@@ -957,7 +962,7 @@ impl TailSource<'_> {
                 found = Some(standin);
             } else {
                 // Two notices exceed the budget: the recovery reminder names the group's lines itself.
-                let named = vec![recovery_reminder(dump, self.previous_recovery, Some(group))];
+                let named = vec![recovery_reminder(dump, Some(group))];
                 if fits(&[], &named, books.tokens) {
                     books.recovery = named;
                     found = Some(Vec::new());
@@ -1099,7 +1104,7 @@ mod tests {
 
         let big = format!("SECRET {}", "x".repeat(ARCHIVE_BLOB_MIN_BYTES));
         let transcript = vec![AgentMessage::user("hello SECRET"), AgentMessage::tool_text("call-big", big, ToolKind::Normal)];
-        let dumped = serialize_archive(&ctx, &transcript).await.expect("archive serialized");
+        let dumped = serialize_archive(&ctx, &transcript, None).await.expect("archive serialized");
 
         assert_eq!(*redactor.batch_sizes.lock().unwrap(), vec![2], "whole transcript redacted in one batch");
         assert!(dumped.ends_with('\n'));
@@ -1119,7 +1124,7 @@ mod tests {
         // Blob storage failure aborts with the exact preservation error.
         let failing = RecordingArchive { blobs: Mutex::new(Vec::new()), fail: true };
         let fail_ctx = TailContext { meter: &meter, rows: &WithIds, archive: &failing, redactor: &redactor, preview: false };
-        let err = serialize_archive(&fail_ctx, &transcript).await.unwrap_err();
+        let err = serialize_archive(&fail_ctx, &transcript, None).await.unwrap_err();
         assert_eq!(err, "compact: execution history could not be archived; original context preserved");
     }
 

@@ -387,6 +387,10 @@ impl Conversation for Held {
         self.0.rebuilt_prompt().map(|rebuilt| rebuilt.map(|system| prompt_text(system.iter().map(mixdog_agent::message::AgentMessage::text))))
     }
 
+    fn sent_input(&self, input: Value) -> Value {
+        self.0.sent_input(input)
+    }
+
     fn live_cwd(&self) -> Option<mixdog_core_api::domain::common::AbsPath> {
         self.0.live_cwd()
     }

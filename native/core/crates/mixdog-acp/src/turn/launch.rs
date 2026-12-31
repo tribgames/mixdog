@@ -190,13 +190,15 @@ impl Launch {
                     (None, None)
                 };
                 let budget_name = budget_tool_name(&ask.name, &ask.arguments);
-                let generation = generation.map(|going_on| (going_on, mixdog_agent::tools::generation_label(&ask.name, &ask.arguments)));
-                let admission = match &generation {
-                    Some((_, label)) => calls.kept_generation(&id, budget_name, label.as_deref()).await,
+                let generation = match generation {
+                    Some(going_on) => {
+                        let label = mixdog_agent::tools::generation_label(&ask.name, &ask.arguments);
+                        let admission = calls.kept_generation(&id, budget_name, label.as_deref()).await;
+                        Some((going_on, label, admission))
+                    }
                     None => None,
                 };
                 let call = (calls, id.clone(), pending);
-                let generation = generation.map(|(going_on, label)| (going_on, label, admission));
                 let task = keep(&handover, &cwd, &ask.name, budget_name, call, generation, (image_output, fit.clone()), attachments, artifacts, running);
                 session.keep_call(ask.name.clone(), ask.arguments.clone(), task.clone());
                 let text = if user_input { crate::mcp::kept_user_input(budget_name, &task) } else { crate::mcp::kept(&ask.name, &task) };

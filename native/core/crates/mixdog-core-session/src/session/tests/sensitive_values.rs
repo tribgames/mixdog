@@ -34,9 +34,7 @@ async fn a_value_marked_sensitive_while_a_turn_runs_reingests_its_session_search
     });
     assert!(rig.sensitive.remember(handle.id.as_str(), &[again]));
     eventually_on!(&[&rig.ingests.1], || (lock(&rig.ingests.0).len() == 2).then_some(())).await;
-    let (thread, messages) = lock(&rig.ingests.0)[1].clone();
-    assert_eq!(thread, handle.id);
-    assert_eq!(messages.len(), 1, "the turn's durable input row: {messages:?}");
+    assert_eq!(lock(&rig.ingests.0)[1], handle.id);
 
     release.send(true).expect("release");
     eventually_on!(&[&rig.ingests.1], || (lock(&rig.ingests.0).len() == 3).then_some(())).await;

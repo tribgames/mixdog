@@ -376,7 +376,7 @@ pub fn loader_unnamed(provider: &str) -> bool {
     matches!(mixdog_js::js_trim(provider).to_lowercase().as_str(), "openai" | "openai-oauth")
 }
 
-/// `text` without the loader's name where a shared sentence says "with `load_tool`" and `provider`'s route leaves it out.
+/// `text` without the loader's name where a switch notice says "with `load_tool`" and `provider`'s route leaves it out.
 pub fn without_loader_name(text: &str, provider: &str) -> String {
     if loader_unnamed(provider) { text.replace(" with `load_tool`", "") } else { text.to_owned() }
 }

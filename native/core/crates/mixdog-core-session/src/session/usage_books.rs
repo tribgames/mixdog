@@ -164,6 +164,47 @@ pub(crate) fn pass_change(header: &Header, pass: &CompactPass, books: &Books, no
     change(with_books(books, provider_of(header), |books| pressure::pass_change(header, pass, books, now)))
 }
 
+/// Counts a run's compaction of `at` in the change stored with it, where its pass has not: one of an outside agent's
+/// conversation has no pass, and no reading until the agent reports one.
+pub(crate) fn count_compaction(header: &Header, change: &mut HeaderChange, at: i64, no_pass: bool) {
+    if !change.set.contains_key("compaction") {
+        let mut compaction = header.get("compaction").and_then(Value::as_object).cloned().unwrap_or_default();
+        let count = compaction.get("compactCount").and_then(Value::as_u64).unwrap_or(0) + 1;
+        compaction.extend([("compactCount", json!(count)), ("lastCompactAt", json!(at)), ("lastChangedAt", json!(at))].map(|(key, value)| (key.into(), value)));
+        change.set.insert("compaction".into(), Value::Object(compaction));
+    }
+    if no_pass {
+        let read = [("lastContextTokens", json!(0)), ("lastContextTokensUpdatedAt", json!(at)), ("lastContextTokensStaleAfterCompact", json!(false))];
+        change.set.extend(read.map(|(key, value)| (key.into(), value)));
+    }
+}
+
+/// The count, time and context reading as `before` has them, for a prompt handed back with the run's compactions.
+pub(crate) fn uncount_compactions(before: &Header, header: &Header) -> HeaderChange {
+    let mut change = HeaderChange::default();
+    let reading = |key: &&String| {
+        matches!(
+            key.as_str(),
+            "compactionFoldPending" | "contextUsageSnapshot" | "lastContextTokens" | "lastContextTokensUpdatedAt" | "lastContextTokensStaleAfterCompact"
+        ) || key.starts_with("contextPressure")
+    };
+    for key in before.keys().chain(header.keys().filter(|key| !before.contains_key(*key))).filter(reading) {
+        match before.get(key) {
+            Some(value) => drop(change.set.insert(key.clone(), value.clone())),
+            None => change.unset.push(key.clone()),
+        }
+    }
+    let mut compaction = header.get("compaction").and_then(Value::as_object).cloned().unwrap_or_default();
+    for key in ["compactCount", "lastCompactAt", "lastChangedAt"] {
+        match before.get("compaction").and_then(|held| held.get(key)) {
+            Some(value) => drop(compaction.insert(key.into(), value.clone())),
+            None => drop(compaction.shift_remove(key)),
+        }
+    }
+    change.set.insert("compaction".into(), Value::Object(compaction));
+    change
+}
+
 /// The ask's settlement: `applyAskTerminalUsageTotals`, then the complete-boundary baseline.
 /// `incremental`: some call of the ask already counted its own usage.
 pub(crate) fn settled_change(header: &Header, settled: &Settled, incremental: bool, books: Option<&Books>, now: f64) -> Option<HeaderChange> {

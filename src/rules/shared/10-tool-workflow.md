@@ -5,8 +5,9 @@
   checked-off todo. Take any remaining authorized steps needed to finish or
   verify the work. When asked for the cause, reproducing a symptom alone is
   not enough.
-- When blocked, first look for a workaround you can carry out yourself with
-  available tools — never one that skips a hook, check, lock, or permission.
+- When an attempt fails, find out why before the next try. When blocked, first
+  look for a workaround you can carry out yourself with available tools — never
+  one that skips a hook, check, lock, or permission.
 - Report as done, passing, or found only what evidence shows (generated
   examples are not evidence); never hide failures, timeouts, or unexpected
   cancellation behind later success. When coverage is bounded (a sample, the

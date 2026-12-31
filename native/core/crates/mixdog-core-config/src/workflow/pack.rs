@@ -44,6 +44,13 @@ impl WorkflowPaths {
     fn user_dir(&self, id: &str) -> PathBuf {
         self.data.join("workflows").join(id)
     }
+
+    /// The file of the pack [`workflow_summary`] made `summary` of.
+    pub fn file_of(&self, summary: &Value) -> PathBuf {
+        let id = clean(summary.get("id"));
+        let dir = if clean(summary.get("source")) == "user" { self.user_dir(&id) } else { self.root.join("workflows").join(&id) };
+        dir.join(ENTRY)
+    }
 }
 
 /// A pack as the loader reads it.

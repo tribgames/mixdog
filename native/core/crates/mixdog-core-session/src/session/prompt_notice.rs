@@ -2,8 +2,8 @@
 //!
 //! The run reads every pending reminder after the turn's settings were reconciled and puts them into the request
 //! (`mixdog-core` `turn_reminders`); it tells the actor which revision of each it carried through this cell, and
-//! the actor acknowledges those revisions ([`super::reminders::acknowledge`]) once the turn was accepted. A turn
-//! that fails or is interrupted acknowledges nothing, so every reminder stays pending for the next turn.
+//! the actor acknowledges those revisions ([`super::reminders::acknowledge`]) once the turn ended with its message in the
+//! conversation, answered or not. A prompt put back as it was typed acknowledges nothing, so every reminder stays pending.
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicI64;

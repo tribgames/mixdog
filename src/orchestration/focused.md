@@ -16,7 +16,6 @@ When two ready supporting tasks are independent, send them together, but keep
 total fan-out minimal.
 
 Run heavy builds and tests one at a time across agents, and give timing or
-performance checks the machine to themselves. Share the tree unless writers
-edit the same files concurrently; Lead integrates isolated work. If no
-available agent fits a role, Lead does the work itself without changing
-settings.
+performance checks the machine to themselves. Writers share the tree and split
+by files. If no available agent fits a role, Lead does the work itself without
+changing settings.

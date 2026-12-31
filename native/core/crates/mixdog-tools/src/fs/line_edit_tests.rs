@@ -481,7 +481,7 @@ async fn edits_without_a_view_take_the_newest_views_numbers_while_the_file_is_it
     let spec = s.edit.spec();
     assert!(spec.input_schema.get("dependentRequired").is_none(), "the schema holds only keywords every provider takes");
     let view = spec.input_schema["properties"]["view"]["description"].as_str().unwrap_or_default();
-    assert!(!view.contains("Required") && view.contains("after the file changed"), "{view}");
+    assert!(!view.contains("Required") && view.contains("followed through later changes"), "{view}");
 }
 
 #[tokio::test]

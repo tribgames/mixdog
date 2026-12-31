@@ -526,7 +526,7 @@ impl JobViews {
         };
         let tasks = self.board.provenance().map(|provenance| provenance.list_for_thread(reader)).unwrap_or_default();
         let executions = std::iter::once(format!("agent-read:{session_id}:{turn}")).chain(tasks.into_iter().filter(ran).map(|work| work.task_id));
-        TaskReport { executions: executions.collect(), status: "completed".to_owned(), rest: String::new() }
+        TaskReport { executions: executions.collect(), status: "completed".to_owned() }
     }
 }
 

@@ -177,12 +177,6 @@ impl SessionActor {
                 self.accept_view(Change::Barrier, vec![note]);
             }
             RunShown::Pass(pass) => {
-                if matches!(pass.stage, mixdog_agent::env::PassStage::Done { changed: true, .. }) {
-                    self.context_compacted();
-                    let now = self.deps.clock.now_ms();
-                    let output = self.run.as_mut().and_then(|run| run.live_output.reset(now));
-                    self.publish_live(output);
-                }
                 if let Some(books) = self.deps.compaction.books(&self.id, &self.projected.header) {
                     let change = super::super::usage_books::pass_change(&self.projected.header, &pass, &books, self.deps.clock.now_ms() as f64);
                     self.accept_header(change);

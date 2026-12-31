@@ -3,14 +3,11 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::memory::error::{MemoryError, Result};
-use crate::memory::session_search::db::{SessionSearchDb, search_row};
-
-const LAST_INGESTED_LIMIT: usize = 500;
+use crate::memory::session_search::db::{HistoryMessage, SessionSearchDb, search_row};
 
 /// Values a user marked sensitive in a session, which must never reach the index.
 pub trait SensitiveValues: Send + Sync {
@@ -18,22 +15,17 @@ pub trait SensitiveValues: Send + Sync {
     fn version(&self, session_id: &str) -> Option<String>;
     /// Redact one message without changing its position in the transcript.
     fn redact_message(&self, session_id: &str, message: &Value) -> Value;
-    fn redact_messages(&self, session_id: &str, messages: &[Value]) -> Vec<Value> {
-        messages.iter().map(|message| self.redact_message(session_id, message)).collect()
-    }
-    fn redact_text(&self, session_id: &str, text: &str) -> String;
 }
-
-/// A session's transcript length, sensitive-values version and transcript digest at its last stored ingest.
-type LastIngest = (usize, Option<String>, TranscriptDigest);
 
 /// A session as the search copy sees it.
 #[derive(Debug, Clone)]
 pub struct IngestSession {
     pub id: String,
-    pub messages: Vec<Value>,
+    pub messages: Vec<HistoryMessage>,
     /// A session of agent-to-agent traffic only: never indexed.
     pub agent_only: bool,
+    /// The history holds more than `messages`, held back for now: the session is not yet stamped as backfilled.
+    pub held: bool,
 }
 
 /// A session record's stamp as [`StoredSessions::stamp`] observes it.
@@ -61,8 +53,9 @@ pub trait StoredSessions: Send + Sync {
     async fn stamp(&self, session_id: &str) -> Result<SessionStamp> {
         Ok(self.record_stamp(session_id).await?.map_or(SessionStamp::Gone, SessionStamp::At))
     }
-    /// One coherent transcript and header, or `None` when a read cannot establish them.
-    async fn read(&self, session_id: &str) -> Option<IngestSession>;
+    /// The messages of the stored history past the place `after` (all of them when `None`), those a compaction took
+    /// out of the model context included; `None` when a read cannot establish them.
+    async fn read(&self, session_id: &str, after: Option<u64>) -> Option<IngestSession>;
 }
 
 /// A session's write queue, present only while a write of it is queued or running.
@@ -126,8 +119,8 @@ impl Drop for Slot {
 pub struct SessionSearchIngest {
     db: SessionSearchDb,
     sensitive: Arc<dyn SensitiveValues>,
-    /// session → (transcript length, sensitive-values version, transcript digest) of the last stored ingest.
-    last_ingested: Mutex<HashMap<String, LastIngest>>,
+    /// session → the sensitive-values version its rows were last written under.
+    applied: Mutex<HashMap<String, String>>,
     queues: Queues,
 }
 
@@ -139,7 +132,7 @@ fn log_failure(what: &str, error: &MemoryError) {
 
 impl SessionSearchIngest {
     pub fn new(db: SessionSearchDb, sensitive: Arc<dyn SensitiveValues>) -> Arc<Self> {
-        Arc::new(Self { db, sensitive, last_ingested: Mutex::default(), queues: Queues::default() })
+        Arc::new(Self { db, sensitive, applied: Mutex::default(), queues: Queues::default() })
     }
 
     pub fn db(&self) -> &SessionSearchDb {
@@ -180,57 +173,49 @@ impl SessionSearchIngest {
         self.settle(session_id).await;
     }
 
-    async fn store_transcript(&self, session_id: &str, messages: &[Value]) -> Result<()> {
-        let length = messages.len();
+    /// Brings the session's rows up to what its history holds: the messages past the newest indexed one are added. A
+    /// session with rows an earlier build stored, or with values marked since it was indexed, has all its rows replaced.
+    async fn index(&self, stored: &dyn StoredSessions, session_id: &str) -> Result<Backfilled> {
         let version = self.sensitive.version(session_id);
-        let prior = self.last_ingested.lock().expect("last ingested").get(session_id).cloned();
-        let check = prior.as_ref().filter(|(len, ver, _)| *len <= length && *ver == version);
-        let prefix = check.map_or(0, |(len, _, _)| *len);
-        let mut hash = Sha256::new();
-        let mut bytes = Vec::new();
-        hash_messages(&mut hash, &mut bytes, &messages[..prefix])?;
-        let same_prefix = check.is_some_and(|(_, _, digest)| TranscriptDigest::from(hash.clone().finalize()) == *digest);
-        if same_prefix && prefix == length {
-            return Ok(());
+        let marked = version.is_some() && self.applied.lock().expect("applied marks").get(session_id) != version.as_ref();
+        let (old, through) = self.db.indexed(session_id).await?;
+        let whole = old || marked;
+        let after = if whole { None } else { through };
+        let Some(session) = stored.read(session_id, after).await.filter(|s| s.id == session_id) else { return Ok(Backfilled::Unread) };
+        if session.agent_only {
+            return Ok(Backfilled::Stamped);
         }
-        hash_messages(&mut hash, &mut bytes, &messages[prefix..])?;
-        drop(bytes);
-        let digest = hash.finalize().into();
-        if same_prefix {
-            let tail = self.sensitive.redact_messages(session_id, &messages[prefix..]);
-            self.db.append_from(session_id, &tail, prefix).await?;
+        // A redacted message is only needed until its search row has been derived.
+        let rows: Vec<_> = session
+            .messages
+            .into_iter()
+            .filter_map(|mut held| {
+                held.message = self.sensitive.redact_message(session_id, &held.message);
+                search_row(session_id, &held)
+            })
+            .collect();
+        if whole {
+            self.db.replace(session_id, &rows, marked).await?;
         } else {
-            // A new sensitive mark must also replace older rows, including ones
-            // for messages the current transcript dropped.
-            let redacted = self.sensitive.redact_messages(session_id, messages);
-            if version.is_some() && prior.as_ref().is_none_or(|(_, applied, _)| *applied != version) {
-                let redact = |text: &str| self.sensitive.redact_text(session_id, text);
-                self.db.replace(session_id, messages, &redacted, &redact).await?;
-            } else {
-                self.db.append(session_id, &redacted).await?;
-            }
+            self.db.append_rows(&rows).await?;
         }
-        let mut last = self.last_ingested.lock().expect("last ingested");
-        if last.len() >= LAST_INGESTED_LIMIT {
-            last.clear();
+        if let Some(version) = version {
+            self.applied.lock().expect("applied marks").insert(session_id.to_owned(), version);
         }
-        last.insert(session_id.to_owned(), (length, version, digest));
-        Ok(())
+        Ok(if session.held { Backfilled::Held } else { Backfilled::Indexed })
     }
 
-    /// Fire-and-forget for the caller: store a completed turn's transcript. Never fails the caller. The write is work of the database's scope,
+    /// Fire-and-forget for the caller: index what the session stored. Never fails the caller. The write is work of the database's scope,
     /// registered before it is queued: the stop waits for it or revokes it, and a stopping scope refuses it before it touches the database (the
     /// stored-session backfill restores the derived rows).
-    pub fn ingest_turn(self: &Arc<Self>, session: IngestSession) {
-        if session.id.is_empty() || session.messages.is_empty() || session.agent_only {
+    pub fn ingest_turn(self: &Arc<Self>, stored: Arc<dyn StoredSessions>, session_id: &str) {
+        if session_id.is_empty() {
             return;
         }
-        let this = self.clone();
-        let slot = self.enqueue(&session.id);
+        let (this, id) = (self.clone(), session_id.to_owned());
+        let slot = self.enqueue(session_id);
         let _queued = self.db.scope().spawn("services.memory.session-search-turn", async move {
-            let id = session.id.clone();
-            let messages = session.messages;
-            let result = slot.run(|_| this.store_transcript(&id, &messages)).await;
+            let result = slot.run(|_| this.index(stored.as_ref(), &id)).await;
             if let Err(error) = result {
                 log_failure(&format!("ingest {id}"), &error);
             }
@@ -256,7 +241,7 @@ impl SessionSearchIngest {
     pub async fn invalidate_session(&self, session_id: &str) -> Result<()> {
         self.enqueue(session_id)
             .run(|_| async {
-                self.last_ingested.lock().expect("last ingested").remove(session_id);
+                self.applied.lock().expect("applied marks").remove(session_id);
                 self.db.delete_session(session_id).await
             })
             .await
@@ -289,7 +274,7 @@ impl SessionSearchIngest {
         let mut ingested = 0;
         for session_id in &session_ids {
             match self.backfill_one(stored, session_id, stamps.get(session_id).map(String::as_str)).await {
-                Ok(Backfilled::Indexed) => ingested += 1,
+                Ok(Backfilled::Indexed | Backfilled::Held) => ingested += 1,
                 Ok(_) => continue,
                 Err(error) => log_failure(&format!("backfill {session_id}"), &error),
             }
@@ -321,7 +306,10 @@ impl SessionSearchIngest {
                     if recorded == Some(stamp.as_str()) {
                         return Ok(Backfilled::Unchanged);
                     }
-                    let session = stored.read(session_id).await.filter(|s| s.id == session_id);
+                    let outcome = self.index(stored, session_id).await?;
+                    if matches!(outcome, Backfilled::Unread | Backfilled::Held) {
+                        return Ok(outcome);
+                    }
                     let after = match observe(stored.stamp(session_id).await?) {
                         Ok(after) => after,
                         Err(outcome) => return Ok(outcome),
@@ -332,25 +320,8 @@ impl SessionSearchIngest {
                         stamp = after;
                         continue;
                     }
-                    let Some(IngestSession { messages, agent_only, .. }) = session else { return Ok(Backfilled::Unread) };
-                    let indexed = !agent_only;
-                    let rows = if indexed {
-                        // A redacted message is only needed until its search row has been derived.
-                        messages
-                            .into_iter()
-                            .enumerate()
-                            .filter_map(|(index, message)| {
-                                let redacted = self.sensitive.redact_message(session_id, &message);
-                                drop(message);
-                                search_row(session_id, &redacted, index)
-                            })
-                            .collect::<Vec<_>>()
-                    } else {
-                        drop(messages);
-                        Vec::new()
-                    };
-                    self.db.store_backfill(session_id, &rows, &stamp).await?;
-                    return Ok(if indexed { Backfilled::Indexed } else { Backfilled::Stamped });
+                    self.db.record_backfill_stamp(session_id, &stamp).await?;
+                    return Ok(outcome);
                 }
                 Ok(Backfilled::Unread)
             })
@@ -366,20 +337,10 @@ enum Backfilled {
     Gone,
     /// Its rows written with its stamp.
     Indexed,
+    /// Its rows written but those held back: left unstamped.
+    Held,
     /// Stamped as a session not indexed (agent-only).
     Stamped,
     /// Its record could not be read (refused, or written again during each read): left unstamped.
     Unread,
-}
-
-type TranscriptDigest = [u8; 32];
-
-fn hash_messages(hash: &mut Sha256, bytes: &mut Vec<u8>, messages: &[Value]) -> Result<()> {
-    for message in messages {
-        bytes.clear();
-        serde_json::to_writer(&mut *bytes, message).map_err(|e| MemoryError::Io(std::io::Error::other(e)))?;
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(&*bytes);
-    }
-    Ok(())
 }

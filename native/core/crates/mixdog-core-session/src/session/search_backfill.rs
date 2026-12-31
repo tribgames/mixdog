@@ -7,30 +7,40 @@
 //! - The record stamp combines the next projected frame with the first log file's
 //!   filesystem version. The cursor follows appends; a log rewrite replaces the
 //!   first file even if no frame positions move. Neither depends on the index generation.
-//! - The read is the stored session (`storedSessionSync(dir, id, false)`): its model context,
-//!   and `isAgentOnlySession` of its header with its id; `None` for a session absent, deleted or
-//!   unreadable (Node's `readSession` null).
+//! - The read is the stored session: its history, a fork's inherited rows and those a compaction
+//!   took out of the model context included, and `isAgentOnlySession` of its header with its id;
+//!   `None` for a session absent, deleted or unreadable (Node's `readSession` null).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
+use mixdog_core_base::support::on_lane_wait;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::LaneToken;
 use mixdog_services::memory::error::MemoryError;
 use mixdog_services::memory::error::Result;
+use mixdog_services::memory::session_search::db::HistoryMessage;
+use mixdog_services::memory::session_search::db::MESSAGE_POSITION;
 use mixdog_services::memory::session_search::ingest::IngestSession;
 use mixdog_services::memory::session_search::ingest::SessionStamp;
 use mixdog_services::memory::session_search::ingest::StoredSessions;
+use mixdog_store::schema::blob::Slot;
+use mixdog_store::schema::record::Form;
 use mixdog_store::schema::record::Header;
 use mixdog_store::sqlite::lead::LeadRow;
 
 use super::SessionLanes;
 use super::delete::is_session_id;
-use super::run::read_context;
 use super::seams::ThreadStore;
 use super::store::StoreThreads;
 use super::store::search_session;
+
+/// The error of a turn whose prompt a hook refused starts with this; its stored end row is what keeps that prompt
+/// out of the search.
+pub const REFUSED_PROMPT: &str = "prompt blocked by hook:";
 
 /// The session-search backfill's view of the thread store.
 pub struct StoredSearchSessions {
@@ -150,36 +160,70 @@ impl StoredSessions for StoredSearchSessions {
         )))
     }
 
-    async fn read(&self, session_id: &str) -> Option<IngestSession> {
+    async fn read(&self, session_id: &str, after: Option<u64>) -> Option<IngestSession> {
         let id = ThreadId::from(session_id);
         let (threads, shape_id) = (self.threads.clone(), id.clone());
         let shape = self.lanes.io.submit_wait(&CancellationToken::new(), move |lane| threads.search_shape(lane, &shape_id)).await.ok()?.await.ok()?.ok()?;
         if !shape.is_current() {
             return None;
         }
-        let store: Arc<dyn ThreadStore> = self.threads.clone();
         let header = self.header(session_id).await?;
-        let messages = read_context(&store, &self.lanes, &id).await.ok()?;
-        // The context reader can restart between pages; neither a restarted context
-        // nor a changed fork base can be paired with an earlier header.
-        shape.is_current().then(|| search_session(&id, &header, search_messages(messages)))
+        let (messages, held) = search_history(&self.threads, &self.lanes, &id, after).await.ok()?;
+        // The history can be rewritten between pages; neither that nor a changed fork base can be paired with an
+        // earlier header.
+        shape.is_current().then(|| IngestSession { held, ..search_session(&id, &header, messages) })
     }
 }
 
-/// The model context as the search copy takes it: each message names its record's history position, so a hit opens
-/// the transcript at it (`thread/search`).
-pub(crate) fn search_messages(rows: Vec<(mixdog_core_api::ids::ItemId, serde_json::Value)>) -> Vec<serde_json::Value> {
-    rows.into_iter()
-        .map(|(iid, mut body)| {
-            if let Some(fields) = body.as_object_mut().filter(|_| !iid.as_str().is_empty()) {
-                fields.insert(
-                    mixdog_services::memory::session_search::db::MESSAGE_POSITION.into(),
-                    serde_json::Value::String(super::reads::record_position(iid.as_str())),
-                );
+const PAGE_ROWS: usize = 512;
+
+/// The messages of the thread's stored history past the place `after`, as the search copy takes them: each names its
+/// record's history position, so a hit opens the transcript at it (`thread/search`), and whether a running turn's rows
+/// are held back. A page is one lane job.
+pub(crate) async fn search_history(
+    threads: &Arc<StoreThreads>,
+    lanes: &SessionLanes,
+    id: &ThreadId,
+    mut after: Option<u64>,
+) -> std::result::Result<(Vec<HistoryMessage>, bool), CoreError> {
+    let cancel = CancellationToken::new();
+    let mut messages = Vec::new();
+    let mut refused = HashSet::new();
+    let mut held = false;
+    loop {
+        let (store, thread) = (threads.clone(), id.clone());
+        let (rows, more, running) = on_lane_wait(lanes.io, &cancel, move |lane| store.history_after(lane, &thread, after, PAGE_ROWS)).await??;
+        for (ordinal, record) in rows {
+            after = Some(ordinal);
+            let turn = record.turn.map(|turn| turn.as_str().to_owned());
+            let Slot::Inline(mut body) = record.body else { continue };
+            match record.form {
+                Form::Display => {
+                    if body.get("errorDetails").and_then(|v| v.as_str()).is_some_and(|text| text.starts_with(REFUSED_PROMPT)) {
+                        refused.extend(turn);
+                    }
+                }
+                Form::Message if record.model => {
+                    let iid = record.iid.as_str();
+                    if let Some(fields) = body.as_object_mut() {
+                        fields.insert(MESSAGE_POSITION.into(), serde_json::Value::String(super::reads::record_position(iid)));
+                    }
+                    messages.push((turn, HistoryMessage { iid: iid.to_owned(), ordinal, message: body }));
+                }
+                Form::Message => {}
             }
-            body
-        })
-        .collect()
+        }
+        held |= running;
+        if !more {
+            break;
+        }
+    }
+    let messages = messages
+        .into_iter()
+        .filter(|(turn, held)| held.message["role"] != "user" || turn.as_ref().is_none_or(|turn| !refused.contains(turn)))
+        .map(|(_, held)| held)
+        .collect();
+    Ok((messages, held))
 }
 
 #[cfg(test)]

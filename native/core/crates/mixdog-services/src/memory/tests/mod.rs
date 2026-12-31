@@ -18,7 +18,7 @@ mod recall_scopes;
 mod reindex;
 mod sensitive;
 mod service;
-mod session_search;
+pub(in crate::memory) mod session_search;
 mod session_search_writes;
 mod shared_pg;
 pub mod support;

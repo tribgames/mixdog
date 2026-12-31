@@ -85,10 +85,9 @@ fn after_rule(base: &str, manifest: &str) -> String {
 const LOADER_LINE: &str = "Deferred tools; load_tool loads their schemas.";
 const OPENAI_LOADER_LINE: &str = "Deferred tools; load their schemas before use.";
 
-/// `text` with its roster's loader line as `session`'s route reads it. For a route change, which rewrites the prefix anyway.
-pub(super) fn name_loader(session: &Value, text: &str) -> String {
-    let unnamed = loader_unnamed(session.get("provider").and_then(Value::as_str).unwrap_or_default());
-    let (old, new) = if unnamed { (LOADER_LINE, OPENAI_LOADER_LINE) } else { (OPENAI_LOADER_LINE, LOADER_LINE) };
+/// `text` with its roster's loader line as `provider`'s route reads it. For a route change, which rewrites the prefix anyway.
+pub(super) fn name_loader(provider: &str, text: &str) -> String {
+    let (old, new) = if loader_unnamed(provider) { (LOADER_LINE, OPENAI_LOADER_LINE) } else { (OPENAI_LOADER_LINE, LOADER_LINE) };
     text.replace(&format!("<available-deferred-tools>\n{old}"), &format!("<available-deferred-tools>\n{new}"))
 }
 
@@ -331,7 +330,7 @@ fn compose_manifest(session: &Value, pool: &[String]) -> String {
     let mut parts = Vec::new();
     let manifest = build_deferred_tool_manifest(&deferred_manifest_entries(session, pool));
     if !manifest.is_empty() {
-        parts.push(name_loader(session, &manifest));
+        parts.push(name_loader(session.get("provider").and_then(Value::as_str).unwrap_or_default(), &manifest));
     }
     if bridge {
         parts.push(TOOL_BRIDGE_GUIDANCE.to_owned());

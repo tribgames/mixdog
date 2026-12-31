@@ -214,9 +214,9 @@ pub(super) fn header(shown_path: &str, tag: &str) -> String {
     format!("[{path}#{tag}]")
 }
 
-/// `above`, then the view line `header` and `below`: a result that reaches the model as an offload preview shows the tag
-/// only with everything above it. The tag ends within what any preview keeps of the head, or more follows it than any
-/// keeps of the tail, a note after it making up the difference.
+/// `above`, then the view line `header` and `below`: a result too long to reach the model whole, so shown as an offload
+/// preview, shows the tag only with everything above it. The tag ends within what any preview keeps of the head, or more
+/// follows it than any keeps of the tail, a note after it making up the difference.
 pub(super) fn tag_below(above: &str, header: &str, below: &str) -> String {
     let units = |text: &str| text.encode_utf16().count();
     let mut out = format!("{above}\n{header}");
@@ -226,7 +226,7 @@ pub(super) fn tag_below(above: &str, header: &str, below: &str) -> String {
     }
     // Through the tag's last digit: the line break above the header counts, its closing bracket does not.
     let through_tag = units(above) + units(header);
-    if through_tag > PREVIEW_HEAD && units(&out) - through_tag < PREVIEW_TAIL {
+    if units(&out) > RESULT_INLINE_MAX && through_tag > PREVIEW_HEAD && units(&out) - through_tag < PREVIEW_TAIL {
         out.push('\n');
         out.push_str(TAG_NOTE);
     }

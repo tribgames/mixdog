@@ -55,13 +55,7 @@ pub struct Omitted<'a> {
 
 /// The omission marker, identical on every delivery path, the log path last.
 pub fn omission_marker(omitted: &Omitted<'_>) -> String {
-    format!(
-        "[… {} lines, {} omitted{} — read with offset/limit or grep, full log: {}]",
-        omitted.lines,
-        format_kb(omitted.bytes as u64),
-        omitted.place,
-        omitted.path
-    )
+    format!("[… {} lines, {} omitted{}; full log: {}]", omitted.lines, format_kb(omitted.bytes as u64), omitted.place, omitted.path)
 }
 
 /// Log lines `first` to `last`, 1-based.
@@ -719,7 +713,7 @@ mod tests {
         assert!(delivered.ends_with("line 2999\n"));
         let marker = delivered.lines().find(|line| line.starts_with("[… ")).unwrap();
         let first_in_tail: usize = delivered.split_once(marker).unwrap().1.lines().nth(1).unwrap().trim_start_matches("line ").parse().unwrap();
-        assert!(marker.contains(&format!(" omitted: lines 11-{first_in_tail} — read with offset/limit or grep, full log: /log/out]")), "{marker}");
+        assert!(marker.contains(&format!(" omitted: lines 11-{first_in_tail}; full log: /log/out]")), "{marker}");
         assert!(utf16_len(&delivered) < 3_500);
     }
 
@@ -750,7 +744,7 @@ mod tests {
             deliver(&body),
             "start\n[1/600] downloading the archive\n[… lines 3-600 omitted: repeats or progress of the line above]\n[600/600] downloading the archive\n\
              Error: checksum mismatch\nwaiting for the lock\n[… lines 604-701 omitted: repeats or progress of the line above]\nwaiting for the lock\nend\n\
-             [… 696 lines, 21.8 KB omitted — read with offset/limit or grep, full log: /log/out]\n"
+             [… 696 lines, 21.8 KB omitted; full log: /log/out]\n"
         );
         // Rows that differ only in their numbers are data, not progress.
         let table: String = (0..2_000).map(|i| format!("{i} {} 12/24\n", i * 3)).collect();

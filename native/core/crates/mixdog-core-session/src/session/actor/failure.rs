@@ -89,6 +89,11 @@ impl SessionActor {
                 // The draft is what recovers the run when its records do not land: it is written still.
                 Effect::Draft(write, ack) => self.draft_push(write, ack),
                 Effect::ChainUndo { before, after } => self.cell.turn_chain.undo(before, &after),
+                Effect::RunCompacted(compacted) => {
+                    let _ = compacted.ack.send(Err(RunError::NotApplied));
+                }
+                // The row was withdrawn with its unit: it is written when it is delivered again.
+                Effect::Transcribe { .. } => {}
                 Effect::SteerCommit(undo) => self.undo_steer_commit(*undo),
             }
         }
@@ -136,6 +141,7 @@ impl SessionActor {
                 self.outbox.get(**id).is_some_and(|entry| {
                     !entry.held
                         && (answers_a_client(entry)
+                            || (retain && entry.effects.iter().any(|effect| matches!(effect, Effect::RunCompacted(_))))
                             || entry.effects.iter().any(|effect| matches!(effect, Effect::InputDurable))
                             || matches!(&entry.change, Change::Record { record, .. } if matches!(&**record, Record::Item(row) if row.turn.as_ref().is_some_and(|turn| refused.iter().any(|rid| rid == turn.as_str())))))
                 })
@@ -170,8 +176,8 @@ impl SessionActor {
             }
         }
         // A close's mark or a toast waiting behind the failed barrier was part of the save that threw in Node (`closeSession`
-        // answers `false`, the notice posting rejects): its caller hears the failure.
-        for id in self.outbox.waiting(|effect| matches!(effect, Effect::MarkAck(_) | Effect::AfterPublish(_))) {
+        // answers `false`, the notice posting rejects): its caller hears the failure. So does a run waiting for its compaction.
+        for id in self.outbox.waiting(|effect| matches!(effect, Effect::MarkAck(_) | Effect::AfterPublish(_) | Effect::RunCompacted(_))) {
             self.fail_unit(id, error);
         }
         self.rebuild_projected();

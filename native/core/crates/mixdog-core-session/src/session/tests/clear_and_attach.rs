@@ -94,14 +94,11 @@ async fn a_close_from_a_stale_admission_word_is_refused_after_an_attach_and_deta
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_completed_turn_goes_to_session_search_with_its_model_context() {
+async fn a_completed_turn_goes_to_session_search() {
     let (rig, _directory, handle) = echo_thread().await;
     turn(&handle, "hello", "op-1").await;
     eventually_on!(&[&rig.ingests.1], || (lock(&rig.ingests.0).len() == 1).then_some(())).await;
-    let (thread, messages) = lock(&rig.ingests.0)[0].clone();
-    assert_eq!(thread, handle.id);
-    assert_eq!(messages.len(), 2, "the input row and the reply: {messages:?}");
-    assert_eq!(messages[1]["text"], "re: hello");
+    assert_eq!(lock(&rig.ingests.0)[0], handle.id);
 }
 
 /// A value a call marked sensitive (`rememberSensitiveValues`, before the assistant row carrying it is committed) is in

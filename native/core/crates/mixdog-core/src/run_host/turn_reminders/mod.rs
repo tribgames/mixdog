@@ -101,44 +101,51 @@ impl Reminders {
     }
 }
 
+/// The notices of what the prompt says that a turn of `header` carries now: a workflow or mode switch and moved settings, then
+/// the working folder, which the agent list goes ahead of; with the revisions the turn acknowledges.
+fn prompt_notices(header: &Header, mode_instructions: Option<&str>) -> Result<(Vec<String>, Option<String>, Revisions), String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut revisions = Revisions::default();
+    if let Some(workflow) = reminders::workflow_notice(header) {
+        revisions.workflow = workflow.revision;
+        parts.push(workflow.content);
+    }
+    if let Some((revision, content)) = notice::snapshot_pending(header) {
+        revisions.settings = Some(revision);
+        parts.push(content);
+    }
+    if let Some(mode) = reminders::orchestration_notice(header) {
+        revisions.orchestration = mode.revision;
+        parts.push(match mode.overlay {
+            Some(content) => content,
+            None => {
+                let instructions = mode_instructions.ok_or_else(|| format!("the {} orchestration mode notice has no instructions to carry", mode.mode))?;
+                mode_notice_text(&mode.mode, true, &[], instructions)
+            }
+        });
+    }
+    let folder = reminders::workspace_notice(header).map(|workspace| {
+        revisions.workspace = workspace.revision;
+        workspace.content
+    });
+    Ok((parts, folder, revisions))
+}
+
 /// The turn's reminder block, in Node's order.
 pub fn build(facts: &Facts<'_>) -> Result<Reminders, String> {
     let header = facts.header;
-    let mut parts: Vec<String> = Vec::new();
-    let mut revisions = Revisions::default();
+    let (mut parts, folder, mut revisions) = prompt_notices(header, facts.mode_instructions)?;
     let mut push = |content: String| {
         if !content.is_empty() {
             parts.push(content);
         }
     };
 
-    if let Some(workflow) = reminders::workflow_notice(header) {
-        revisions.workflow = workflow.revision;
-        push(workflow.content);
-    }
-    if let Some((revision, content)) = notice::snapshot_pending(header) {
-        revisions.settings = Some(revision);
-        push(content);
-    }
-    if let Some(mode) = reminders::orchestration_notice(header) {
-        revisions.orchestration = mode.revision;
-        match mode.overlay {
-            Some(content) => push(content),
-            None => {
-                let instructions =
-                    facts.mode_instructions.ok_or_else(|| format!("the {} orchestration mode notice has no instructions to carry", mode.mode))?;
-                push(mode_notice_text(&mode.mode, true, &[], instructions));
-            }
-        }
-    }
     let listed = listing::notice(header, facts.prior, facts.current_agents);
     if let Some(listed) = &listed {
         push(listed.content.clone());
     }
-    if let Some(workspace) = reminders::workspace_notice(header) {
-        revisions.workspace = workspace.revision;
-        push(workspace.content);
-    }
+    push(folder.unwrap_or_default());
     if let Some(setup) = reminders::setup_notice(header) {
         revisions.setup = setup.revision;
         push(setup.content);

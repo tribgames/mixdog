@@ -1333,11 +1333,10 @@ impl Writer {
             // The fork edge stays: a fork under rebuild still reads its base, which no purge may take meanwhile.
             while !self.purge_rows(session, true).map_err(|e| e.to_string())? {}
             let dir = data.join("sessions").join(session);
+            let blobs = crate::blobs::BlobStore::new(data);
             let mut fold = None;
-            let damage = project_session(&mut self.conn, &dir, &crate::blobs::BlobStore::new(data), &mut fold, None)?
-                .err()
-                .map(|(error, at)| damage_text(&dir, at, &error));
-            let head = read_head(&dir, &crate::blobs::BlobStore::new(data), session, fold.as_ref(), damage.is_some());
+            let damage = project_session(&mut self.conn, &dir, &blobs, &mut fold, None)?.err().map(|(error, at)| damage_text(&dir, at, &error));
+            let head = catalog_head(&dir, &blobs, session, fold.as_ref(), damage.is_some());
             let archive = bound_archive(&self.archive);
             let tx = self.conn.transaction().map_err(|e| e.to_string())?;
             upsert(&tx, &head, dirty, archive.as_deref()).map_err(|e| e.to_string())?;

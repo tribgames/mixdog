@@ -24,7 +24,7 @@ async fn cache_expiry_a_tool_wait_past_the_tail_lifetime_compacts_the_next_reque
     let (a, b, c) = (&text[2], &text[3], &text[4]);
     assert!(a.contains(OLD_PAYLOAD), "request A carries the old tool output");
     assert!(!b.contains(OLD_PAYLOAD), "request B was compacted before dispatch: {b}");
-    assert!(b.contains("Some execution history was omitted or shortened."), "B carries the compaction's handoff reference: {b}");
+    assert!(b.contains("Do not repeat archived calls."), "B carries the compaction's handoff reference: {b}");
     assert!(b.contains("now wait") && b.contains("toolu_c2") && b.contains("RECENT-RESULT"), "the recent call and its result are kept: {b}");
     assert!(serde_json::to_vec(&bodies[3]).unwrap().len() < serde_json::to_vec(&bodies[2]).unwrap().len(), "B is smaller than A");
     assert!(!c.contains(OLD_PAYLOAD) && c.contains("RECENT-RESULT") && c.contains("toolu_c3"), "the next round extends B without a second compaction: {c}");

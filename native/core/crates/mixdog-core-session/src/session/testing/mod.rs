@@ -112,6 +112,8 @@ pub struct TestCompaction {
     pub prepared: Mutex<Vec<(String, usize)>>,
     /// While `true`, every `prepare_books` (a report's media preparation) waits until it is `false` again.
     pub prepare_held: tokio::sync::watch::Sender<bool>,
+    /// Set: only those of messages one of which holds this text.
+    pub prepare_held_of: Mutex<Option<String>>,
     /// How many `prepare_books` have started (a held one included).
     pub prepare_started: tokio::sync::watch::Sender<usize>,
     /// How many `prepare_books` have ended: returned, or dropped unfinished (its task aborted).
@@ -303,7 +305,10 @@ impl super::turn_ops::ManualCompaction for TestCompaction {
         let mut held = self.prepare_held.subscribe();
         self.prepare_started.send_modify(|started| *started += 1);
         let _ended = Ended(self.prepare_ended.clone());
-        let _ = held.wait_for(|held| !*held).await;
+        let spared = lock(&self.prepare_held_of).as_ref().is_some_and(|text| !messages.iter().any(|message| message.text().contains(text)));
+        if !spared {
+            let _ = held.wait_for(|held| !*held).await;
+        }
     }
     fn synced_compaction(&self, _: &mixdog_store::schema::record::Header, install: bool) -> Option<Value> {
         lock(&self.sync_calls).push(install);
@@ -522,6 +527,25 @@ impl MemStore {
     pub fn hold_record(&self, takes: impl Fn(&Record) -> bool + Send + 'static) -> (Arc<tokio::sync::Notify>, std::sync::mpsc::Sender<()>) {
         let (arrived, go) = (Arc::new(tokio::sync::Notify::new()), std::sync::mpsc::channel());
         *lock(&self.record_gate) = Some((Box::new(takes), arrived.clone(), go.1));
+        (arrived, go.0)
+    }
+
+    /// Holds the write of the first compaction, whatever the session writes ahead of it: told when it arrived; once told to go on,
+    /// the store takes it, or refuses it where not `stored`.
+    pub fn hold_compaction(&self, stored: bool) -> (Arc<tokio::sync::Notify>, std::sync::mpsc::Sender<()>) {
+        let (arrived, go) = (Arc::new(tokio::sync::Notify::new()), std::sync::mpsc::channel());
+        let gate = Mutex::new(Some((arrived.clone(), go.1)));
+        let refuses = move |record: &Record| {
+            if !matches!(record, Record::Compacted(_)) {
+                return false;
+            }
+            if let Some((arrived, go)) = lock(&gate).take() {
+                arrived.notify_one();
+                wait_off_worker(&go, "the compaction's write");
+            }
+            !stored
+        };
+        *lock(&self.fail_when) = Some((Box::new(refuses), false));
         (arrived, go.0)
     }
 
@@ -1756,18 +1780,28 @@ fn live_model(records: &[(u64, Record)]) -> Vec<(u64, &str, &Value)> {
                     out.push((*ordinal, item.iid.as_str(), body));
                 }
             }
-            // An amended row reads as its amend body, as the real store's context rows do.
-            Record::Amend(amend) => {
-                if let (Slot::Inline(body), Some(row)) = (&amend.body, out.iter_mut().find(|(_, iid, _)| *iid == amend.iid.as_str())) {
-                    row.2 = body;
+            Record::Amend(amend) => amend_live(&mut out, amend),
+            // The context is again the one ahead of the rewind's place, a compaction made since undone, as the real store's is.
+            Record::Rewind(rewind) => {
+                let kept = records.partition_point(|(o, _)| *o < rewind.to_ordinal);
+                out = live_model(&records[..kept]);
+                for (_, record) in records[kept..].iter().take_while(|(o, _)| o < ordinal) {
+                    if let Record::Amend(amend) = record {
+                        amend_live(&mut out, amend);
+                    }
                 }
             }
-            // A rewound row leaves the context, as it leaves the real store's.
-            Record::Rewind(rewind) => out.retain(|(o, _, _)| *o < rewind.to_ordinal),
             _ => {}
         }
     }
     out
+}
+
+/// An amended row reads as its amend body, as the real store's context rows do.
+fn amend_live<'a>(rows: &mut [(u64, &'a str, &'a Value)], amend: &'a mixdog_store::schema::record::AmendRecord) {
+    if let (Slot::Inline(body), Some(row)) = (&amend.body, rows.iter_mut().find(|(_, iid, _)| *iid == amend.iid.as_str())) {
+        row.2 = body;
+    }
 }
 
 /// The live item records of a log with their ordinals, amended, and the history revision its rewinds make.
@@ -3137,13 +3171,13 @@ impl super::CloseIngest for Closes {
     }
 }
 
-/// The session-search ingests, in order: each thread and its messages.
+/// The session-search ingests, in order: each thread.
 #[derive(Default)]
-pub struct Ingests(pub Mutex<Vec<SeenOffload>>, pub tokio::sync::Notify);
+pub struct Ingests(pub Mutex<Vec<ThreadId>>, pub tokio::sync::Notify);
 
 impl super::TurnIngest for Ingests {
-    fn ingest_turn(&self, id: &ThreadId, _header: &Header, messages: Vec<Value>) {
-        lock(&self.0).push((id.clone(), messages));
+    fn ingest_turn(&self, id: &ThreadId) {
+        lock(&self.0).push(id.clone());
         self.1.notify_waiters();
     }
 }

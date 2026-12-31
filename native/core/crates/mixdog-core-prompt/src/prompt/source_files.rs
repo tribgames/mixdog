@@ -171,7 +171,8 @@ struct Kept {
 pub struct FileReads<'a> {
     _lane: &'a InLane<InteractiveIo>,
     kept: RefCell<Kept>,
-    held: HeldFiles,
+    /// By path, not text: a path is asked for with either separator.
+    held: HashMap<PathBuf, String>,
 }
 
 impl<'a> FileReads<'a> {
@@ -181,11 +182,11 @@ impl<'a> FileReads<'a> {
 
     /// Reads for a conversation that holds `held`.
     pub fn over(lane: &'a InLane<InteractiveIo>, held: HeldFiles) -> Self {
-        Self { _lane: lane, kept: RefCell::new(Kept::default()), held }
+        Self { _lane: lane, kept: RefCell::new(Kept::default()), held: held.into_iter().map(|(path, text)| (path.into(), text)).collect() }
     }
 
     fn held(&self, path: &Path) -> Option<Vec<u8>> {
-        self.held.get(path.to_string_lossy().as_ref()).map(|text| text.clone().into_bytes())
+        self.held.get(path).map(|text| text.clone().into_bytes())
     }
 
     fn read_or_held(&self, path: &Path) -> Option<Vec<u8>> {
@@ -204,7 +205,7 @@ impl<'a> FileReads<'a> {
         if fs::metadata(dir).is_err_and(|error| missing(&error)) {
             return None;
         }
-        let paths = self.held.keys().map(Path::new).filter(|path| path.parent() == Some(dir));
+        let paths = self.held.keys().filter(|path| path.parent() == Some(dir));
         let names: Vec<Entry> =
             paths.filter_map(|path| Some(Entry { name: path.file_name()?.to_owned(), kind: Some(EntryKind { dir: false, file: true }) })).collect();
         (!names.is_empty()).then_some(names)

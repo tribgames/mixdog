@@ -161,8 +161,6 @@ pub trait TurnSessions: Send + Sync {
     async fn message_count(&self, session_id: &str) -> usize;
     /// The assistant rows appended from message index `start` on, read from the store.
     async fn assistant_texts(&self, session_id: &str, start: usize) -> Vec<AssistantText>;
-    /// `notDoneReport(session)`: the lines naming what the agent's own todo list leaves undone.
-    fn not_done_report(&self, session_id: &str) -> String;
     /// `whileTurnDispatched(sessionId, …)` around the route that runs the turn: the canonical
     /// session runtime when the session has one, else the in-process manager's ask.
     async fn run_turn(&self, request: TurnRequest) -> Result<TurnResult, TurnError>;

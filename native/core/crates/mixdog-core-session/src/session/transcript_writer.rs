@@ -11,6 +11,7 @@
 //! 1.4.5 wrote them in plain text). The appends of one session run in call order on one task,
 //! each file operation a durability-lane job; a failure is logged and never fails the turn.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
@@ -19,10 +20,17 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use mixdog_protocol::message_class::user_text::Blobs;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
+use mixdog_services::memory::ingest_shape::all_text_content;
+use mixdog_services::memory::ingest_shape::conversation_row;
+use mixdog_services::memory::ingest_shape::row_time_ms;
+use mixdog_services::memory::ingest_shape::without_runtime_context;
 use mixdog_services::memory::sensitive::SensitiveStore;
+use mixdog_store::blobs::BlobStore;
+use mixdog_store::blobs::LaneBlobs;
 use mixdog_store::schema::record::Header;
 use serde_json::Map;
 use serde_json::Value;
@@ -40,24 +48,8 @@ const ROTATE_STRIDE: u64 = 64 * 1024;
 /// `MAX_TRACKED_SESSIONS`: the writers kept, oldest dropped first.
 const MAX_WRITERS: usize = 4096;
 
-/// `conversationText(content)`: a string, or the strings and text blocks of a block array joined
-/// by newlines; anything else has no text.
-fn conversation_text(content: &Value) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|block| match block {
-                Value::String(text) => Some(text.as_str()),
-                Value::Object(map) if map.get("type").and_then(Value::as_str) == Some("text") => map.get("text").and_then(Value::as_str),
-                _ => None,
-            })
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
-    }
-}
+/// A stored pasted text past this size is not read into a line.
+const PASTED_MAX_BYTES: u64 = 1024 * 1024;
 
 /// What the writers and the purge and redaction entry points share.
 struct Shared {
@@ -67,6 +59,8 @@ struct Shared {
     /// The memory watcher's ingest, when memory runs: a rewrite goes through it so the watcher's
     /// read position stays on the same line.
     ingest: std::sync::OnceLock<Arc<dyn super::purge::ConversationMemory>>,
+    /// The attachment store: a message that is one pasted text holds its words there.
+    blobs: std::sync::OnceLock<BlobStore>,
     /// Deleted sessions (`purgedSessions`): their writers write nothing more, ids are never reused.
     purged: Mutex<Vec<String>>,
 }
@@ -174,8 +168,10 @@ impl History {
 enum Op {
     /// `ensureSessionTranscriptWriter`'s backfill and empty-file creation over the conversation so far.
     Ensure(Arc<History>),
-    /// `appendUser` (empties the last appended assistant text).
-    User(String),
+    /// `appendUser` (empties the last appended assistant text) of a stored user row.
+    User(Value),
+    /// The user rows of them the transcript has no line of are appended.
+    Resume(Vec<Value>),
     /// `appendAssistantText`.
     Assistant(String),
     /// `appendFinalAssistant`: written unless it is the last appended assistant text.
@@ -210,9 +206,14 @@ struct Writer {
 pub struct TurnTranscript(mpsc::UnboundedSender<Op>);
 
 impl TurnTranscript {
-    /// `appendUser(prompt)`: the prompt's text (`content` as the input row holds it).
+    /// `appendUser(prompt)` of the prompt's input row.
+    pub fn prompt(&self, row: &Value) {
+        let _ = self.0.send(Op::User(row.clone()));
+    }
+
+    /// [`Self::prompt`] of a row that is its `content` alone.
     pub fn user(&self, content: &Value) {
-        let _ = self.0.send(Op::User(conversation_text(content)));
+        self.prompt(&json!({ "role": "user", "content": content }));
     }
 
     /// `appendAssistantText(text)`: assistant text surfaced mid-turn.
@@ -327,10 +328,13 @@ impl Writer {
                 self.backfill(lane, &history);
                 self.ensure_file(lane);
             }
-            Op::User(text) => {
+            Op::User(row) => {
                 self.last_assistant.clear();
-                self.append_text(lane, "user", &text);
+                if let Some(entry) = self.row_entry(lane, &row, Some(self.clock.now_ms())) {
+                    self.append_entry(lane, entry);
+                }
             }
+            Op::Resume(rows) => self.resume(lane, &rows),
             Op::Assistant(text) => {
                 if mixdog_js::js_trim(&text).is_empty() {
                     return;
@@ -381,36 +385,12 @@ impl Writer {
         if mixdog_statefile::metadata(lane, &self.path).is_ok_and(|meta| meta.len() > 0) {
             return;
         }
-        let mut lines = Vec::new();
-        for message in history.rows() {
-            let role = message.get("role").and_then(Value::as_str).unwrap_or_default();
-            // The lines keep no source by which a reader could tell a hook's row from the user's words.
-            if (role != "user" && role != "assistant") || mixdog_protocol::message_class::meta_source(message) == Some("hook") {
-                continue;
-            }
-            let text = self.redact(&conversation_text(message.get("content").unwrap_or(&Value::Null)));
-            if mixdog_js::js_trim(&text).is_empty() {
-                continue;
-            }
-            let mut entry = Map::new();
-            entry.insert("type".into(), json!(role));
-            entry.insert("sessionId".into(), json!(self.session));
-            entry.insert("cwd".into(), json!(self.cwd));
-            if !self.memory_eligible {
-                entry.insert("memoryEligible".into(), json!(false));
-            }
-            match (message.get("timestamp").filter(|v| !v.is_null()), message.get("ts").filter(|v| !v.is_null())) {
-                (Some(timestamp), _) => {
-                    entry.insert("timestamp".into(), timestamp.clone());
-                }
-                (None, Some(ts)) => {
-                    entry.insert("ts".into(), ts.clone());
-                }
-                (None, None) => {}
-            }
-            entry.insert("message".into(), json!({ "content": [{ "type": "text", "text": text }] }));
-            lines.push(mixdog_js::json_stringify(&Value::Object(entry)));
-        }
+        let lines: Vec<String> = history
+            .rows()
+            .filter(|message| mixdog_protocol::message_class::meta_source(message) != Some("hook"))
+            .filter_map(|message| self.row_entry(lane, message, None))
+            .map(|entry| mixdog_js::json_stringify(&Value::Object(entry)))
+            .collect();
         if lines.is_empty() {
             return;
         }
@@ -426,21 +406,104 @@ impl Writer {
         }
     }
 
-    /// `appendText`: the redacted text as one line, unless it is blank.
-    fn append_text(&mut self, lane: &InLane<DurabilityIo>, kind: &str, text: &str) {
+    /// A line: the redacted text, stamped `at`.
+    fn entry(&self, kind: &str, text: &str, at: Option<i64>) -> Option<Map<String, Value>> {
         let value = self.redact(text);
         if mixdog_js::js_trim(&value).is_empty() {
-            return;
+            return None;
         }
         let mut entry = Map::new();
         entry.insert("type".into(), json!(kind));
         entry.insert("sessionId".into(), json!(self.session));
         entry.insert("message".into(), json!({ "content": [{ "type": "text", "text": value }] }));
         entry.insert("cwd".into(), json!(self.cwd));
-        entry.insert("timestamp".into(), json!(mixdog_agent::agent_tool::stamp::iso_from_ms(self.clock.now_ms())));
+        if let Some(at) = at {
+            entry.insert("timestamp".into(), json!(mixdog_agent::agent_tool::stamp::iso_from_ms(at)));
+        }
         if !self.memory_eligible {
             entry.insert("memoryEligible".into(), json!(false));
         }
+        Some(entry)
+    }
+
+    /// A stored row's line, shaped as the session's own ingest shapes the row ([`conversation_row`]) and marked with who
+    /// wrote it; `fallback` stamps a row that records no time.
+    fn row_entry(&self, lane: &InLane<DurabilityIo>, row: &Value, fallback: Option<i64>) -> Option<Map<String, Value>> {
+        // The reminders go first: around a paste they are the only text, which would hide it.
+        let shaped = conversation_row(&self.with_pasted_text(lane, &without_runtime_context(row)))?;
+        let mut entry = self.entry(shaped["role"].as_str()?, shaped["content"].as_str()?, row_time_ms(&shaped).or(fallback))?;
+        if shaped.pointer("/meta/transcript/typed") == Some(&Value::Bool(true)) {
+            entry.insert("typed".into(), json!(true));
+        }
+        for (key, at) in [("source", "/meta/source"), ("messageId", "/meta/transcript/messageId")] {
+            if let Some(value) = shaped.pointer(at) {
+                entry.insert(key.into(), value.clone());
+            }
+        }
+        Some(entry)
+    }
+
+    /// `row` with the pasted text that is all it says read from the store: its parts name the text and hold none.
+    fn with_pasted_text<'a>(&self, lane: &InLane<DurabilityIo>, row: &'a Value) -> Cow<'a, Value> {
+        let Some(blobs) = self.shared.blobs.get() else { return Cow::Borrowed(row) };
+        let Some(parts) = row.get("content").and_then(Value::as_array) else { return Cow::Borrowed(row) };
+        if !mixdog_js::js_trim(&all_text_content(row.get("content"))).is_empty() {
+            return Cow::Borrowed(row);
+        }
+        let stored = LaneBlobs { blobs, lane };
+        let pasted: Vec<String> = parts
+            .iter()
+            .filter(|part| part["type"] == "text" && part["textKind"] != "file")
+            .filter_map(|part| stored.text_within(part["attachmentRef"].as_str()?, PASTED_MAX_BYTES).ok().flatten())
+            .collect();
+        if pasted.is_empty() {
+            return Cow::Borrowed(row);
+        }
+        let mut row = row.clone();
+        row["content"] = Value::String(pasted.join("\n"));
+        Cow::Owned(row)
+    }
+
+    /// A crash between a stored row and its line leaves the row without one: each row of `rows` that no line names is
+    /// appended. A row that has no id is matched by its text among the lines that name none.
+    fn resume(&mut self, lane: &InLane<DurabilityIo>, rows: &[Value]) {
+        let mut named = Vec::new();
+        let mut unnamed = Vec::new();
+        for path in rotations(std::slice::from_ref(&self.path)) {
+            let Ok(size) = mixdog_statefile::metadata(lane, &path).map(|meta| meta.len()) else { continue };
+            let Ok(bytes) = mixdog_statefile::read_range(lane, &path, 0, size as usize) else {
+                tracing::warn!(path = %path.display(), "transcript-writer: the transcript could not be read, nothing is added to it");
+                return;
+            };
+            for line in String::from_utf8_lossy(&bytes).lines() {
+                let Ok(mut line) = serde_json::from_str::<Value>(line) else { continue };
+                match line.get("messageId").and_then(Value::as_str) {
+                    Some(id) => named.push(id.to_owned()),
+                    None => unnamed.push((line["type"].take(), line["message"]["content"][0]["text"].take())),
+                }
+            }
+        }
+        for row in rows {
+            let Some(entry) = self.row_entry(lane, row, Some(self.clock.now_ms())) else { continue };
+            let held = match entry.get("messageId").and_then(Value::as_str) {
+                Some(id) => named.iter().any(|named| named == id),
+                None => unnamed.iter().any(|(kind, text)| *kind == entry["type"] && *text == entry["message"]["content"][0]["text"]),
+            };
+            if !held {
+                self.last_assistant.clear();
+                self.append_entry(lane, entry);
+            }
+        }
+    }
+
+    /// `appendText`: the redacted text as one line, unless it is blank.
+    fn append_text(&mut self, lane: &InLane<DurabilityIo>, kind: &str, text: &str) {
+        if let Some(entry) = self.entry(kind, text, Some(self.clock.now_ms())) {
+            self.append_entry(lane, entry);
+        }
+    }
+
+    fn append_entry(&mut self, lane: &InLane<DurabilityIo>, entry: Map<String, Value>) {
         self.ensure_dir(lane);
         self.rotate_if_needed(lane);
         let line = format!("{}\n", mixdog_js::json_stringify(&Value::Object(entry)));
@@ -498,7 +561,14 @@ struct WriterEntry {
 impl TranscriptFiles {
     /// The transcripts under `mixdog_home`'s `projects`.
     pub fn new(mixdog_home: &Path, lane: DurabilityIo, clock: Arc<dyn Clock>, sensitive: Arc<SensitiveStore>) -> Arc<Self> {
-        let shared = Arc::new(Shared { projects: mixdog_home.join("projects"), lane, sensitive, ingest: std::sync::OnceLock::new(), purged: Mutex::default() });
+        let shared = Arc::new(Shared {
+            projects: mixdog_home.join("projects"),
+            lane,
+            sensitive,
+            ingest: std::sync::OnceLock::new(),
+            blobs: std::sync::OnceLock::new(),
+            purged: Mutex::default(),
+        });
         Arc::new(Self {
             lane,
             clock,
@@ -545,6 +615,11 @@ impl TranscriptFiles {
     /// The memory watcher's ingest, through which a redaction rewrites a transcript.
     pub fn attach_ingest(&self, ingest: Arc<dyn super::purge::ConversationMemory>) {
         let _ = self.shared.ingest.set(ingest);
+    }
+
+    /// The store a pasted text's words are read from.
+    pub fn attach_attachments(&self, blobs: BlobStore) {
+        let _ = self.shared.blobs.set(blobs);
     }
 
     /// Every transcript of `thread` rewritten with the session's sensitive values replaced by the
@@ -721,6 +796,25 @@ impl TranscriptFiles {
         Some(TurnTranscript(tx))
     }
 
+    /// A user row that joined a turn already under way: the running turn's writer takes it, whichever folder it writes
+    /// in, so it stands in its place among that turn's lines. False when the session has no writer yet
+    /// ([`Self::resume`]).
+    pub fn append(&self, thread: &str, header: &Header, row: &Value) -> bool {
+        if super::session_options::memory_off(header) || self.shared.is_purged(thread) {
+            return true;
+        }
+        let live = lock(&self.writers).iter().find(|entry| entry.session == thread && !entry.tx.is_closed()).map(|entry| entry.tx.clone());
+        live.is_some_and(|tx| tx.send(Op::User(row.clone())).is_ok())
+    }
+
+    /// The session's writer seeded from `prior`, as a turn's preparation makes it, then given every row of `rows` it has
+    /// no line of.
+    pub fn resume(&self, thread: &str, header: &Header, prior: &[Value], rows: Vec<Value>) {
+        if let Some(turn) = self.turn(thread, header, prior) {
+            let _ = turn.0.send(Op::Resume(rows));
+        }
+    }
+
     /// A new writer of `thread`'s transcript in `cwd` (made for `key`), started behind the draining writers `prev`, with its
     /// mark subscription: it holds every transcript the session's record names, its own included.
     fn start_writer(&self, thread: &str, header: &Header, cwd: String, key: String, prev: Vec<watch::Receiver<bool>>) -> WriterEntry {
@@ -847,6 +941,80 @@ mod tests {
         ];
         r.files.turn(SESSION, &r.header, &prior).unwrap().flushed().await;
         assert_eq!(texts(&r.path), ["go", "done"]);
+    }
+    /// The rows memory takes from the lines of `path`.
+    fn watched(path: &Path) -> Vec<(String, i64)> {
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter_map(|line| mixdog_services::memory::transcript::rows::transcript_row_from_line(&serde_json::from_str(line).unwrap(), 0.0))
+            .map(|row| (row.content, row.ts_ms as i64))
+            .collect()
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_seeded_row_reads_as_the_session_ingest_reads_it() {
+        use mixdog_services::memory::ingest_shape::project_session_messages_for_ingest;
+        use mixdog_services::memory::ingest_shape::row_time_ms;
+        let r = rig();
+        let suffix = "\n\n<system-reminder>\n# Current Time\n</system-reminder>";
+        let prior = [json!({ "role": "user", "content": format!("run it{suffix}"),
+            "meta": { "runtimeUserContext": { "prefix": "", "suffix": suffix }, "transcript": { "typed": true, "at": 1_772_000_000_000_i64 } } })];
+        r.files.turn(SESSION, &r.header, &prior).unwrap().flushed().await;
+        let ingested: Vec<(String, i64)> = project_session_messages_for_ingest(&json!(prior))
+            .iter()
+            .map(|row| (row["content"].as_str().unwrap().to_owned(), row_time_ms(row).unwrap()))
+            .collect();
+        assert_eq!(watched(&r.path), ingested);
+        assert_eq!(ingested, [("run it".to_owned(), 1_772_000_000_000)]);
+    }
+    /// A person's words stay whole whatever they quote; the runtime's own rows stay out by their source.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn memory_reads_what_a_person_typed_and_not_what_the_runtime_wrote() {
+        let r = rig();
+        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
+        let typed = [
+            "<skill>\n<name>x</name>\n</skill> why is this here",
+            "[mixdog-runtime] what is this line",
+            "<task-notification> appeared, why",
+            "Async shell task finished. is what it said",
+            "# Task\nrename the flag",
+        ];
+        for text in typed {
+            turn.prompt(&json!({ "role": "user", "content": text, "meta": { "transcript": { "typed": true } } }));
+        }
+        turn.prompt(&json!({ "role": "user", "content": "keep going", "meta": { "source": "steering", "transcript": { "goalEntry": "goal-continuation" } } }));
+        turn.flushed().await;
+        assert_eq!(watched(&r.path).into_iter().map(|(text, _)| text).collect::<Vec<_>>(), typed);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_prompt_that_is_only_a_pasted_text_has_that_text() {
+        use sha2::Digest;
+        let r = rig();
+        let data = tempfile::tempdir().unwrap();
+        let reference = format!("{:x}", sha2::Sha256::digest(b"pasted body"));
+        let dir = data.path().join(mixdog_store::schema::blob::BLOB_DIR).join(&reference[..2]);
+        std::fs::create_dir_all(&dir).unwrap();
+        #[allow(clippy::disallowed_methods, reason = "test setup: the blob is written directly")]
+        std::fs::write(dir.join(&reference), b"pasted body").unwrap();
+        r.files.attach_attachments(BlobStore::new(data.path()));
+        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
+        let suffix = "\n\n<system-reminder>\n# Current Time\n</system-reminder>";
+        turn.prompt(&json!({ "role": "user", "content": [{ "type": "text", "textKind": "paste", "attachmentRef": reference, "sizeBytes": 11 },
+            { "type": "text", "text": suffix }],
+            "meta": { "runtimeUserContext": { "prefix": "", "suffix": suffix }, "transcript": { "typed": true } } }));
+        turn.flushed().await;
+        assert_eq!(texts(&r.path), ["pasted body"]);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_recovered_message_is_not_taken_for_an_earlier_one_of_the_same_words() {
+        let r = rig();
+        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
+        turn.user(&json!("ok"));
+        let row = json!({ "role": "user", "content": "ok", "meta": { "transcript": { "typed": true, "messageId": "m2" } } });
+        r.files.resume(SESSION, &r.header, &[], vec![row.clone()]);
+        r.files.resume(SESSION, &r.header, &[], vec![row]);
+        r.files.turn(SESSION, &r.header, &[]).unwrap().flushed().await;
+        assert_eq!(texts(&r.path), ["ok", "ok"]);
     }
     /// A value marked while an append is queued or running (the patched Node's "marked while an append is in flight" test): the
     /// append's line is redacted, the line after the mark is written redacted, and none is lost.

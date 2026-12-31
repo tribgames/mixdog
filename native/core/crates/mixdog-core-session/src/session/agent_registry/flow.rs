@@ -1309,16 +1309,6 @@ impl TurnSessions for SessionTurns {
         self.directory.deps().sensitive.redact_text(&ThreadId::from(clean_str(session_id).as_str()), text)
     }
 
-    /// `notDoneReport(session)` over the todo list of the loaded session's latest acked header
-    /// (Node reads the session object in memory); a session that is not loaded has none.
-    fn not_done_report(&self, session_id: &str) -> String {
-        let thread = ThreadId::from(clean_str(session_id).as_str());
-        self.directory
-            .handle(&thread)
-            .map(|handle| mixdog_core_ports::ports::todo_list::list_of(&handle.live_header().header()).not_done_report())
-            .unwrap_or_default()
-    }
-
     /// Starts the turn through the internal `turn/start` (the worker's input row carries
     /// `handoffContent(prompt, attachments)` and the submission), then waits for the run's
     /// outcome: the final result, or the failure's message.

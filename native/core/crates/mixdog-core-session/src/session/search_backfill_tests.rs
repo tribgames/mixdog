@@ -2,8 +2,8 @@
 //! (`record-session-search-backfill.mjs`): the store files real Node wrote, and what Node's
 //! backfill reads of them. Here the same files are migrated (the product drivers and the
 //! store's own index projector) and read through [`StoredSearchSessions`]: the same sessions,
-//! each stamped, read with Node's agent-only verdict, and giving the search rows Node's
-//! `sessionSearchRows` gives.
+//! each stamped, read with Node's agent-only verdict, and giving the prose, roles and times of
+//! the rows Node's `sessionSearchRows` gives (their identities and places are the store's own).
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -23,6 +23,7 @@ use mixdog_migrate::session::context_blobs::OfficeExtractor;
 use mixdog_protocol::ThreadId;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::LaneToken;
+use mixdog_services::memory::session_search::db::HistoryMessage;
 use mixdog_services::memory::session_search::db::search_rows;
 use mixdog_services::memory::session_search::ingest::StoredSessions;
 use mixdog_store::sqlite::SqliteStore;
@@ -103,20 +104,15 @@ pub(crate) async fn migrated(golden: &Value) -> (tempfile::TempDir, Arc<StoreThr
     (dir, Arc::new(threads), lanes)
 }
 
-/// Node's `sessionSearchRows` shape of the rows a transcript gives.
-fn rows_of(session_id: &str, messages: &[Value]) -> Value {
+/// What of `sessionSearchRows`' shape does not name the row or its place.
+fn said(row: &Value) -> Value {
+    json!({ "sessionId": row["sessionId"], "role": row["role"], "ts": row["ts"], "content": row["content"] })
+}
+
+fn rows_of(session_id: &str, messages: &[HistoryMessage]) -> Value {
     search_rows(session_id, messages)
         .into_iter()
-        .map(|row| {
-            json!({
-                "sourceRef": row.source_ref,
-                "sessionId": row.session_id,
-                "ordinal": row.ordinal,
-                "role": row.role,
-                "ts": row.ts,
-                "content": row.content,
-            })
-        })
+        .map(|row| json!({ "sessionId": row.session_id, "role": row.role, "ts": row.ts, "content": row.content }))
         .collect()
 }
 
@@ -139,15 +135,16 @@ async fn the_backfill_reads_what_node_reads_of_the_same_records() {
         let stamp = stored.record_stamp(id).await.expect("stamp");
         assert_eq!(stamp.is_some(), session["stamped"] == true, "{id}");
         assert_eq!(stored.record_stamp(id).await.expect("unchanged stamp"), stamp, "{id}");
-        let read = stored.read(id).await;
+        let read = stored.read(id, None).await;
         assert_eq!(read.as_ref().map(|s| s.id.as_str()), session["read"].as_str(), "{id}");
         let Some(read) = read else { continue };
         assert_eq!(Value::Bool(read.agent_only), session["agentOnly"], "{id}");
-        assert_eq!(rows_of(&read.id, &read.messages), session["rows"], "{id}");
+        let recorded: Value = session["rows"].as_array().expect("rows").iter().map(said).collect();
+        assert_eq!(rows_of(&read.id, &read.messages), recorded, "{id}");
     }
 
     assert!(stored.record_stamp("sess_missing").await.expect("missing stamp").is_none());
-    assert!(stored.read("sess_missing").await.is_none());
+    assert!(stored.read("sess_missing", None).await.is_none());
     // A missing record is gone; one whose log is being written is busy, to be stamped later, never gone.
     use mixdog_services::memory::session_search::ingest::SessionStamp;
     assert_eq!(stored.stamp("sess_missing").await.expect("missing stamp"), SessionStamp::Gone);

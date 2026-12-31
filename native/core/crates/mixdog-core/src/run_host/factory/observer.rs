@@ -609,6 +609,8 @@ impl RunObserver for PortObserver {
             RunEvent::Compact(event) => {
                 let _ = self.out.send(Shown::Compact(event));
             }
+            // Written with the rows it left (`PortSink::compacted`).
+            RunEvent::CompactPass(pass) if matches!(pass.stage, mixdog_agent::env::PassStage::Done { changed: true, .. }) => {}
             RunEvent::CompactPass(pass) => {
                 send_prepared(&self.out, &self.sink.port, Shown::Pass(pass));
             }

@@ -292,9 +292,8 @@ async fn a_result_leaves_the_draft_when_its_row_is_on_disk_and_one_whose_write_f
 /// A draft file that was only appended to (no value was marked, so it was never rewritten whole) still holds a result
 /// whose call's row has landed since: the row's acknowledgement gives the result up in memory and writes nothing. The
 /// schedule: the first call's result is drafted and its row's write fails and is held; a compaction inside the turn takes
-/// that call out of the model context; a second call's result is drafted; the retry lands the first result's row, the
-/// compaction and the second call, and the second result's row then fails its write; the process ends (a deploy ends
-/// it mid-turn). The next open recovers the second result alone: the first is the log's, by its call's row there, though
+/// that call out of the model context, and its save lands the held row too; a second call lands, its result is drafted, and
+/// that result's row then fails its write; the process ends (a deploy ends it mid-turn). The next open recovers the second result alone: the first is the log's, by its call's row there, though
 /// the model context no longer holds that call.
 #[tokio::test(start_paused = true)]
 async fn a_draft_file_only_appended_to_gives_up_the_result_whose_calls_row_is_in_the_log() {
@@ -330,13 +329,11 @@ async fn a_draft_file_only_appended_to_gives_up_the_result_whose_calls_row_is_in
                 dropped_count: 2,
                 dropped: Some(Dropped { message_ids: Vec::new(), call_ids: vec!["a".into()] }),
             };
-            let compacted = run.port.queue_compacted(compaction).await.expect("queued behind the held row");
-            run.port.commit_item(row("call-b", "assistant", call("b"))).await.expect("kept in memory");
-            run.port.draft(json!({ "results": [results[1]], "tools": true })).await.expect("drafted");
-            // The retry: everything held lands with the next write.
+            // The retry: the held row lands with the compaction, which the store must take for the run to go on.
             *failing.lock().unwrap() = None;
-            run.port.commit_item(row("note", "assistant", json!({ "role": "assistant", "text": "going on" }))).await.expect("the retry lands");
-            let _ = run.port.saved(compacted).await;
+            run.port.compacted(compaction).await.expect("the compaction lands");
+            run.port.commit_item(row("call-b", "assistant", call("b"))).await.expect("the second call lands");
+            run.port.draft(json!({ "results": [results[1]], "tools": true })).await.expect("drafted");
             *failing.lock().unwrap() = Some("EIO: injected".into());
             run.port.commit_item(row("r-b", "tool", results[1].clone())).await.expect("the failed write is kept in memory");
             signal.notify_one();
@@ -725,6 +722,66 @@ async fn a_draft_the_log_holds_is_recovered_at_open() {
     crate::eventually_on!(&[&reopened.cell.stepped], || (reopened.recovered() && !rig.runs.crashed_drafts.lock().unwrap().is_empty()).then_some(())).await;
     assert_eq!(rig.runs.crashed_drafts.lock().unwrap()[0].text, "streamed before");
     assert!(rig.store.draft_files(&handle.id).is_empty(), "no draft file is written for it");
+}
+/// The process died between the stored rows and their transcript lines: the next open writes them and names the folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_recovery_writes_the_transcript_lines_the_crash_lost() {
+    use super::transcript_writer::TRANSCRIPT_CWDS;
+    let rig = Rig::new();
+    let home = tempfile::tempdir().expect("home");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let signal = started.clone();
+    rig.set_script(Arc::new(move |run| {
+        let signal = signal.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let item = ItemCommit {
+                iid: ItemId::from("steered"),
+                role: Some("user".into()),
+                model: true,
+                visible: true,
+                body: json!({ "role": "user", "content": "typed while running", "meta": { "source": "steering", "transcript": { "typed": true } } }),
+                prompt: None,
+            };
+            run.port.commit_item(item).await.expect("the steer is kept");
+            // A compaction takes both messages out of the context before the process dies.
+            let summary = (ItemId::from("summary"), json!({ "role": "user", "content": "[summary]", "meta": { "source": "compact-summary" } }));
+            let compaction = super::run::Compaction { replacement: vec![summary], at: 1, dropped_count: 2, dropped: None };
+            run.port.compacted(compaction).await.expect("compacted");
+            signal.notify_one();
+            std::future::pending::<RunOutcome>().await
+        })
+    }));
+    let first = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&first).await;
+    turn(&handle, "first task", "op-1").await;
+    crate::session::testing::awaiting(|| "the run's start".to_owned(), started.notified()).await;
+    crate::eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(std::sync::atomic::Ordering::SeqCst) == 0).then_some(())).await;
+
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.transcripts =
+        Some(super::transcript_writer::TranscriptFiles::new(home.path(), mixdog_rt::testing::tokens().durability_io, rig.clock.clone(), Arc::default()));
+    let second = SessionDirectory::new(Arc::new(deps));
+    let reopened = second.open_handle(&handle.id, &mixdog_core_api::call::CallContext::internal("test")).await.expect("open");
+    crate::eventually_on!(&[&reopened.cell.stepped], || reopened.recovered().then_some(())).await;
+    // The rig's sessions run in `/ws`.
+    let cwd = super::user_cwd::node_resolve("/ws");
+    let path = home.path().join("projects").join(super::purge::project_slug(&cwd)).join(format!("{}.jsonl", handle.id.as_str()));
+    let lines = || std::fs::read_to_string(&path).unwrap_or_default();
+    let state = || format!("the lines: {:?}; header {:?}; records {:?}", lines(), rig.store.stored_header(&handle.id), rig.store.records(&handle.id));
+    crate::session::testing::awaiting(state, async {
+        while !lines().contains("typed while running") {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let texts: Vec<String> = lines()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json")["message"]["content"][0]["text"].as_str().expect("text").to_owned())
+        .collect();
+    assert_eq!(texts, ["first task", "typed while running"]);
+    let header = rig.store.stored_header(&handle.id).expect("header");
+    assert!(header.get(TRANSCRIPT_CWDS).is_some(), "the delete finds the file: {header:?}");
 }
 /// A turn's row `A`, then a room post `b0, b1` (a unit the session keeps whole), accepted in that order, fail in one write: `A`
 /// is held (shown, the turn goes on) and the post kept (its request hears the failure). The turn's end is written with them

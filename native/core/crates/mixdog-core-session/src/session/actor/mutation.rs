@@ -968,9 +968,6 @@ impl SessionActor {
         if let Some(reset) = self.agent_session_reset() {
             records.push((reset, Class::Normal, Display::None, Vec::new()));
         }
-        if let Some(change) = crate::session::thread_switches::retell_tool_list(&self.projected.header) {
-            records.push((Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Normal, Display::None, Vec::new()));
-        }
         records.extend(
             crate::session::reminders::retell(&self.projected.header)
                 .map(|change| (Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Normal, Display::None, Vec::new())),

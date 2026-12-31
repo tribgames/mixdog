@@ -50,8 +50,6 @@ pub use render::render_failed_call;
 
 /// A job's report renderer.
 type RenderFn = Arc<dyn Fn(&Value) -> String + Send + Sync>;
-/// The text appended to a job's report once the session its meta names is known.
-type Appendix = Arc<dyn Fn(Option<&str>) -> String + Send + Sync>;
 /// A listener told a task id.
 type NameListener = Arc<dyn Fn(&str) + Send + Sync>;
 
@@ -272,8 +270,6 @@ struct Record {
     cancel_timer: Option<TimerHandle>,
     /// The bot-chain hop of the turn that started the job; its completion returns at it (0: none).
     hop: u32,
-    /// Given the session the job's meta names when the report is built (a spawn gets it while it runs).
-    appendix: Option<Appendix>,
     cwd: Option<String>,
     terminal_reason: Option<String>,
     render: Option<RenderFn>,
@@ -968,7 +964,6 @@ impl JobBoard {
             cancel_state: None,
             cancel_timer: None,
             hop: 0,
-            appendix: None,
             cwd: job.cwd.filter(|c| !c.is_empty()),
             terminal_reason: None,
             render: job.render,
@@ -1255,22 +1250,6 @@ impl JobBoard {
         if let Some(task) = self.lock().tasks.iter_mut().find(|t| t.task_id == task_id) {
             task.turn_stage = Some((stage, now));
         }
-    }
-
-    pub fn set_report_appendix(&self, task_id: &str, appendix: Appendix) {
-        if let Some(task) = self.lock().tasks.iter_mut().find(|t| t.task_id == task_id) {
-            task.appendix = Some(appendix);
-        }
-    }
-
-    /// What the report of `task_id` tells beside its result.
-    fn appendix_of(&self, task_id: &str) -> Option<String> {
-        let (appendix, session) = {
-            let state = self.lock();
-            let task = state.tasks.iter().find(|t| t.task_id == task_id)?;
-            (task.appendix.clone()?, task.meta.session_id.clone())
-        };
-        Some(appendix(session.as_deref()))
     }
 
     /// `mergeJobMeta`: a later update to a job's identity fields.
@@ -1699,12 +1678,13 @@ impl Tasks for JobBoard {
     fn forget_lost(&self, session_id: &str, tag: &str, owner: &str) {
         JobBoard::forget_lost(self, session_id, tag, owner);
     }
-    fn report_read(&self, task_id: &str, reader: &str) -> Option<String> {
+    fn report_read(&self, task_id: &str, reader: &str) -> bool {
         let state = self.lock();
-        let task = state.tasks.iter().find(|t| t.task_id == task_id)?;
-        let stands = is_terminal(&task.status) && !report_pending(task) && task.notify_session.as_deref() == Some(reader);
-        drop(state);
-        stands.then(|| self.appendix_of(task_id).unwrap_or_default())
+        state
+            .tasks
+            .iter()
+            .find(|t| t.task_id == task_id)
+            .is_some_and(|task| is_terminal(&task.status) && !report_pending(task) && task.notify_session.as_deref() == Some(reader))
     }
 }
 
@@ -1806,12 +1786,7 @@ impl mixdog_tools::exec::AgentTasks for JobBoard {
         let (task, allow_live) = self.get_scoped(task_id, &scope)?;
         let activity = allow_live.then(|| self.live_response_activity(&task)).flatten();
         let images = images_of(&task);
-        let mut text = render_task(self.inner.kind, &task, activity.as_ref(), true);
-        if task.is_terminal()
-            && let Some(rest) = self.appendix_of(task_id).filter(|rest| !rest.is_empty())
-        {
-            text = format!("{text}\n\n{rest}");
-        }
+        let text = render_task(self.inner.kind, &task, activity.as_ref(), true);
         Some(mixdog_tools::exec::AgentTaskView {
             text,
             head: render_task(self.inner.kind, &task, activity.as_ref(), false),

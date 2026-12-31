@@ -626,7 +626,7 @@ async fn a_user_only_skill_loads_only_on_the_users_explicit_invocation() {
         &SkillsWatch::new(),
     );
     let env = tool_env();
-    let manifest = CatalogPromptSkills(catalog.clone()).manifest(&env.cwd.as_path().to_string_lossy()).await.unwrap();
+    let manifest = CatalogPromptSkills(catalog.clone()).manifest(&env.cwd.as_path().to_string_lossy(), None).await.unwrap();
     assert!(manifest.contains("- lint: Checks the style.") && !manifest.contains("deploy") && !manifest.contains("Ships the release"), "{manifest}");
 
     let port = Arc::new(CatalogSkillPort::new(catalog.clone(), Arc::new(NoArm), Arc::new(NoTranscript), Arc::new(Invoked::default())));

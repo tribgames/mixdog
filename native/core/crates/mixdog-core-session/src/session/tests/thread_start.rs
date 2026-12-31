@@ -190,6 +190,52 @@ async fn a_refused_carry_keeps_the_heirs_reference_set_and_takes_the_copy_mark_o
     assert!(mixdog_store::offload_sources::sources(&held).contains(&"sess_source".to_owned()), "the set stays: {held:?}");
 }
 
+/// A conversation carried into a thread that was there before comes with its notices and what they told: the thread's next turn
+/// tells its own settings, workflow and folder where they are others.
+#[tokio::test(start_paused = true)]
+async fn a_carry_into_a_standing_thread_brings_what_its_rows_told() {
+    use crate::session::reminders::{workflow_notice, workspace_notice};
+    use mixdog_core_prompt::prompt::notice::{OwnedSections, acknowledge_pending, note_told, snapshot_pending, stage_prompt_settings_notice};
+
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(Arc::new(rig.deps_parts(rig.store.clone())));
+    let skills = |skills: &str| OwnedSections { skills: skills.into(), ..OwnedSections::default() };
+    let own = skills("- tidy: x\n- pdf: z");
+    let header = |cwd: &str, workflow: &str, sections: &OwnedSections| {
+        let route = json!({ "cwd": cwd, "provider": "custom-harness", "model": "harness-model", "workflow": { "id": workflow, "name": workflow } });
+        let mut header = route.as_object().cloned().expect("header");
+        header.insert("promptSettings".into(), sections.record());
+        header
+    };
+    let mut told = header("/moved", "beta", &skills("- tidy: x"));
+    stage_prompt_settings_notice(&mut told, &skills("- tidy: x\n- docx: y"), 1);
+    let (revision, notice) = snapshot_pending(&told).expect("staged");
+    assert!(acknowledge_pending(&mut told, revision));
+    note_told(&mut told, ["workflow", "workspace"]);
+    directory.create_with_id(ThreadId::from("sess_source"), told, json!({})).await.expect("create");
+    directory.create_with_id(ThreadId::from("sess_heir"), header("/ws", "alpha", &own), json!({})).await.expect("create");
+    let row = mixdog_core_prompt::prompt::notice::carry_reminders(&json!({ "role": "user", "content": "go" }), &notice, None, Some(revision)).unwrap();
+    let source = directory.open_handle(&ThreadId::from("sess_source"), &CallContext::internal("test")).await.expect("open");
+    let append = CoreRequest {
+        method: Method("thread/inheritedRows/append"),
+        params: json!({ "messages": [row, { "role": "assistant", "content": "done" }], "set": {}, "unset": [], "conversationRows": 0 }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    source.request(append).await.expect("the source's rows");
+    let params = json!({ "threadId": "sess_source", "intoThreadId": "sess_heir", "opId": "op-inherit" });
+    directory.request(request("thread/fork", params, "op-inherit")).await.expect("carried");
+    let heir = directory.open_handle(&ThreadId::from("sess_heir"), &CallContext::internal("test")).await.expect("open");
+    let rows = directory.model_context(&ThreadId::from("sess_heir")).read().await.expect("context");
+    assert!(rows[0].1["content"].as_str().is_some_and(|text| text.contains("Added: docx")), "{rows:?}");
+    let mut held = heir.live_header().header().as_ref().clone();
+    assert!(workflow_notice(&held).is_some_and(|notice| notice.content.contains("now runs the alpha workflow")));
+    assert!(workspace_notice(&held).is_some_and(|notice| notice.content.contains("The working folder is now /ws.")));
+    stage_prompt_settings_notice(&mut held, &own, 2);
+    let (_, notice) = snapshot_pending(&held).expect("the heir's own");
+    assert!(notice.contains("Added: pdf") && notice.contains("Removed: docx"), "{notice}");
+}
+
 /// A thread that has no session yet (the control session, started before any model was chosen) gets it from a turn
 /// (`createCurrentSession('turn')`), and a route with no model refuses that turn as `prepareRoute` does; a thread that has
 /// its session is not seated again.

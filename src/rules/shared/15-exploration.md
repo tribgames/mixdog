@@ -8,11 +8,8 @@ Skip steps already covered by the evidence you have.
   `Get-Content`.
 <!-- tools: shell -->
 - The shell is for builds, tests, git, programs, and computation no tool offers.
-- Narrow remaining candidates with `list` (directory entries), `find` (path
-  fragments), or `glob` (path patterns).
-- Gather context with `grep` (text, regex, or unindexed code) or `code_graph`
-  for declarations (`outline`), a named body (`definition`), callers
-  (`callers`), other mentions (`references`), or change impact (`impact`).
+- Narrow paths with `list`, `find` or `glob`; gather context with `grep`, or
+  `code_graph` for definitions, callers, references and impact.
 
 Use `read` only when you still need more source context; reuse lines already
 shown for analysis and edits. In known files, locate the missing ranges first

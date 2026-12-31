@@ -2,8 +2,8 @@
 //! once, in a size-capped reminder carried by its next turn, and the prompt folds the change in later.
 
 use mixdog_core_prompt::prompt::notice::{
-    NOTICE_MAX_BYTES, OwnedSections, acknowledge_change, acknowledge_pending, carry_reminders, note_presented, retell_change, snapshot_pending,
-    stage_prompt_settings_notice,
+    NOTICE_MAX_BYTES, OwnedSections, ShippedRule, acknowledge_change, acknowledge_pending, carry_reminders, keep_told, note_presented, retell_change,
+    snapshot_pending, stage_prompt_settings_notice,
 };
 use mixdog_store::schema::record::Header;
 use serde_json::{Value, json};
@@ -118,7 +118,7 @@ fn workflow_core_memory_and_orchestration_changes_are_each_told_in_their_own_sec
 
     let (changed, content) = told(&OwnedSections { workflow: "w2".into(), ..was.clone() });
     assert_eq!(changed, ["workflow"]);
-    assert_eq!(content, notice_of("# Workflow\nThe \"pack\" workflow pack changed; it applies from the next prompt rebuild."));
+    assert_eq!(content, notice_of("# Workflow\nThe \"pack\" workflow pack changed. It now reads:\nw2"));
 
     let (changed, content) = told(&OwnedSections { core_memory: String::new(), ..was.clone() });
     assert_eq!(changed, ["coreMemory"]);
@@ -135,6 +135,50 @@ fn workflow_core_memory_and_orchestration_changes_are_each_told_in_their_own_sec
     assert!(content.contains("# Orchestration Mode\nThe Focused orchestration mode instructions were edited:\n"), "{content}");
 }
 
+/// An edited workflow pack too long for the notice, or for the room other changes leave in it, is told as a diff and by its
+/// file; a record of 1.5.10, which has no text of it, by its file alone, and an unchanged pack there is not told.
+#[test]
+fn an_edited_workflow_pack_is_told_with_its_text_its_changes_or_its_file() {
+    const FILE: &str = "/d/workflows/pack/WORKFLOW.md";
+    let pack = |text: &str| OwnedSections {
+        workflow: text.into(),
+        workflow_id: "pack".into(),
+        workflow_name: Some("Pack".into()),
+        workflow_file: FILE.into(),
+        ..base()
+    };
+    let long = (0..100).map(|n| format!("- Step number {n} of the long workflow pack.")).collect::<Vec<_>>().join("\n");
+    let rewritten = long.replace("Step", "Stage");
+    let old_header = |sections: &OwnedSections| {
+        let mut session = session_presenting(sections);
+        session["promptSettings"]["texts"].as_object_mut().unwrap().shift_remove("workflow");
+        session
+    };
+    let edited = format!("{long}\n- One more step.");
+    let told = |mut session: Header, now: &OwnedSections| {
+        stage(&mut session, now);
+        let content = accept(&mut session);
+        assert!(content.len() <= NOTICE_MAX_BYTES && !content.contains("next prompt rebuild"), "{content}");
+        stage(&mut session, now);
+        assert!(snapshot_pending(&session).is_none(), "told once");
+        content
+    };
+
+    let head = "# Workflow\nThe \"Pack\" workflow pack changed";
+    let content = told(session_presenting(&pack(&long)), &pack(&edited));
+    assert_eq!(content, notice_of(&format!("{head}:\n+ - One more step.\nRead {FILE} for the full file.")));
+    let content = told(session_presenting(&pack(&long)), &pack(&rewritten));
+    assert!(content.contains("more changed lines)") && content.contains(&format!("Read {FILE} for the full file.")), "{content}");
+    let crowded = OwnedSections { meta: format!("# Output Style: long\n{}", "Answer briefly. ".repeat(180)), ..pack(&"Work. ".repeat(400)) };
+    let content = told(session_presenting(&pack("w1")), &crowded);
+    assert!(content.contains(head) && content.contains(&format!("Read {FILE} for the full file.")) && !content.contains("It now reads"), "{content}");
+
+    assert_eq!(told(old_header(&pack(&long)), &pack(&edited)), notice_of(&format!("{head}. Read {FILE} for the full file.")));
+    assert_eq!(told(old_header(&pack("w1")), &pack("w2")), notice_of(&format!("{head}. It now reads:\nw2")));
+    let mut session = old_header(&pack(&long));
+    assert!(stage(&mut session, &pack(&long)).is_empty() && snapshot_pending(&session).is_none(), "nothing changed");
+}
+
 #[test]
 fn a_new_output_style_is_named_and_a_removed_one_is_withdrawn() {
     let styled = OwnedSections { meta: "# Output Style: terse\nShort answers only.".into(), ..base() };
@@ -145,6 +189,18 @@ fn a_new_output_style_is_named_and_a_removed_one_is_withdrawn() {
     let mut session = session_presenting(&styled);
     stage(&mut session, &base());
     assert_eq!(snapshot_pending(&session).unwrap().1, notice_of("# Output Style\nNo output style applies any more."));
+}
+
+/// The shipped styles hold up to 1.7 KB with their shared part: the text of a switch goes with it, whatever else changed.
+#[test]
+fn a_style_of_the_shipped_size_is_told_with_its_text() {
+    let mut session = session_presenting(&base());
+    let body = "Answer briefly. ".repeat(110);
+    let files = (0..30).map(|n| format!("## /d/f{n}.md\n\n{}", "New line.".repeat(20))).collect::<Vec<_>>().join("\n\n");
+    let now = OwnedSections { meta: format!("# Output Style: Detailed\n\n{body}"), instruction_files: format!("# Instruction Files\n\n{files}"), ..base() };
+    stage(&mut session, &now);
+    let content = accept(&mut session);
+    assert!(content.len() <= NOTICE_MAX_BYTES && content.contains(body.trim()) && !content.contains("next prompt rebuild"), "{content}");
 }
 
 #[test]
@@ -183,6 +239,41 @@ fn an_oversized_change_is_cut_to_the_budget_and_the_rest_follows_in_the_next_not
     let (_, next) = snapshot_pending(&session).expect("the rest is told by the next notice");
     assert!(next.len() <= NOTICE_MAX_BYTES);
     assert!(!next.contains("/d/f000.md"), "what was told is not told again");
+}
+
+/// Whatever the notice has no room for, each one tells something new until all is told: a new order is told on its own, one too
+/// long for any notice as far as it fits.
+#[test]
+fn a_reorder_with_more_changes_than_a_notice_holds_is_told_to_its_end() {
+    let path = |n: usize| format!("/{}/f{n:03}.md", "long-folder-name/".repeat(8).trim_end_matches('/'));
+    let files = |ids: &mut dyn Iterator<Item = usize>, text: &str| ids.map(|n| format!("## {}\n\n{text} {n}", path(n))).collect::<Vec<_>>().join("\n\n");
+    let shipped: Vec<ShippedRule> =
+        (0..40).map(|n| ShippedRule { path: path(n), file: format!("/app{}", path(n)), text: Some(format!("was {n}")), shared: true }).collect();
+    let order = (0..40).rev().map(|n| format!("f{n:03}")).collect::<Vec<_>>().join(", ");
+    let rules = |text: String| OwnedSections { custom_rules: text, shipped_rules: shipped.clone(), ..base() };
+    let listed = |text: String| OwnedSections { instruction_files: format!("# Instruction Files\n\n{text}"), ..base() };
+    for (was, now) in [
+        (rules(String::new()), rules(format!("# Custom Rules\n\nOrder: {order}\n\n{}", files(&mut (0..40), "now")))),
+        (rules(format!("# Custom Rules\n\n{}", files(&mut (99..100), "own"))), rules(format!("# Custom Rules\n\n{}", files(&mut (40..100), "own")))),
+        (listed(files(&mut (0..90), "was")), listed(files(&mut (0..90).rev(), "now"))),
+        (listed(files(&mut (0..90), "was")), listed(files(&mut (0..90).rev(), "was"))),
+    ] {
+        let mut session = session_presenting(&was);
+        let mut told = Vec::new();
+        stage(&mut session, &now);
+        while snapshot_pending(&session).is_some() {
+            let content = accept(&mut session);
+            assert!(content.len() <= NOTICE_MAX_BYTES && !told.contains(&content), "notice {}: {content}", told.len());
+            told.push(content);
+            stage(&mut session, &now);
+        }
+        let all = told.concat();
+        let edited = now.custom_rules.contains("now") || now.instruction_files.contains("now");
+        let added = now.custom_rules.contains("own");
+        assert_eq!(all.contains("order"), !added, "an added file is no new order: {all}");
+        assert!((!edited || all.contains("f000.md") && all.contains("f039.md")) && (!added || all.contains("f098.md")), "{} notices", told.len());
+        assert!(all.matches("order changed:").count() + all.matches("in this order:").count() <= 2, "the order is not told in each: {all}");
+    }
 }
 
 /// What 1.5.10 recorded: a prompt's settings without the sections it did not know.
@@ -353,4 +444,47 @@ fn a_turn_carries_the_notice_after_its_text_and_an_accepted_turn_acknowledges_it
     assert!(change.unset.contains(&"promptSettingsNotice".to_owned()));
     assert!(change.set.contains_key("promptSettingsTold"));
     assert!(acknowledge_change(&session, revision + 1).is_none());
+}
+
+/// A prompt composed anew over a conversation that keeps its notices leaves what they told told: the settings are compared with
+/// it, then with the prompt again. 1.5.10 recorded no list of what was told.
+#[test]
+fn what_was_told_outlives_a_rebuilt_prompt() {
+    let skills = |more: &str| OwnedSections { skills: format!("- tidy: x{more}"), ..base() };
+    let (a, b, c) = (skills(""), skills("\n- docx: y"), skills("\n- pdf: z"));
+    let rebuilt = |session: &Header, now: &OwnedSections| {
+        let mut next = session.clone();
+        note_presented(&mut next, now);
+        keep_told(session, &mut next);
+        stage(&mut next, now);
+        next
+    };
+    for (told, now, wanted) in [
+        (vec![], &c, None),
+        (vec![&b], &b, None),
+        (vec![&b], &c, Some("# Skills\nAdded: pdf\nRemoved: docx")),
+        (vec![&b, &a], &c, Some("# Skills\nAdded: pdf")),
+    ] {
+        for of_1_5_10 in [false, true] {
+            let mut session = session_presenting(&a);
+            for sections in &told {
+                stage(&mut session, sections);
+                accept(&mut session);
+            }
+            if of_1_5_10 && told.len() < 2 {
+                session.shift_remove("promptSettingsToldKeys");
+            }
+            let mut session = rebuilt(&session, now);
+            assert_eq!(snapshot_pending(&session).map(|(_, content)| content), wanted.map(notice_of), "{told:?}");
+            if wanted.is_some() {
+                accept(&mut session);
+            }
+            for _ in 0..2 {
+                stage(&mut session, now);
+                assert!(snapshot_pending(&session).is_none(), "told once");
+                session = rebuilt(&session, now);
+            }
+            assert_eq!(retell_change(&session).is_some(), !told.is_empty(), "a cut past the rebuild has it told again");
+        }
+    }
 }

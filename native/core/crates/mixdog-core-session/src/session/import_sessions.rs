@@ -170,12 +170,12 @@ impl ImportSessions for DirectoryImportSessions {
         // so the seed opens no scope of its own.
         let id = self.directory.create_imported_session(header.clone(), json!({})).await.map_err(|_| failed())?;
         let messages = imported_messages(&session, || format!("msg_{}", uuid::Uuid::new_v4().simple()));
-        if SessionRoomLog::new(self.directory.clone()).append_rows(id.as_str(), messages.clone()).await.is_err() {
+        if SessionRoomLog::new(self.directory.clone()).append_rows(id.as_str(), messages).await.is_err() {
             // The half-made record is removed (`deleteSession`); a refusal leaves it for the retention sweep.
             self.remove(&id).await;
             return Err(failed());
         }
-        self.ingest.ingest_turn(&id, &header, messages);
+        self.ingest.ingest_turn(&id);
         Ok(id.to_string())
     }
 }

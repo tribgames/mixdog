@@ -1800,11 +1800,10 @@ fn detached(
     cwd: &std::path::Path,
     background: &ToolBackground,
     running: Running,
-    admission: Admission,
+    mut admission: Admission,
     (dispatch_started_at, execution_started_at): (i64, i64),
 ) -> Executed {
     let Running { handle, cancel, label, going_on, ask, order } = running;
-    let mut admission = admission;
     admission.gather(env, background, order);
     let task_id = admission.task_id.clone();
     going_on.handed_on(&task_id);

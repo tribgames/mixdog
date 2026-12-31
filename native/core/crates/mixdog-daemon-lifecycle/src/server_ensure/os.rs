@@ -52,8 +52,8 @@ const BOOT_LOOK: Duration = Duration::from_millis(100);
 /// The grace `stopDaemon` gives a core that did not answer its `/stop` between SIGTERM and SIGKILL (`graceMs`).
 const TERMINATE_GRACE: Duration = Duration::from_secs(20);
 
-/// How long the system may take to end a core it was told to kill. A busy machine took more than Node's 5 s, and this run then failed
-/// though the core was ending. The time the next core gets to be ready: a machine that needs longer for the end would fail its start too.
+/// How long the system may take to end a core it was told to kill: a busy machine takes longer than Node's 5 s. The time the next core
+/// gets to be ready: a machine that needs longer for the end would fail its start too.
 const KILL_WAIT: Duration = READY_BOUND;
 
 pub struct OsHost {

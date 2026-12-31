@@ -1,6 +1,10 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::PoisonError;
 
 use mixdog_agent::explorer::EXPLORER_MAX_TOOL_ROUNDS;
 use mixdog_agent::tail_rules::format_tail_reminders;
@@ -11,6 +15,7 @@ use mixdog_core_config::config::harness::apply_block_order;
 use mixdog_core_config::config::harness::decode_file;
 use mixdog_core_config::config::harness::harness_meta_path;
 use mixdog_core_config::config::harness::is_custom_system_rule_id;
+use mixdog_core_config::config::harness::normalize_rule_text;
 use mixdog_core_config::config::harness::parse_harness_meta;
 use mixdog_core_config::config::harness::parse_project_instruction;
 use mixdog_core_config::config::harness::parse_system_rule;
@@ -23,6 +28,8 @@ use mixdog_core_domains::domains::instructions::shared_rule_body;
 use mixdog_core_domains::domains::instructions::shared_rule_condition;
 use mixdog_core_prompt::prompt::blocks::SystemBlocks;
 use mixdog_core_prompt::prompt::compose::PART_SEPARATOR;
+use mixdog_core_prompt::prompt::notice::ShippedRule;
+use mixdog_core_prompt::prompt::notice::render_rules;
 use mixdog_core_prompt::prompt::source_files::LiveFiles;
 use mixdog_core_prompt::prompt::source_files::PromptFiles;
 use mixdog_js::{JsRegex, js_trim};
@@ -38,7 +45,6 @@ use super::route_surface::is_agent_owner;
 use super::tool_pool::model_surface::workflow_disallows_agent_tool;
 use super::tool_surface::unused_model_edit_tool_name;
 use super::workflow_surface::denials::extend_with_harness_disabled;
-use mixdog_tools::policy::surface::without_loader_name;
 static FRONTMATTER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)", ""));
 static FRONTMATTER_STRIP: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)", ""));
 static LINE_BREAK: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\r?\n", ""));
@@ -310,7 +316,7 @@ fn custom_rule_body(files: &dyn PromptFiles, data_dir: &Path, id: &str) -> Optio
 }
 
 /// The user's enabled custom rules as `(path, text)`.
-pub(super) fn custom_rule_files(files: &dyn PromptFiles, data_dir: &Path) -> Vec<(String, String)> {
+fn custom_rule_files(files: &dyn PromptFiles, data_dir: &Path) -> Vec<(String, String)> {
     let meta = read_harness_meta_files(files, data_dir);
     custom_system_rule_ids(files, data_dir)
         .into_iter()
@@ -319,9 +325,151 @@ pub(super) fn custom_rule_files(files: &dyn PromptFiles, data_dir: &Path) -> Vec
         .collect()
 }
 
+/// The shipped texts a conversation's rules are compared with.
+struct ShippedTexts {
+    /// Id, body and condition of each shared rule.
+    shared: Vec<(String, String, SharedRuleCondition)>,
+    /// The text of each of [`ROLE_FILES`]; empty for one the app ships none of.
+    roles: Vec<String>,
+}
+
+impl ShippedTexts {
+    fn role(&self, rel: &str) -> &str {
+        ROLE_FILES.iter().zip(&self.roles).find(|((_, known), _)| *known == rel).map_or("", |(_, text)| text)
+    }
+}
+
+/// The role files a prompt carries, by the id that switches each off.
+const ROLE_FILES: [(&str, &str); 5] =
+    [("agent", AGENT_REL), ("lead", LEAD_REL), ("mixy", MIXY_REL), ("lead-identity", LEAD_IDENTITY_REL), ("lead-persona", LEAD_PERSONA_REL)];
+
+/// Those of a coding Lead.
+const LEAD_FILES: [(&str, &str); 3] = [ROLE_FILES[1], ROLE_FILES[3], ROLE_FILES[4]];
+
+/// [`ShippedTexts`] of `plugin_root`, read once: only an app update changes them, and it starts the process anew.
+fn shipped_texts(files: &dyn PromptFiles, plugin_root: &Path) -> Arc<ShippedTexts> {
+    static READ: LazyLock<Mutex<HashMap<PathBuf, Arc<ShippedTexts>>>> = LazyLock::new(Default::default);
+    let kept = || READ.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(texts) = kept().get(plugin_root) {
+        return texts.clone();
+    }
+    let rules = plugin_root.join("rules");
+    let shared = markdown_names(files, &rules.join("shared")).unwrap_or_default().into_iter().filter_map(|name| {
+        let raw = read_optional(files, &rules.join("shared").join(&name));
+        Some((name.strip_suffix(".md")?.to_owned(), shared_rule_body(&raw), shared_rule_condition(&raw)))
+    });
+    let texts = Arc::new(ShippedTexts { shared: shared.collect(), roles: ROLE_FILES.iter().map(|(_, rel)| read_optional(files, &rules.join(rel))).collect() });
+    let whole = !texts.shared.is_empty()
+        && texts.shared.iter().map(|(_, body, _)| body.as_str()).chain([texts.role(LEAD_REL), texts.role(AGENT_REL)]).all(|text| !text.is_empty());
+    if whole {
+        kept().insert(plugin_root.to_path_buf(), texts.clone());
+    }
+    texts
+}
+
+/// Reads, through `files`, what [`rule_sections`] asks for.
+pub(super) fn read_rule_section_files(files: &dyn PromptFiles, plugin_root: &Path, data_dir: &Path, reader: &RuleReader<'_>) {
+    let texts = shipped_texts(files, plugin_root);
+    let present = file_names(files, &data_dir.join("rules").join("shared")).unwrap_or_default();
+    for name in texts.shared.iter().map(|(id, ..)| format!("{id}.md")).filter(|name| present.contains(name)) {
+        files.read(&data_dir.join("rules").join("shared").join(name));
+    }
+    for (_, rel) in reader.roles() {
+        files.read(&data_dir.join("rules").join(rel));
+    }
+    custom_rule_files(files, data_dir);
+}
+
+/// The session whose rules [`rule_sections`] states.
+pub(super) struct RuleReader<'a> {
+    pub omit_tools: &'a [String],
+    pub allow_tools: Option<&'a [String]>,
+    pub owner_is_agent: bool,
+    pub bot_mode: bool,
+    pub include_lead_brief: bool,
+    /// The chat of the bot Mixy.
+    pub mixy: bool,
+}
+
+impl RuleReader<'_> {
+    /// Those of [`ROLE_FILES`] the session's prompt carries.
+    fn roles(&self) -> &'static [(&'static str, &'static str)] {
+        match (self.owner_is_agent, self.bot_mode) {
+            (true, _) => &ROLE_FILES[..1],
+            (false, true) if self.mixy => &ROLE_FILES[1..3],
+            (false, true) => &ROLE_FILES[1..2],
+            (false, false) => &LEAD_FILES,
+        }
+    }
+}
+
+/// What a conversation is told of its rules: the user's own, his changes of the shared rules and of the role files the
+/// session has, and his order, as recorded; and the shipped texts under them.
+pub(super) fn rule_sections(files: &dyn PromptFiles, plugin_root: &Path, data_dir: &Path, reader: &RuleReader<'_>) -> (String, Vec<ShippedRule>) {
+    let meta = read_harness_meta_files(files, data_dir);
+    let texts = shipped_texts(files, plugin_root);
+    let permit = ToolPermit::new(reader.omit_tools, reader.allow_tools, reader.owner_is_agent);
+    let present = file_names(files, &data_dir.join("rules").join("shared")).unwrap_or_default();
+    let (mut changed, mut shipped) = (Vec::new(), Vec::new());
+    let mut add = |rel: &Path, disabled: bool, may_exist: bool, body: &str, text: Option<String>, shared: bool, routed: &dyn Fn(&str) -> String| {
+        // The constants' separators are not the platform's.
+        let rel = &rel.components().collect::<PathBuf>();
+        let path = data_dir.join("rules").join(rel).to_string_lossy().into_owned();
+        // What the session has no text of is no change of its rules.
+        if text.is_some() {
+            let user = if may_exist && !disabled { read_user_rule(files, data_dir, rel) } else { None };
+            let user = user.filter(|user| normalize_rule_text(user) != normalize_rule_text(body)).map(|user| routed(&user));
+            changed.extend(if disabled { Some(String::new()) } else { user }.map(|text| (path.clone(), text)));
+        }
+        let file = plugin_root.join("rules").join(rel).to_string_lossy().into_owned();
+        shipped.push(ShippedRule { path, file, text: text.map(|text| routed(&text)), shared });
+    };
+    for (id, body, condition) in &texts.shared {
+        let name = format!("{id}.md");
+        let text = permit.condition(condition, reader.bot_mode).then(|| body.clone());
+        add(&Path::new("shared").join(&name), meta.is_block_disabled("shared", id), present.contains(&name), body, text, true, &|text| {
+            routed_text(text, reader.omit_tools, reader.allow_tools, reader.owner_is_agent)
+        });
+    }
+    let lead_omits = lead_omit(&meta, reader.include_lead_brief, SessionClass::from_flags(false, reader.bot_mode, false));
+    for (id, rel) in reader.roles() {
+        let body = texts.role(rel);
+        add(Path::new(rel), meta.is_block_disabled("role", id), true, body, Some(body.to_owned()), false, &|text| match *id {
+            "lead" => routed_text(text, &lead_omits, None, false),
+            "mixy" => routed_text(text, reader.omit_tools, reader.allow_tools, reader.owner_is_agent),
+            _ => text.to_owned(),
+        });
+    }
+    changed.extend(custom_rule_files(files, data_dir));
+    let left_out = |id: &String| texts.shared.iter().any(|(known, _, condition)| known == id && !permit.condition(condition, reader.bot_mode));
+    let order: Vec<String> = meta.order.get("shared").into_iter().flatten().filter(|id| !left_out(id)).cloned().collect();
+    (render_rules(&changed, &order), shipped)
+}
+
+/// [`omit_tool_routes`], with the last answers kept: every turn start asks for the same few texts, and the markers' regexes
+/// would be a quarter of its time.
+fn routed_text(text: &str, omit_tools: &[String], allow_tools: Option<&[String]>, owner_is_agent: bool) -> String {
+    static KEPT: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+    if !text.contains("<!--") {
+        return text.to_owned();
+    }
+    let kept = || KEPT.lock().unwrap_or_else(PoisonError::into_inner);
+    let key = format!("{owner_is_agent} {omit_tools:?} {allow_tools:?} {text}");
+    if let Some(routed) = kept().get(&key) {
+        return routed.clone();
+    }
+    let routed = omit_tool_routes(text, omit_tools, allow_tools, owner_is_agent);
+    let mut kept = kept();
+    if kept.len() >= 32 {
+        kept.clear();
+    }
+    kept.insert(key, routed.clone());
+    routed
+}
+
 /// The enabled shared rules in order, the user's custom rules among them; the condition is the shipped file's, so an
 /// override edits only the text.
-fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, provider: &str, meta: &HarnessMeta) -> Vec<SharedRuleEntry> {
+fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, meta: &HarnessMeta) -> Vec<SharedRuleEntry> {
     let dir = plugin_root.join("rules").join("shared");
     let shipped = markdown_names(files, &dir).unwrap_or_default().into_iter().filter_map(|name| Some((name.strip_suffix(".md")?.to_owned(), false)));
     let custom = data_dir.map(|data| custom_system_rule_ids(files, data)).unwrap_or_default().into_iter().map(|id| (id, true));
@@ -337,8 +485,7 @@ fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Op
             }
             let body = data_dir
                 .and_then(|data| read_user_rule(files, data, &rel))
-                // Only shipped text is renamed: what a user wrote is never altered.
-                .unwrap_or_else(|| without_loader_name(&shared_rule_body(&read_optional(files, &plugin_root.join("rules").join(&rel))), provider));
+                .unwrap_or_else(|| shared_rule_body(&read_optional(files, &plugin_root.join("rules").join(&rel))));
             if body.is_empty() {
                 return None;
             }
@@ -427,12 +574,10 @@ pub fn format_project_instructions(parts: &[ProjectInstructionPart]) -> String {
 
 /// `buildSharedToolContent`: reads shared rules with user overlay, honoring `HarnessMeta` disable and order. `omit_tools`
 /// carries the tools the session is denied, its class's `harness.json` list included (`GateSnapshot::harness`).
-#[allow(clippy::too_many_arguments, reason = "each input selects which rules apply")]
 pub fn build_shared_tool_content(
     files: &dyn PromptFiles,
     plugin_root: &Path,
     data_dir: Option<&Path>,
-    provider: &str,
     omit_tools: &[String],
     allow_tools: Option<&[String]>,
     owner_is_agent: bool,
@@ -451,7 +596,7 @@ pub fn build_shared_tool_content(
             }
         }
     };
-    for entry in shared_rule_entries(files, plugin_root, data_dir, provider, &meta).into_iter().filter(|entry| permit.condition(&entry.condition, bot_mode)) {
+    for entry in shared_rule_entries(files, plugin_root, data_dir, &meta).into_iter().filter(|entry| permit.condition(&entry.condition, bot_mode)) {
         if entry.custom {
             flush(&mut shipped_run, &mut parts);
             parts.push(entry.body);
@@ -559,7 +704,7 @@ pub fn build_base_rules(
     bot_mode: bool,
 ) -> String {
     [
-        build_shared_tool_content(files, plugin_root, data_dir, provider, omit_tools, allow_tools, owner_is_agent, bot_mode),
+        build_shared_tool_content(files, plugin_root, data_dir, omit_tools, allow_tools, owner_is_agent, bot_mode),
         build_route_rules_content(files, plugin_root, data_dir, provider, model, omit_tools, allow_tools),
     ]
     .into_iter()
@@ -598,9 +743,14 @@ pub fn build_lead_role_content(
     if raw.is_empty() {
         return String::new();
     }
+    omit_tool_routes(&raw, &lead_omit(&meta, include_lead_brief, class), None, false)
+}
+
+/// The tools whose routes the Lead's role file leaves out.
+fn lead_omit(meta: &HarnessMeta, include_lead_brief: bool, class: SessionClass) -> Vec<String> {
     let mut omit: Vec<String> = if include_lead_brief { Vec::new() } else { vec!["agent".to_owned()] };
     extend_with_harness_disabled(&mut omit, meta.disabled_tools_for(class));
-    omit_tool_routes(&raw, &omit, None, false)
+    omit
 }
 
 /// Mixy's role file (`# Your Role`) with user overlay, its tool-marked blocks kept only for callable tools.

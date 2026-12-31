@@ -81,9 +81,7 @@ pub(super) fn notification_of(kind: JobKind, task: &Record) -> String {
         return render_completion(&task.task_id, "", &task.status, &format!("Tool call \"{}\"", task.operation), &body_of(task), error, detail);
     }
     // An agent's authored `content` is the notification's body; the renderer serves views only.
-    let body = authored_agent_body(task);
-    let appendix = task.appendix.as_ref().map(|f| f(task.meta.session_id.as_deref())).unwrap_or_default();
-    let result = if appendix.is_empty() { body } else { [body, appendix].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n") };
+    let result = authored_agent_body(task);
     let tag = task.meta.tag.clone().filter(|t| !t.is_empty()).or_else(|| task.label.clone()).unwrap_or_default();
     let error = task.error.as_deref().unwrap_or_default();
     let detail = if task.status == "cancelled" {

@@ -87,11 +87,20 @@ impl SessionActor {
             })
             .collect();
         let marked: std::collections::HashSet<String> = self.acked.turn_ends.keys().filter(|rid| !ended.contains(rid.as_str())).cloned().collect();
+        let header = self.acked.header.clone();
+        let transcripts = self.deps.transcripts.clone();
+        self.record_transcript_cwd();
+        let written_to = self.projected.header.clone();
         drop(mixdog_rt::spawn("session-recover", TaskClass::Work, async move {
             let context = super::super::run::read_context(&store, &lanes, &thread).await;
             let mut ended = Vec::new();
             for (rid, draft) in runs {
                 let context_tokens = draft.context_tokens;
+                // The kill may have landed between a stored message and its transcript line.
+                if let (Some(transcripts), Some(input)) = (&transcripts, &draft.input) {
+                    let held = context.as_deref().unwrap_or_default();
+                    super::publication::resume_crashed_turn(transcripts, &store, lanes.io, &thread, &written_to, input, held).await;
+                }
                 let loop_started_at = draft.loop_started_at;
                 // The run's own stored messages: what the context holds after its input row.
                 let own: Vec<(mixdog_core_api::ids::ItemId, Value)> = match (&context, &draft.input) {
@@ -100,6 +109,8 @@ impl SessionActor {
                     }
                     _ => Vec::new(),
                 };
+                let input = context.as_ref().ok().and_then(|rows| rows.iter().find(|(iid, _)| draft.input.as_deref() == Some(iid.as_str())));
+                let told = input.map(|(_, row)| super::super::reminders::told_by(row, &header, None)).unwrap_or_default();
                 let crashed = match &context {
                     Ok(context) => {
                         let run = super::super::seams::CrashedRun {
@@ -126,7 +137,7 @@ impl SessionActor {
                                 }
                                 end
                             });
-                            ended.push((rid, super::super::seams::CrashedRows { context_tokens, ..rows }, end));
+                            ended.push((rid, super::super::seams::CrashedRows { context_tokens, ..rows }, end, told));
                         }
                         Err(error) => {
                             tracing::error!(
@@ -161,7 +172,7 @@ impl SessionActor {
         // `steering.mjs:241`).
         let delivered: std::collections::HashSet<String> = ended
             .iter()
-            .flat_map(|(_, left, _)| &left.rows)
+            .flat_map(|(_, left, ..)| &left.rows)
             .filter(|item| item.role.as_deref() == Some("user"))
             .flat_map(|item| {
                 let meta = item.body.get("meta");
@@ -185,12 +196,15 @@ impl SessionActor {
         for qid in taken {
             self.accept_record(dequeue(&qid), Class::Control, Display::None, Vec::new(), Vec::new());
         }
-        for (rid, left, end) in ended {
+        for (rid, left, end, told) in ended {
             let turn = TurnId::from(rid.clone());
             for item in left.rows {
                 let display = self.row_display(item.role.as_deref(), &item.body);
                 match self.item_record(&turn, item, RowFacts { visible: true, prompt: None }, None) {
-                    Ok(record) => self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new()),
+                    Ok(record) => {
+                        let effects = super::producer::transcribed(&record);
+                        self.accept_record(record, Class::Normal, display, Vec::new(), effects);
+                    }
                     Err(error) => tracing::error!("session {}: a row of the crashed turn {rid} was not committed: {error:?}", self.id.as_str()),
                 }
             }
@@ -206,6 +220,9 @@ impl SessionActor {
                     replacement: Slot::Inline(replacement.into_iter().map(|(iid, body)| ReplacementEntry { iid: iid.as_str().to_owned(), body }).collect()),
                 });
                 self.accept_record(record, Class::Normal, Display::None, Vec::new(), Vec::new());
+            }
+            if let Some(change) = super::super::reminders::acknowledge(&self.projected.header, &told, at) {
+                self.accept_record(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Normal, Display::None, Vec::new(), Vec::new());
             }
             // The turn's end, where a turn that closes writes it: after what the run left, before its terminal record.
             if let Some(mut end) = end {
@@ -266,7 +283,7 @@ impl SessionActor {
     }
 
     pub(super) fn recovery_ended(&mut self) {
-        self.recovering = false;
+        let crashed = std::mem::replace(&mut self.recovering, false);
         if let Some(ready) = self.opened.take() {
             // A recovery whose save failed left its runs open: they are closed now, ahead of anything the session takes next, of
             // the loop the header still keeps (the failed recovery's close of it was undone with it).
@@ -275,6 +292,11 @@ impl SessionActor {
             }
             self.close_unfinalized();
             self.write_closing_stored();
+            // No turn's end asks for the session-search copy of a crashed run.
+            if crashed {
+                let ack = self.ingest_when_durable();
+                self.outbox.push(None, Change::Barrier, Vec::new(), vec![Effect::ItemAck(ack)]);
+            }
             // The crashed runs are finalized: an owed Stop outcome is finished, never its work run.
             self.recover_stops();
             // Resume or abandon any durable in-flight undo from disk evidence before normal work resumes.

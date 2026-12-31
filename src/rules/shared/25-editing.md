@@ -1,3 +1,7 @@
+---
+tools: edit, apply_patch
+---
+
 # Editing
 
 - Take target text from visible evidence; never reconstruct it.

@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use mixdog_agent::compact::blob_reads::turn_cancel;
 use mixdog_core_api::domain::tool::ToolIo;
 use mixdog_core_config::config::harness::COMMON_PROJECT_ID;
+use mixdog_core_config::workflow::WorkflowPaths;
 use mixdog_core_prompt::prompt::compose::ProfileSkip;
 use mixdog_core_prompt::prompt::notice::OwnedSections;
 use mixdog_core_prompt::prompt::notice::held_files;
@@ -19,10 +20,12 @@ use mixdog_core_session::session::UserCwd;
 use mixdog_core_session::session::thread_switches::WorkflowTarget;
 use mixdog_mcp::skill_catalog::SkillCatalog;
 use mixdog_mcp::skills::Skill;
+use mixdog_mcp::skills::SkillSource;
 use mixdog_mcp::skills::build_manifest;
 use mixdog_services::memory::core::context::CoreMemoryContext;
 use mixdog_store::agent_mode::session_mode_of;
 use mixdog_store::schema::record::Header;
+use mixdog_tools::policy::SessionSurface;
 use serde_json::Value;
 
 use super::prewarm::ComposeJob;
@@ -81,9 +84,10 @@ pub trait PromptRebuild: Send + Sync + 'static {
 }
 
 /// `buildSkillManifest(collectPromptSkillsCached(cwd, config))`: the manifest of the skills a session working in `cwd` may see.
+/// `agent`: the policy of a sub-agent session, which is not offered what it cannot use.
 #[async_trait]
 pub trait PromptSkills: Send + Sync + 'static {
-    async fn manifest(&self, cwd: &str) -> Result<String, String>;
+    async fn manifest(&self, cwd: &str, agent: Option<&SessionSurface>) -> Result<String, String>;
 }
 
 /// [`PromptSkills`] over the skill catalog: the skills not switched off, with their feature available
@@ -93,11 +97,21 @@ pub struct CatalogPromptSkills(pub Arc<SkillCatalog>);
 
 #[async_trait]
 impl PromptSkills for CatalogPromptSkills {
-    async fn manifest(&self, cwd: &str) -> Result<String, String> {
+    async fn manifest(&self, cwd: &str, agent: Option<&SessionSurface>) -> Result<String, String> {
         let visible = self.0.model_skills(Path::new(cwd)).await.map_err(|error| error.to_string())?;
-        let listed: Vec<&Skill> = visible.iter().map(Arc::as_ref).collect();
+        let listed: Vec<&Skill> = visible.iter().map(Arc::as_ref).filter(|skill| agent.is_none_or(|agent| !denied_every_tool(skill, agent))).collect();
         Ok(build_manifest(&listed))
     }
+}
+
+/// A shipped skill that declares only tools, every one of them refused to `session`. A user's own skill is always listed.
+fn denied_every_tool(skill: &Skill, session: &SessionSurface) -> bool {
+    let dependencies = &skill.tool_dependencies.tool_dependencies;
+    let refused = |dependency: &Value| {
+        dependency.get("type").and_then(Value::as_str) == Some("tool")
+            && dependency.get("value").and_then(Value::as_str).is_some_and(|name| session.refusal(name, None).is_some())
+    };
+    skill.source == SkillSource::Builtin && !dependencies.is_empty() && dependencies.iter().all(refused)
 }
 
 /// [`PromptRebuild`] over the prompt composition with the startup probes (`prewarm::compose`): read on
@@ -201,8 +215,21 @@ async fn session_core_memory_of(
     Some(memory.load(source.unwrap_or(cwd), agent_id).await)
 }
 
+/// How a notice names the workflow a prompt is composed with.
+struct NamedWorkflow {
+    name: Option<String>,
+    file: String,
+}
+
+impl NamedWorkflow {
+    fn name_in(self, sections: &mut OwnedSections) {
+        sections.workflow_name = self.name;
+        sections.workflow_file = self.file;
+    }
+}
+
 impl ComposedPrompt {
-    async fn prepare_owned(&self, request: RebuildRequest) -> Result<(Arc<Owned>, Option<String>), String> {
+    async fn prepare_owned(&self, request: RebuildRequest) -> Result<(Arc<Owned>, NamedWorkflow), String> {
         let header = &request.header;
         let text = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
         let identity = header.get("promptIdentity").cloned().unwrap_or(Value::Null);
@@ -231,7 +258,12 @@ impl ComposedPrompt {
                 Ok(cwd.clone())
             }
         };
-        let skill_manifest_fut = async { if no_tools { Ok(String::new()) } else { self.skills.manifest(&cwd).await } };
+        let agent_surface = owner_is_agent.then(|| {
+            let mut surface = SessionSurface::from_header(header, Vec::new());
+            surface.disallowed.extend(request.denied.iter().cloned());
+            surface
+        });
+        let skill_manifest_fut = async { if no_tools { Ok(String::new()) } else { self.skills.manifest(&cwd, agent_surface.as_ref()).await } };
         let (core_memory, prompt_cwd, skill_manifest) = tokio::join!(core_memory_fut, prompt_cwd_fut, skill_manifest_fut);
         let prompt_cwd = prompt_cwd?;
         let skill_manifest = skill_manifest?;
@@ -252,8 +284,10 @@ impl ComposedPrompt {
         let mut omit = request.denied.clone();
         omit.push(unused_model_edit_tool_name(&request.model).to_owned());
         // `summary?.name || summary?.id || null`: the workflow the notice names.
-        let workflow_name =
-            ["name", "id"].iter().find_map(|key| request.target.summary.get(*key).and_then(Value::as_str).filter(|name| !name.is_empty())).map(str::to_owned);
+        let summary = &request.target.summary;
+        let name = ["name", "id"].iter().find_map(|key| summary.get(*key).and_then(Value::as_str).filter(|name| !name.is_empty())).map(str::to_owned);
+        let paths = WorkflowPaths { root: self.facts.plugin_root.clone(), data: self.facts.data_dir.clone() };
+        let workflow = NamedWorkflow { name, file: paths.file_of(summary).to_string_lossy().into_owned() };
         let isolated_worktree_root =
             header.get("isolatedWorktreeRoot").and_then(Value::as_str).map(str::trim).filter(|root| !root.is_empty()).map(str::to_owned);
         let owned = Arc::new(Owned {
@@ -275,7 +309,7 @@ impl ComposedPrompt {
             config,
             request,
         });
-        Ok((owned, workflow_name))
+        Ok((owned, workflow))
     }
 
     /// The startup observations a composition for `request` reads and records: a preview's is a private copy, so it
@@ -290,7 +324,7 @@ impl PromptRebuild for ComposedPrompt {
     async fn rebuild(&self, request: RebuildRequest) -> Result<SessionPrompt, String> {
         let observed = self.observations(&request);
         let held = held_files(&request.header);
-        let (owned, workflow_name) = self.prepare_owned(request).await?;
+        let (owned, workflow) = self.prepare_owned(request).await?;
         let reads = {
             let owned = owned.clone();
             Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_files(&owned.input(), &paths))
@@ -306,14 +340,14 @@ impl PromptRebuild for ComposedPrompt {
         });
         let job: ComposeJob<SessionPrompt> = ComposeJob { wants, reads, assemble, held };
         let mut composed = compose(&self.io, &self.probes, &observed, self.facts.clone(), &turn_cancel(), job).await?;
-        composed.sections.workflow_name = workflow_name;
+        workflow.name_in(&mut composed.sections);
         Ok(composed)
     }
 
     async fn sections(&self, request: &RebuildRequest) -> Result<Option<OwnedSections>, String> {
         let observed = self.observations(request);
         let base = request.empty;
-        let (owned, workflow_name) = self.prepare_owned(request.clone()).await?;
+        let (owned, workflow) = self.prepare_owned(request.clone()).await?;
         let reads = {
             let owned = owned.clone();
             Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_sections_files(&owned.input(), &paths, base))
@@ -323,7 +357,7 @@ impl PromptRebuild for ComposedPrompt {
             Arc::new(move |paths: PromptPaths<'_>, sources: &RealSources<'_>| compose_session_prompt_sections(&owned.input(), &paths, sources, base));
         let job: ComposeJob<OwnedSections> = ComposeJob { wants, reads, assemble, held: held_files(&request.header) };
         let mut sections = compose(&self.io, &self.probes, &observed, self.facts.clone(), &turn_cancel(), job).await?;
-        sections.workflow_name = workflow_name;
+        workflow.name_in(&mut sections);
         Ok(Some(sections))
     }
 }
@@ -335,7 +369,7 @@ pub(crate) mod tests {
     struct NoSkills;
     #[async_trait]
     impl PromptSkills for NoSkills {
-        async fn manifest(&self, _: &str) -> Result<String, String> {
+        async fn manifest(&self, _: &str, _: Option<&SessionSurface>) -> Result<String, String> {
             Ok(String::new())
         }
     }
@@ -448,6 +482,60 @@ pub(crate) mod tests {
         assert!(composer.observed.take_requests().is_empty(), "a preview queues no probe on the shared observations");
         let own = composer.rebuild(request(lead, None)).await.unwrap().blocks.core.unwrap_or_default();
         assert!(own.contains("- prefers tabs") && !own.contains("alpha builds with make"), "{own}");
+    }
+
+    struct NoSettings;
+    impl mixdog_mcp::skill_catalog::SkillSettingsSource for NoSettings {
+        fn current(&self) -> mixdog_mcp::skill_catalog::SkillSettings {
+            mixdog_mcp::skill_catalog::SkillSettings::default()
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[allow(clippy::disallowed_methods, reason = "the test writes its skills on the test thread")]
+    async fn a_sub_agent_is_not_offered_a_shipped_skill_whose_every_tool_it_is_denied() {
+        let data = tempfile::tempdir().unwrap();
+        let roots: Vec<_> = [("builtin", SkillSource::Builtin), ("own", SkillSource::Global)]
+            .into_iter()
+            .map(|(folder, source)| mixdog_mcp::skills::SkillRoot { dir: data.path().join(folder), source, plugin: None })
+            .collect();
+        for (folder, name, tools) in [
+            ("builtin", "settings", &["setup"][..]),
+            ("builtin", "browsing", &["read", "handoff_user"]),
+            ("builtin", "gated", &["office"]),
+            ("builtin", "plain", &[]),
+            ("own", "mine", &["setup"]),
+        ] {
+            let dir = data.path().join(folder).join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let tools: String = tools.iter().map(|tool| format!("    - type: tool\n      value: {tool}\n")).collect();
+            std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: Does it.\ndependencies:\n  tools:\n{tools}---\n\nBody.\n")).unwrap();
+        }
+        let catalog = SkillCatalog::new(
+            data.path().to_path_buf(),
+            mixdog_rt::testing::tokens().maintenance_io,
+            Arc::new(move |_lane| roots.clone()),
+            Arc::new(NoSettings),
+            &mixdog_mcp::skills_watch::SkillsWatch::new(),
+        );
+        let mut composer = composer(data.path());
+        composer.skills = Arc::new(CatalogPromptSkills(catalog));
+        let listed = async |header: Header| {
+            let mut request = request(header, None);
+            request.denied = vec!["office".to_owned()];
+            let prompt = composer.rebuild(request).await.unwrap();
+            let sent = format!("{:?}", prompt.blocks);
+            ["browsing", "gated", "mine", "plain", "settings"].into_iter().filter(|name| sent.contains(&format!("- {name}: "))).collect::<Vec<_>>()
+        };
+        let worker = worker_header(data.path(), Value::Null);
+        assert_eq!(listed(worker.clone()).await, ["browsing", "mine", "plain"]);
+        assert_eq!(listed(worker.clone()).await, listed(worker).await);
+        for mode in [Value::Null, serde_json::json!("agent")] {
+            let mut lead = worker_header(data.path(), Value::Null);
+            lead.shift_remove("owner");
+            lead.insert("sessionMode".to_owned(), mode);
+            assert_eq!(listed(lead).await, ["browsing", "gated", "mine", "plain", "settings"]);
+        }
     }
 
     /// A delegated worker's prompt carries the project's Core Memory as the Lead's does; a tool-free role still carries none.

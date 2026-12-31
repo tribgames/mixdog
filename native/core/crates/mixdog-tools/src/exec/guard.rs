@@ -349,7 +349,9 @@ fn git_refusal_of(words: &[String]) -> Option<String> {
         return Some("git manual help can open an external viewer; use the subcommand -h form for terminal usage".to_owned());
     }
     if GUI_OPERATIONS.contains(&operation) {
-        return Some(format!("git {operation} opens an interactive GUI and would never return here; use its non-interactive form (diff, merge, add -p)"));
+        return Some(format!(
+            "git {operation} opens an interactive GUI and would never return here; use its non-interactive form (diff, merge, apply --cached)"
+        ));
     }
     if operation == "config" {
         let external = args.iter().find(|arg| ["--global", "--system", "--file", "-f"].contains(&arg.as_str()) || arg.starts_with("--file="))?;

@@ -616,11 +616,11 @@ async fn a_fold_that_fails_after_a_compaction_leaves_the_compactions_record() {
     assert!(matches!(marked[0].status, mixdog_agent::env::CompactStatus::Compacted));
 }
 
-/// A compaction whose save failed is not folded: the store still holds the old history under the old prompt, so no fold
-/// is asked for, and the turn goes on from the compacted transcript it holds, under the prompt it held before.
+/// A compaction whose save failed ends the turn: the store still holds the old history under the old prompt, so no fold is
+/// asked for, and the compacted transcript, which may lack what only a rebuilt prompt says, is not sent under the old one.
 #[tokio::test]
-async fn a_compaction_the_store_did_not_take_is_not_folded() {
-    let mut h = Harness::new(vec![turn(vec![text("done"), done(StopReason::EndTurn)])]);
+async fn a_compaction_the_store_did_not_take_ends_the_turn() {
+    let mut h = Harness::new(vec![turn(vec![text("never"), done(StopReason::EndTurn)])]);
     h.compactor = Some(Arc::new(Compactor100 { keeps_system: true, ..Default::default() }));
     let folds = Arc::new(FoldMcp::default());
     h.mcp = Some(folds.clone());
@@ -629,10 +629,11 @@ async fn a_compaction_the_store_did_not_take_is_not_folded() {
     cfg.compact = Some(compact_settings());
     let mut messages = vec![system_message("old rules")];
     messages.extend(eleven_messages());
-    finish(h.run(cfg, vec![Echo::tool()], messages)).await;
+    let failure = h.run(cfg, vec![Echo::tool()], messages).run().await.expect_err("the save failed");
+    assert!(matches!(&failure.error, AgentError::RequestTools(text) if text.contains("could not be saved")), "{:?}", failure.error);
     assert_eq!(compact_marker(&h).len(), 1);
     assert_eq!(folds.folds(), 0, "no fold is asked for on a history the store does not hold");
-    assert_eq!(wire_dump(&h.provider.requests()[0]), ["System:old rules", "User:[summary]", "User:latest"]);
+    assert!(h.provider.requests().is_empty());
 }
 
 /// A stale request reloads a history compacted elsewhere, inside the send loop. The request that follows carries that
@@ -723,9 +724,6 @@ async fn a_worker_turn_whose_compactor_fails_keeps_the_cause_on_the_task() {
         }
         fn take_stopped_shell_jobs(&self, _: &str) -> StoppedShellJobs {
             StoppedShellJobs::default()
-        }
-        fn not_done_report(&self, _: &str) -> String {
-            String::new()
         }
         async fn run_turn(&self, _: TurnRequest) -> Result<TurnResult, TurnError> {
             let mut h = Harness::new(vec![]);

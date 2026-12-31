@@ -176,9 +176,6 @@ impl TurnSessions for SignalTurns {
     async fn assistant_texts(&self, _: &str, _: usize) -> Vec<AssistantText> {
         Vec::new()
     }
-    fn not_done_report(&self, _: &str) -> String {
-        String::new()
-    }
     async fn run_turn(&self, _: TurnRequest) -> Result<TurnResult, TurnError> {
         if let Some(tx) = self.0.lock().unwrap().take() {
             let _ = tx.send(());
@@ -323,7 +320,7 @@ async fn dispatch_cold_send(
     let board = JobBoard::new(clock.clone(), None, None);
     let noop = Arc::new(Noop);
     let admission = Arc::new(ResourceAdmission::new(Limits::from_env(1, &|_| None), clock.clone()));
-    let starter = Arc::new(JobStarter::new(board.clone(), noop.clone(), turn_sessions.clone(), admission, noop.clone(), Arc::new(|| {})));
+    let starter = Arc::new(JobStarter::new(board.clone(), noop.clone(), admission, noop.clone(), Arc::new(|| {})));
     let early = Arc::new(EarlyNotice::new(noop.clone(), clock.clone()));
     let runner = Arc::new(TurnRunner::new(turn_sessions, noop.clone(), noop.clone(), noop.clone(), noop.clone(), early));
     let views = Arc::new(JobViews::new(board, store.registry.clone(), noop.clone(), clock));

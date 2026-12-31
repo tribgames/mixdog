@@ -102,7 +102,7 @@ pub(super) fn project_sessions(
                     let mut fold = None;
                     let Ok(read) = project_session(&mut to, &dir, &blobs, &mut fold, None) else { return };
                     let damage = read.err().map(|(error, at)| damage_text(&dir, at, &error));
-                    let head = read_head(&dir, &blobs, id, fold.as_ref(), damage.is_some());
+                    let head = catalog_head(&dir, &blobs, id, fold.as_ref(), damage.is_some());
                     if to.send(Projected::Read(head, damage)).is_err() {
                         return;
                     }
@@ -497,9 +497,10 @@ pub(super) fn replay_rewritten(sender: &mpsc::Sender<Command>, rewrite: &Rewritt
     let Rewritten { data, session, dirty } = rewrite;
     let to = ToWriter { sender, session, unwritable: None };
     let dir = data.join("sessions").join(session);
+    let blobs = crate::blobs::BlobStore::new(data);
     let mut fold = None;
-    let damage = replay_whole_log(to, data, &crate::blobs::BlobStore::new(data), &mut fold)?.err().map(|(error, at)| damage_text(&dir, at, &error));
-    let head = read_head(&dir, &crate::blobs::BlobStore::new(data), session, fold.as_ref(), damage.is_some());
+    let damage = replay_whole_log(to, data, &blobs, &mut fold)?.err().map(|(error, at)| damage_text(&dir, at, &error));
+    let head = catalog_head(&dir, &blobs, session, fold.as_ref(), damage.is_some());
     to.send(RepairWork::Finish(Box::new(Finish { session: session.clone(), head, damage, dirty: *dirty, recovery, replaced: true, viewing: false })))
 }
 
@@ -586,7 +587,7 @@ pub(super) fn repair_session(
     if reconcile_seam::ends_here(data) {
         return Ok(None);
     }
-    let head = read_head(&dir, blobs, session, fold.as_ref(), damage.is_some());
+    let head = catalog_head(&dir, blobs, session, fold.as_ref(), damage.is_some());
     let finish = |head, damage| Finish { session: session.to_owned(), head, damage, dirty: DirtyMark::Clear, recovery: true, replaced: holed, viewing: false };
     if let Some(mut collected) = collecting {
         // A fork's row waits for its base's view: it goes the way below, which computes the view once the base is in.
@@ -807,7 +808,7 @@ pub(super) fn damage_text(dir: &Path, at: Option<crate::log::Damage>, error: &st
 
 /// The head of a session whose log was read into `fold` as far as it goes. One deleted past its damage has its delete mark
 /// where that read does not come: the row is a deleted session's all the same.
-pub(super) fn read_head(dir: &Path, blobs: &crate::blobs::BlobStore, id: &str, fold: Option<&crate::fold::Fold>, damaged: bool) -> CatalogHead {
+pub(super) fn catalog_head(dir: &Path, blobs: &crate::blobs::BlobStore, id: &str, fold: Option<&crate::fold::Fold>, damaged: bool) -> CatalogHead {
     if damaged && let Some(deleted) = crate::log::deleted_past_damage_unlaned(dir, blobs) {
         return CatalogHead::of(&deleted);
     }

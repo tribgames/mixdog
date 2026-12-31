@@ -37,7 +37,7 @@
         "type": "integer",
         "minimum": 0,
         "maximum": 250,
-        "description": "Default 250; 0=no page cap (byte cap applies)."
+        "description": "0=no page cap (byte cap applies)."
       },
       "offset": {
         "type": "integer",

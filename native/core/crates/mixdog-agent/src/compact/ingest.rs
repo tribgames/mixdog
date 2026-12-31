@@ -19,6 +19,33 @@ static REFERENCE_FILES: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static
 static SUMMARY_HEADER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\nmessages=\d+\s+(?:sha256=|compact_type=)", ""));
 static ASYNC_HEAD: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^Async .+ finished\.", "i"));
 
+/// The sources of the rows the runtime writes itself.
+const RUNTIME_SOURCES: [&str; 23] = [
+    "task-notification",
+    "hook",
+    "compact-summary",
+    "compact-context",
+    "compact-active-turn-continuation",
+    "compact-execution-recovery",
+    "compact-execution-text",
+    "compact-file-restore",
+    "compact-skill-window",
+    "compact-skill-reload",
+    "compact-skill-restore",
+    "skill-context",
+    "skill-selection",
+    "skill-update-notice",
+    "goal-continuation",
+    "goal-closeout",
+    "goal-warning",
+    "schedule-result",
+    "turn-limit",
+    "max-output-recovery",
+    "stream-cut-recovery",
+    "refusal-recovery",
+    "content-filter-recovery",
+];
+
 /// What the predicate reads of a row, whichever type the row has.
 pub struct IngestView<'a> {
     pub role: Role,
@@ -29,15 +56,21 @@ pub struct IngestView<'a> {
     /// The injected skill body marker (`meta: 'skill'`).
     pub skill_body: bool,
     pub has_tool_calls: bool,
+    /// Its submission recorded that a person typed it.
+    pub typed: bool,
 }
 
 fn excluded_user_text(view: &IngestView<'_>) -> bool {
+    if RUNTIME_SOURCES.contains(&view.meta_source) {
+        return true;
+    }
+    // A person's own words are never judged by what they quote.
+    if view.typed {
+        return false;
+    }
     let text = view.first_text;
     let start = js_trim_start(text);
-    matches!(
-        view.meta_source,
-        "task-notification" | "compact-summary" | "compact-active-turn-continuation" | "compact-execution-recovery" | "compact-file-restore" | "hook"
-    ) || REFERENCE_FILES.is_match(start)
+    REFERENCE_FILES.is_match(start)
         || js_trim(text) == "(attachment)"
         || (text.starts_with(SUMMARY_PREFIX_ANCHOR) && SUMMARY_HEADER.is_match(text))
         || view.skill_body

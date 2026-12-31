@@ -114,6 +114,138 @@ async fn a_completion_on_an_idle_thread_wakes_it_with_the_completion_as_the_turn
     assert!(prompt_list(&handle).is_empty(), "a completion is no prompt");
 }
 
+/// What the session search reads of a thread past the place `after`: each row's place and prose.
+async fn searched(store: &Arc<super::super::StoreThreads>, id: &ThreadId, after: Option<u64>) -> Vec<(u64, String)> {
+    use mixdog_services::memory::session_search::db::search_rows;
+    use mixdog_services::memory::session_search::ingest::StoredSessions;
+    let stored = super::super::search_backfill::StoredSearchSessions::new(store.clone(), Rig::new().deps().lanes);
+    loop {
+        // Not read while the thread's log is being written.
+        if let Some(read) = stored.read(id.as_str(), after).await {
+            let rows = search_rows(id.as_str(), &read.messages);
+            assert!(rows.iter().all(|row| row.source_ref.starts_with(&format!("item:{}:", id.as_str()))), "{rows:?}");
+            return rows.into_iter().map(|row| (u64::try_from(row.ordinal).expect("a place"), row.content)).collect();
+        }
+        mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+fn in_log_order(rows: &[(u64, String)]) -> Vec<&str> {
+    assert!(rows.windows(2).all(|pair| pair[0].0 < pair[1].0), "in log order: {rows:?}");
+    rows.iter().map(|(_, content)| content.as_str()).collect()
+}
+
+/// The search reads the stored history: what compactions took out inside a turn included, each message once and in
+/// order, after a restart too; a turn still running is held back; a fork keeps what it inherited under its own name
+/// when its base is deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_search_reads_every_stored_message_once_and_in_order() {
+    let data = tempfile::tempdir().expect("data dir");
+    let store = thread_store_over(data.path()).await;
+    let rig = Rig::new();
+    let (release, gate) = tokio::sync::watch::channel(true);
+    let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    rig.set_script(Arc::new(move |run| {
+        let mut gate = gate.clone();
+        let nth = runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let _ = gate.wait_for(|open| *open).await;
+            let steps = if nth == 0 { 3 } else { 1 };
+            for step in 1..=steps {
+                let body = json!({ "role": "assistant", "content": format!("answer {nth}.{step}") });
+                let iid = ItemId::from(format!("a-{nth}-{step}"));
+                let item = ItemCommit { iid, role: Some("assistant".into()), model: true, visible: true, body, prompt: None };
+                run.port.commit_item(item).await.expect("an answer");
+                if step < steps {
+                    let summary = json!({ "role": "user", "content": "[summary]", "meta": { "source": "compact-summary" } });
+                    let replacement = vec![(ItemId::from(format!("summary-{step}")), summary)];
+                    let compaction = super::super::run::Compaction { replacement, at: 1, dropped_count: 2, dropped: None };
+                    run.port.compacted(compaction).await.expect("compacted");
+                }
+            }
+            if nth == 1 {
+                return RunOutcome::Interrupted;
+            }
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps_on(store.clone()));
+    let source = start_thread(&directory).await;
+    for (op, prompt) in [("op-1", "first"), ("op-2", "stopped")] {
+        turn(&source, prompt, op).await;
+        eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+    }
+    let mut said = vec!["first", "answer 0.1", "answer 0.2", "answer 0.3", "stopped", "answer 1.1"];
+    let before = searched(&store, &source.id, None).await;
+    assert_eq!(in_log_order(&before), said);
+    directory.shutdown().await;
+
+    let second = SessionDirectory::new(rig.deps_on(store.clone()));
+    let reopened = second.open_handle(&source.id, &CallContext::internal("test")).await.expect("reopens");
+    release.send(false).expect("hold");
+    turn(&reopened, "third", "op-3").await;
+    assert_eq!(in_log_order(&searched(&store, &source.id, None).await), said, "the running turn is held back");
+    release.send(true).expect("release");
+    eventually_on!(&[&reopened.cell.stepped], || settled_idle(&reopened).then_some(())).await;
+    said.extend(["third", "answer 2.1"]);
+    let through = before.last().map(|(ordinal, _)| *ordinal);
+    assert_eq!(in_log_order(&searched(&store, &source.id, through).await), said[6..], "only what is new");
+    assert_eq!(in_log_order(&searched(&store, &source.id, None).await), said);
+
+    // A fork at a message shares its base's log rather than copying its rows.
+    let fork = fork_of(&second, &reopened, "op-fork", through_last(&reopened).await).await;
+    let reply = reopened.request(request("thread/delete", json!({ "threadId": source.id, "opId": "op-del" }), "op-del")).await.expect("delete");
+    assert!(matches!(reply, Reply::Value(Value::Bool(true))), "{reply:?}");
+    assert_eq!(in_log_order(&searched(&store, &fork.id, None).await), said);
+}
+
+/// A turn a crash left open is held back from the search; the reopen's recovery asks for the session to be indexed, and
+/// the turn is read then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crashed_turn_is_indexed_as_soon_as_it_is_recovered() {
+    use mixdog_services::memory::session_search::ingest::StoredSessions;
+    let data = tempfile::tempdir().expect("data dir");
+    let store = thread_store_over(data.path()).await;
+    let dying = super::super::testing::CallCounted::paging(store.clone());
+    let rig = Rig::new();
+    let answered = Arc::new(tokio::sync::Notify::new());
+    let told = answered.clone();
+    rig.set_script(Arc::new(move |run| {
+        let told = told.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let body = json!({ "role": "assistant", "content": "half done" });
+            let item = ItemCommit { iid: ItemId::from("a-1"), role: Some("assistant".into()), model: true, visible: true, body, prompt: None };
+            run.port.commit_item(item).await.expect("an answer");
+            told.notify_one();
+            std::future::pending().await
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps_on(dying.clone()));
+    let source = start_thread(&directory).await;
+    turn(&source, "before the crash", "op-1").await;
+    answered.notified().await;
+    let stored = super::super::search_backfill::StoredSearchSessions::new(store.clone(), Rig::new().deps().lanes);
+    let read = async || loop {
+        // Not read while the thread's log is being written.
+        if let Some(read) = stored.read(source.id.as_str(), None).await {
+            break read;
+        }
+        mixdog_rt::time::sleep(Duration::from_millis(10)).await;
+    };
+    let open = read().await;
+    assert!(open.held && open.messages.is_empty(), "{open:?}");
+    dying.end_writes();
+
+    let resumed = SessionDirectory::new(rig.deps_on(store.clone()));
+    let reopened = resumed.open_handle(&source.id, &CallContext::internal("test")).await.expect("reopens");
+    eventually_on!(&[&rig.ingests.1], || lock(&rig.ingests.0).contains(&reopened.id).then_some(())).await;
+    let recovered = read().await;
+    let prose: Vec<&str> = recovered.messages.iter().filter_map(|held| held.message["content"].as_str()).collect();
+    assert!(!recovered.held && prose.starts_with(&["before the crash", "half done"]), "{recovered:?}");
+}
+
 /// A fork, of the whole source or made at a message, carries its source's stored history (a copy, not a shared lineage) and keeps
 /// it when the source is deleted; the fork can be forked again into that history then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1018,9 +1150,8 @@ async fn a_report_reads_an_unloaded_session_without_loading_it_and_tells_a_delet
     assert!(directory.messages_since_submission(&id, "r1").await.expect("known gone").is_empty());
 }
 
-/// What a run folds its prompt on: whether its compaction is on disk, which the record's own ack does not say (a failed
-/// save keeps the record in memory). While the store refuses writes the run is told the compaction has not landed, and
-/// nothing of it is in the log; once the store takes writes again the fresh save lands it and the run is told so.
+/// What a run goes on from: whether its compaction is on disk. While the store refuses writes the run is told it is not saved, and
+/// nothing of it is in the log nor written later; once the store takes writes again a compaction made anew lands and is told so.
 #[tokio::test(start_paused = true)]
 async fn a_run_is_told_its_compaction_landed_only_once_it_is_on_disk() {
     use mixdog_store::schema::record::Record;
@@ -1036,11 +1167,12 @@ async fn a_run_is_told_its_compaction_landed_only_once_it_is_on_disk() {
             let id = known.lock().unwrap().clone().expect("the thread is known");
             let on_disk = || store.records(&id).iter().any(|(_, record)| matches!(record, Record::Compacted(_)));
             *failing.lock().unwrap() = Some("EIO: injected".into());
-            let _ = run.port.compacted(compaction_record("sum1", 5, 0)).await;
-            let refused = run.port.writes_landed().await;
+            let refused = run.port.compacted(compaction_record("sum1", 5, 0)).await;
             seen.lock().unwrap().push((refused.is_ok(), on_disk()));
             *failing.lock().unwrap() = None;
-            let landed = run.port.writes_landed().await;
+            run.port.writes_landed().await.expect("the store takes writes");
+            assert!(!on_disk(), "a refused compaction is not written later");
+            let landed = run.port.compacted(compaction_record("sum2", 5, 0)).await;
             seen.lock().unwrap().push((landed.is_ok(), on_disk()));
             RunOutcome::Completed(Default::default())
         })
@@ -1051,6 +1183,50 @@ async fn a_run_is_told_its_compaction_landed_only_once_it_is_on_disk() {
     turn(&handle, "compact", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || (told.lock().unwrap().len() == 2 && idle(&handle)).then_some(())).await;
     assert_eq!(*told.lock().unwrap(), [(false, false), (true, true)]);
+}
+
+/// A row another writer adds while a run's compaction is being saved stands behind what the save left: the compacted rows, or
+/// the old ones of a compaction the store refused, where its writer is told the row failed with the write ahead of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_that_arrives_during_a_compactions_save_keeps_its_place() {
+    for stored in [true, false] {
+        let rig = Rig::new();
+        let (arrived, go) = rig.store.hold_compaction(stored);
+        rig.set_script(Arc::new(move |run| {
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let compacted = run.port.compacted(compaction_record("sum1", 5, 0)).await;
+                assert_eq!(compacted.is_ok(), stored);
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        turn(&handle, "compact", "op-1").await;
+        super::super::testing::awaiting(|| "the compaction at the store".to_owned(), arrived.notified()).await;
+        let arriving = {
+            let handle = handle.clone();
+            let params = json!({ "messages": [{ "role": "user", "content": "from elsewhere" }] });
+            let append = CoreRequest { method: Method("thread/inheritedRows/append"), params, op: None, ctx: CallContext::internal("test") };
+            tokio::spawn(async move { handle.request(append).await })
+        };
+        let accepted = async {
+            loop {
+                let (tx, unsaved) = tokio::sync::oneshot::channel();
+                handle.inbox.send(super::super::actor::Inbox::UnsavedRows { tx }).await.expect("the actor takes the inbox");
+                if unsaved.await.expect("the actor answers").iter().any(|(_, row, _)| row["content"] == "from elsewhere") {
+                    break;
+                }
+            }
+        };
+        super::super::testing::awaiting(|| "the row accepted behind the compaction".to_owned(), accepted).await;
+        go.send(()).expect("the store goes on");
+        assert_eq!(arriving.await.expect("the append").is_ok(), stored);
+        eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
+        let context: Vec<String> = rig.store.model_context(&handle.id).into_iter().map(|(iid, row)| format!("{} {}", iid.as_str(), row["content"])).collect();
+        assert_eq!(context.len(), 2, "stored={stored}: {context:?}");
+        assert_eq!((context[0].starts_with("sum1"), context[1].contains("from elsewhere")), (stored, true), "{context:?}");
+    }
 }
 
 /// `thread/delete` with `ifIdle` (`deleteSessionIfIdle`): each refusal in Node's order deletes

@@ -655,7 +655,7 @@ pub(crate) fn deleted_past_damage_unlaned(dir: &Path, blobs: &BlobStore) -> Opti
     }
     let head = read_head_of(dir, list_logs(dir).ok()?).ok()?;
     let opened = decode_tail_unlaned(read_tail_unlaned(head, blobs, &NoRows).ok()?);
-    (opened.fold.header.get(crate::summary::DELETED) == Some(&serde_json::Value::Bool(true))).then_some(opened.fold)
+    crate::summary::is_deleted(&opened.fold.header).then_some(opened.fold)
 }
 
 /// J2: a window or open-set frame read and checked, left unparsed (decode parses it).
@@ -1082,7 +1082,7 @@ pub enum AppendError {
     /// `storage_indeterminate`: the rollback failed too (second fault); outcome unknown.
     #[error("storage indeterminate: {0}")]
     Indeterminate(IoError),
-    /// `storage_indeterminate`: the pending rollback still fails; this op was refused.
+    /// The pending rollback still fails: this op was refused, nothing of it written.
     #[error("storage indeterminate, op refused: {0}")]
     Refused(IoError),
     #[error("fenced: {reason:?}")]
@@ -1097,11 +1097,10 @@ pub enum AppendError {
 
 impl AppendError {
     /// `NotApplied` maps to the session seam's `BarrierError::Failed`, `Unknown` to
-    /// `Indeterminate`. A refused op (pending rollback failed again) was not written but
-    /// the earlier batch's outcome is still unknown, so it reads `Unknown` too.
+    /// `Indeterminate`. A refused op was not written: only the earlier batch, which was told of its own, stays unknown.
     pub fn outcome(&self) -> Outcome {
         match self {
-            AppendError::Indeterminate(_) | AppendError::Refused(_) => Outcome::Unknown,
+            AppendError::Indeterminate(_) => Outcome::Unknown,
             AppendError::Fenced { outcome, .. } => *outcome,
             _ => Outcome::NotApplied,
         }
@@ -1454,7 +1453,9 @@ impl LogWriter {
             && deps.io.make_room(full)
         {
             // The repeat starts where the first one did: a rollback the full disk refused too is run first.
-            written = self.ready().and_then(|_| self.write_all(&deps, &batch, checkpoint.as_ref(), &buf, rotate, file_no, end));
+            // Refused, it is this batch's own first write that is still in the file.
+            let ready = self.ready().map_err(|error| if let AppendError::Refused(e) = error { AppendError::Indeterminate(e) } else { error });
+            written = ready.and_then(|_| self.write_all(&deps, &batch, checkpoint.as_ref(), &buf, rotate, file_no, end));
         }
         written?;
         drop(_blob_pin);

@@ -5,6 +5,8 @@
 //! words.
 
 use mixdog_js::{JsRegex, js_trim, value_to_string};
+use mixdog_protocol::message_class::is_typed;
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use serde_json::Value;
@@ -133,13 +135,13 @@ fn strip_user_turn_prefix_envelopes(text: &str) -> String {
 }
 
 /// The prose of one message: its text blocks, never tool traces. A user
-/// message loses the deterministic prefix envelopes the session manager adds.
+/// message loses the deterministic prefix envelopes the session manager adds; what a person typed is theirs whole.
 pub fn session_message_content_for_ingest(message: &Value) -> String {
     let base = all_text_content(message.get("content"));
     if base.is_empty() {
         return base;
     }
-    if normalize_ingest_role(message.get("role")) == Some("user") {
+    if normalize_ingest_role(message.get("role")) == Some("user") && !is_typed(message) {
         return strip_user_turn_prefix_envelopes(&base);
     }
     base
@@ -152,38 +154,85 @@ pub fn project_session_messages_for_ingest(messages: &Value) -> Vec<Value> {
     let Some(messages) = messages.as_array() else { return Vec::new() };
     let mut projected = Vec::new();
     for message in messages {
-        let Some(fields) = message.as_object() else {
-            // An array is a JS object too: it has no role, so it is skipped below.
-            continue;
-        };
-        let Some(role) = normalize_ingest_role(fields.get("role")) else { continue };
-        if should_exclude_ingest_message(message) {
+        if should_exclude_ingest_message(&without_runtime_context(message)) {
             continue;
         }
-        let content = session_message_content_for_ingest(message);
-        if js_trim(&content).is_empty() {
-            continue;
-        }
-        let mut next = serde_json::Map::new();
-        next.insert("role".into(), Value::String(role.into()));
-        next.insert("content".into(), Value::String(content));
-        for key in ["ts", "timestamp"] {
-            if let Some(value) = fields.get(key) {
-                next.insert(key.into(), value.clone());
-            }
-        }
-        if truthy(fields.get("toolCallId")) {
-            next.insert("toolCallId".into(), fields["toolCallId"].clone());
-        }
-        if let Some(calls) = fields.get("toolCalls").and_then(Value::as_array) {
-            let ids: Vec<Value> = calls.iter().filter(|call| truthy(call.get("id"))).map(|call| serde_json::json!({ "id": call["id"] })).collect();
-            if !ids.is_empty() {
-                next.insert("toolCalls".into(), Value::Array(ids));
-            }
-        }
-        projected.push(Value::Object(next));
+        projected.extend(conversation_row(message));
     }
     projected
+}
+
+/// A user or assistant row as memory holds it, whichever way it gets there (the session's own ingest, and every line
+/// of the watched transcript): its words, and what says who wrote them and when. `None` for any other row and for one
+/// without words.
+pub fn conversation_row(message: &Value) -> Option<Value> {
+    let fields = message.as_object()?;
+    let role = normalize_ingest_role(fields.get("role"))?;
+    let message = without_runtime_context(message);
+    let content = session_message_content_for_ingest(&message);
+    if js_trim(&content).is_empty() {
+        return None;
+    }
+    let mut next = serde_json::Map::new();
+    next.insert("role".into(), Value::String(role.into()));
+    next.insert("content".into(), Value::String(content));
+    for key in ["ts", "timestamp"] {
+        if let Some(value) = fields.get(key) {
+            next.insert(key.into(), value.clone());
+        }
+    }
+    if truthy(fields.get("toolCallId")) {
+        next.insert("toolCallId".into(), fields["toolCallId"].clone());
+    }
+    if let Some(calls) = fields.get("toolCalls").and_then(Value::as_array) {
+        let ids: Vec<Value> = calls.iter().filter(|call| truthy(call.get("id"))).map(|call| serde_json::json!({ "id": call["id"] })).collect();
+        if !ids.is_empty() {
+            next.insert("toolCalls".into(), Value::Array(ids));
+        }
+    }
+    let mut transcript = serde_json::Map::new();
+    for key in [mixdog_protocol::message_class::TYPED, "at", "messageId"] {
+        if let Some(value) = message.get("meta").and_then(|meta| meta.get("transcript")).and_then(|transcript| transcript.get(key)) {
+            transcript.insert(key.into(), value.clone());
+        }
+    }
+    let mut meta = serde_json::Map::new();
+    // A Goal's prompt taken into a running turn is stored as a steered row; its entry's mode still names it.
+    let goal = message.pointer("/meta/transcript/goalEntry").and_then(Value::as_str);
+    if let Some(source) = goal.or_else(|| mixdog_protocol::message_class::meta_source(&message)) {
+        meta.insert("source".into(), Value::String(source.into()));
+    }
+    if !transcript.is_empty() {
+        meta.insert("transcript".into(), Value::Object(transcript));
+    }
+    if !meta.is_empty() {
+        next.insert("meta".into(), Value::Object(meta));
+    }
+    Some(Value::Object(next))
+}
+
+/// When the message was written or sent, in ms: its own `ts`/`timestamp` (seconds, ms or a date string), else the time
+/// its row records (`meta.transcript.at`).
+pub fn row_time_ms(message: &Value) -> Option<i64> {
+    let own = match raw_ts(message) {
+        Some(Value::Number(n)) => n.as_f64().map(|n| (if n < 1e12 { n * 1000.0 } else { n }) as i64),
+        Some(Value::String(text)) => Some(mixdog_js::time::date_parse(text)).filter(|at| at.is_finite()).map(|at| at as i64),
+        _ => None,
+    };
+    own.or_else(|| message.pointer("/meta/transcript/at").and_then(Value::as_i64))
+}
+
+/// The row without the reminders the runtime put around its words (`meta.runtimeUserContext`): the transcript holds
+/// the words alone, and a row that differs from it would be stored a second time.
+pub fn without_runtime_context(message: &Value) -> Cow<'_, Value> {
+    if message.pointer("/meta/runtimeUserContext").is_none() {
+        return Cow::Borrowed(message);
+    }
+    let Ok(decoded) = mixdog_agent::message_row::message_of(message) else { return Cow::Borrowed(message) };
+    let stripped = mixdog_agent::message_row::row_of(&mixdog_agent::project::strip_runtime_user_context(&decoded));
+    let mut row = message.clone();
+    row["content"] = stripped["content"].clone();
+    Cow::Owned(row)
 }
 
 /// The row as the shared ingest predicate reads it.
@@ -198,7 +247,11 @@ pub fn should_exclude_ingest_message(message: &Value) -> bool {
         Some("assistant") => Role::Assistant,
         _ => return !message.is_object(),
     };
-    let meta_source = mixdog_protocol::message_class::meta_source(message).unwrap_or_default();
+    let meta_source = message
+        .pointer("/meta/transcript/goalEntry")
+        .and_then(Value::as_str)
+        .or_else(|| mixdog_protocol::message_class::meta_source(message))
+        .unwrap_or_default();
     if meta_source == "memory-cycle" {
         return true;
     }
@@ -209,6 +262,7 @@ pub fn should_exclude_ingest_message(message: &Value) -> bool {
         meta_source,
         skill_body: meta_source == "skill",
         has_tool_calls: message.get("toolCalls").is_some_and(Value::is_array),
+        typed: is_typed(message),
     })
 }
 
@@ -241,6 +295,14 @@ mod tests {
                 assert!(super::project_session_messages_for_ingest(&json!([row])).is_empty());
             }
         }
+    }
+
+    /// The session's own ingest reads the model context, where the runtime's reminders ride a person's words.
+    #[test]
+    fn a_reminder_around_typed_words_is_not_ingested() {
+        let suffix = "\n\n<system-reminder>\n# Current Time\n</system-reminder>";
+        let row = json!({ "role": "user", "content": format!("run it{suffix}"), "meta": { "runtimeUserContext": { "prefix": "", "suffix": suffix } } });
+        assert_eq!(super::project_session_messages_for_ingest(&json!([row])), [json!({ "role": "user", "content": "run it" })]);
     }
 
     #[test]

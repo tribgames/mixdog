@@ -16,6 +16,8 @@ thread_local! {
     pub(super) static HOOK_PROCESSES: RefCell<Option<Arc<dyn mixdog_core_api::domain::process::ProcessManager>>> = const { RefCell::new(None) };
     /// Optional turn-settings host builder for the next world (e.g. a real `LeadSurfaceHost`).
     pub(super) static TURN_SETTINGS: RefCell<Option<TurnSettingsBuilder>> = const { RefCell::new(None) };
+    /// The next world's reports are prepared by its rig, where a test holds them (`TestCompaction::prepare_held`).
+    pub(super) static RIG_METERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Where the next world's calls go on in the background.
     pub(super) static BACKGROUND: RefCell<Option<mixdog_agent::tools::ToolBackground>> = const { RefCell::new(None) };
 }
@@ -82,6 +84,8 @@ struct Agent {
     /// The liveness the world is composed with, and the route it held for the thread when each turn was handed over.
     liveness: Option<Arc<mixdog_services::task_reports::runtime_state::RuntimeLiveness>>,
     routes: Mutex<Vec<Option<Value>>>,
+    /// The store stops taking writes as it begins to compact.
+    disk_full: Mutex<Option<Arc<Mutex<Option<Arc<str>>>>>>,
     /// What each compaction of the session it made on a prompt `compact` came to.
     compacted: Mutex<Vec<Result<Option<String>, String>>>,
     /// Calls `turn.history.hand_over()` on each turn and records `(hand_over_summarizes, result)`.
@@ -139,6 +143,8 @@ struct Agent {
     reserved_log: Mutex<Vec<(ThreadId, String)>>,
     /// Observed `turn.history.rebuilt_prompt()` results captured right after `compact()`.
     rebuilt_prompts: Mutex<Vec<Result<bool, String>>>,
+    /// The input as it is sent behind that summary.
+    sent_inputs: Mutex<Vec<String>>,
     /// Its first turn says a line, makes `call` and stores it with its result, then stops on a spent quota; a later turn
     /// (the fallback agent's, taking the work over) makes no call of its own, so a second run of `call` is Mixdog's.
     quota_after_work: bool,
@@ -277,8 +283,13 @@ impl OutsideAgents for Agent {
             lock(&self.handed_over).push((summarizes, handed));
         }
         if prompt_text(&turn.input).starts_with("compact") {
+            let _ = turn.port.input_durable().await;
+            if let Some(failing) = lock(&self.disk_full).take() {
+                *lock(&failing) = Some("disk full".into());
+            }
             let made = turn.history.compact().await.map(|o| o.map(|h| h.render_body(true)));
             lock(&self.rebuilt_prompts).push(turn.history.rebuilt_prompt().map(|opt| opt.is_some()));
+            lock(&self.sent_inputs).push(prompt_text(&turn.history.sent_input(turn.input.clone())));
             lock(&self.compacted).push(made);
         }
         lock(&self.seen_due).push(turn.history.compaction_due());
@@ -574,6 +585,8 @@ struct OutFrom {
     inner: Arc<ArmedRefusal>,
     from: usize,
     sent: std::sync::atomic::AtomicUsize,
+    /// Run as its second request arrives.
+    on_second: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl OutFrom {
@@ -591,7 +604,7 @@ impl OutFrom {
             requests: Mutex::new(Vec::new()),
             fail_first: std::sync::atomic::AtomicBool::new(false),
         });
-        Arc::new(Self { inner: ArmedRefusal::new(script), from, sent: std::sync::atomic::AtomicUsize::new(0) })
+        Arc::new(Self { inner: ArmedRefusal::new(script), from, sent: std::sync::atomic::AtomicUsize::new(0), on_second: Mutex::default() })
     }
 }
 
@@ -613,7 +626,11 @@ impl ProviderAdapter for OutFrom {
         self.inner.keepalive()
     }
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
-        if self.sent.fetch_add(1, Ordering::SeqCst) >= self.from {
+        let sent = self.sent.fetch_add(1, Ordering::SeqCst);
+        if let Some(run) = lock(&self.on_second).take_if(|_| sent == 1) {
+            run();
+        }
+        if sent >= self.from {
             let mut out = ProviderError::new(mixdog_core_api::domain::provider::ErrorKind::QuotaExhausted, DeliveryState::NotSent);
             out.message = "OpenAI OAuth quota/rate limit hit: All connected accounts have exhausted their quota.".into();
             *lock(&self.inner.refusal) = Some(out);
@@ -775,3 +792,24 @@ mod rounds;
 mod steers;
 mod turn_lifecycle;
 mod vision;
+
+/// An outside agent's turns reach the session search like any other: each message once and in order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outside_agents_turns_are_searchable() {
+    let data = tempfile::tempdir().expect("data dir");
+    let threads = search_store(data.path()).await;
+    let replies = VecDeque::from(["first reply".to_owned(), "second reply".to_owned()]);
+    let agent = Arc::new(Agent { defer_replies: Mutex::new(replies), ..Agent::default() });
+    OUTSIDE.with(|slot| *slot.borrow_mut() = Some(agent));
+    let files = Arc::new(MockFileService::default());
+    let store = Some(threads.clone() as Arc<dyn mixdog_core_session::session::ThreadStore>);
+    let world =
+        turn_world_routed(scripted(&[]), Arc::new(NoMcp), Vec::new(), false, store, None, files, true, Arc::new(Fixed), Arc::new(Config), false, None, None)
+            .await;
+    let (id, handle) = started_thread(&world, json!({ "provider": "outside", "model": "default" })).await;
+    for (op, prompt) in [("op-1", "first"), ("op-2", "second")] {
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": prompt } }), op)).await.expect("turn/start");
+        eventually_on_awaiting(|| "the turn's end".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+    }
+    searched(&threads, &id, &["first", "first reply", "second", "second reply"]).await;
+}

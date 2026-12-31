@@ -114,6 +114,7 @@ struct Gathering {
     members: HashMap<String, Gathered>,
 }
 
+#[derive(Clone)]
 struct Gathered {
     thread: ThreadId,
     turn: String,
@@ -324,10 +325,9 @@ impl WakeHub {
         let mut gathering = lock(&self.gathering);
         let Some(member) = gathering.members.get_mut(task_id) else { return };
         member.open = false;
-        let (thread, turn) = (member.thread.clone(), member.turn.clone());
-        let of_set = |other: &Gathered| other.thread == thread && other.turn == turn;
-        if !gathering.members.values().any(|other| other.open && of_set(other)) {
-            gathering.members.retain(|_, other| !of_set(other));
+        let member = member.clone();
+        if !gathering.members.values().any(|other| other.open && other.set_of(&member)) {
+            gathering.members.retain(|_, other| !other.set_of(&member));
         }
     }
 

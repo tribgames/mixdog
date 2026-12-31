@@ -237,6 +237,7 @@ impl World {
         });
         self.index.project(written.unwrap().await.unwrap()).await.unwrap();
     }
+
     /// Every blob file of the store.
     fn blobs(&self) -> Vec<PathBuf> {
         let mut found = Vec::new();
@@ -341,6 +342,8 @@ async fn a_repaired_conversation_goes_on_from_before_its_damage() {
     let [aside] = kept_aside.as_slice() else { panic!("one repair: {kept_aside:?}") };
     let cut = std::fs::read(aside.join(log_name(0))).unwrap();
     assert!(damaged.ends_with(&cut) && !cut.is_empty(), "the bytes cut off are kept as they were");
+    // As the list does: the row is read once the index has the writes acknowledged before it.
+    world.threads.projected().await;
     let summary: Value = serde_json::from_str(&world.index.summary(id.as_str()).await.unwrap().expect("listed")).unwrap();
     let messages = context.len() as u64;
     assert_eq!(summary["messageCount"], messages, "the list counts what is there: {summary}");
@@ -748,6 +751,7 @@ async fn a_repair_the_index_did_not_follow_is_finished_by_what_comes_next() {
             }
         }
         world.says(&handle, "four").await;
+        world.threads.projected().await;
         let summary: Value = serde_json::from_str(&world.index.summary(id.as_str()).await.unwrap().expect("listed")).unwrap();
         assert_eq!(summary["messageCount"], handle.history_context().read().await.expect("the context").len(), "{next}: {summary}");
     }
@@ -779,6 +783,7 @@ async fn a_failed_repair_of_a_group_file_is_finished() {
     assert_eq!((texts(&handle), damage_of(&handle)), ([&kept[..], &["repaired".to_owned()]].concat(), None));
     world.says(&handle, "four").await;
 }
+
 /// An interrupted turn whose rows and draft lost their contents opens, told as one no repair helps, is read, forked and deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_interrupted_turn_that_lost_contents_opens() {

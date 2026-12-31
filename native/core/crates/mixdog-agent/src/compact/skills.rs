@@ -1,5 +1,5 @@
 //! The skills a conversation loaded, across a compaction: a text stays with the load the tail keeps, those loaded last come
-//! back as they are on disk within their room, and every other skill becomes one line that asks for its reload.
+//! back as they are on disk within their room, and one line names every other skill and asks for its reload.
 
 use std::collections::{HashMap, HashSet};
 
@@ -48,19 +48,27 @@ pub trait CurrentSkills: Send + Sync {
     }
 }
 
-fn reload_line(name: &str) -> AgentMessage {
+fn reload_line(names: &[&str]) -> AgentMessage {
     crate::message_row::message_of(&json!({
         "role": "user",
-        "content": format!("[mixdog-runtime] Skill \"{name}\" was active earlier; {GONE}"),
-        "meta": { "skill": name, "source": "compact-skill-reload", "synthetic": true },
+        "content": format!(
+            "[mixdog-runtime] Skills used earlier whose instructions are no longer in this conversation: {}. Reload each applicable one with `Skill` before work it covers.",
+            names.join(", ")
+        ),
+        // Up to 1.5.10 a row named one skill, and those versions read only `skill`: the one loaded last.
+        "meta": { "skill": names.last(), "skills": names, "source": "compact-skill-reload", "synthetic": true },
     }))
     .expect("runtime skill row")
 }
 
-/// The skill a reload line names.
-fn reload_name(row: &AgentMessage) -> Option<&str> {
-    (row.source == Some(Source::CompactSkillReload)).then_some(())?;
-    row.stored.as_ref()?.get("meta")?.get("skill")?.as_str()
+/// The skills a reload line names.
+fn reload_names(row: &AgentMessage) -> Vec<&str> {
+    let meta = row.stored.as_ref().filter(|_| row.source == Some(Source::CompactSkillReload)).and_then(|row| row.get("meta"));
+    let Some(meta) = meta else { return Vec::new() };
+    match meta.get("skills").and_then(Value::as_array) {
+        Some(names) => names.iter().filter_map(Value::as_str).collect(),
+        None => meta.get("skill").and_then(Value::as_str).into_iter().collect(),
+    }
 }
 
 fn skill_name(call: &ToolCall) -> String {
@@ -156,7 +164,7 @@ impl SkillState {
         };
         let mut calls = HashMap::new();
         for message in live {
-            if let Some(name) = reload_name(message) {
+            for name in reload_names(message) {
                 load(name, None);
             }
             calls.extend(message.tool_calls().iter().filter(|call| is_loader(call)).map(|call| (call.id.as_str(), call)));
@@ -291,11 +299,12 @@ impl SkillState {
         rows
     }
 
-    /// One line for each skill loaded so far whose text neither `tail` nor the restored rows hold. A line stays for as long as
-    /// the skill does: work it covers would otherwise go on without its rules.
-    pub(super) fn reload_lines(&self, tail: &[AgentMessage]) -> Vec<AgentMessage> {
+    /// The row naming every skill loaded so far whose text neither `tail` nor the restored rows hold. A name stays for as long
+    /// as the skill does: work it covers would otherwise go on without its rules.
+    pub(super) fn reload_line(&self, tail: &[AgentMessage]) -> Option<AgentMessage> {
         let held = self.held(tail);
-        let names = self.loaded.iter().map(|skill| &skill.name);
-        names.filter(|name| !held.contains(*name) && !matches!(self.current.get(*name), Some(None))).map(|name| reload_line(name)).collect()
+        let names = self.loaded.iter().map(|skill| skill.name.as_str());
+        let gone: Vec<&str> = names.filter(|name| !held.contains(*name) && !matches!(self.current.get(*name), Some(None))).collect();
+        (!gone.is_empty()).then(|| reload_line(&gone))
     }
 }

@@ -330,11 +330,7 @@ mod agent_calls {
                     task_id: "job_1".into(),
                     status: Some("completed".into()),
                     result: Some(TaskResult::Content("The answer is 42.".into())),
-                    report: self.0.then(|| TaskReport {
-                        executions: vec!["read_1".to_owned(), "job_1".to_owned()],
-                        status: "completed".to_owned(),
-                        rest: "Todo steps left open:\n- tests".to_owned(),
-                    }),
+                    report: self.0.then(|| TaskReport { executions: vec!["read_1".to_owned(), "job_1".to_owned()], status: "completed".to_owned() }),
                     ..TaskView::default()
                 };
                 Ok(AgentReply::Task { view, diagnostics: false })
@@ -357,16 +353,12 @@ mod agent_calls {
             }
         }
         let whole = "agent task: job_1\nstatus: completed\n\nThe answer is 42.";
-        let reported = format!("{whole}\n\nTodo steps left open:\n- tests");
         let given = "agent task: job_1\nstatus: completed\n\n(already given to you; agent read with output:\"tail\" prints it again)";
         let stands = json!({ "code": "agent-view", "executionId": "read_1", "status": "completed" });
         let view = json!({ "code": "agent-view" });
-        for (report, held, output, text, meta) in [
-            (true, false, "new", reported.as_str(), &stands),
-            (true, true, "new", given, &view),
-            (true, true, "tail", &reported, &stands),
-            (false, false, "new", whole, &view),
-        ] {
+        for (report, held, output, text, meta) in
+            [(true, false, "new", whole, &stands), (true, true, "new", given, &view), (true, true, "tail", whole, &stands), (false, false, "new", whole, &view)]
+        {
             let tool = AgentTool::new(Arc::new(Read(report)), Arc::new(Stub), Arc::new(Conversation(held)));
             let out = tool.call(&ctx(), json!({"action":"read","tag":"w1","output":output})).await.expect("agent read");
             assert_eq!((&out.parts[..], out.meta.as_ref()), (&[ToolPart::Text(text.into())][..], Some(meta)), "report {report}, held {held}, {output}");

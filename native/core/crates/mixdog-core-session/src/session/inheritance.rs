@@ -329,6 +329,9 @@ impl SessionDirectory {
             "at": self.deps().clock.now_ms(),
         });
         attach_boundary(&mut carried, boundary);
+        if !compacted {
+            set.extend(super::reminders::told_with_rows(&snapshot.header, &held));
+        }
         Ok((carried, set, compacted))
     }
 

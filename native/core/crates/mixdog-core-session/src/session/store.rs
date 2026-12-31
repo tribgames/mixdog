@@ -1025,22 +1025,30 @@ mod projector_tests {
 }
 
 /// [`super::seams::TurnIngest`] over the session-search writer; `None` when the process has no memory runtime.
-pub struct SessionSearchTurns(pub Option<Arc<mixdog_services::memory::session_search::ingest::SessionSearchIngest>>);
+pub struct SessionSearchTurns(pub Option<SearchWriter>);
+type SearchWriter =
+    (Arc<mixdog_services::memory::session_search::ingest::SessionSearchIngest>, Arc<dyn mixdog_services::memory::session_search::ingest::StoredSessions>);
 impl SessionSearchTurns {
     /// Over the memory service's one session-search writer (`SessionSearchIngest::new(db,
     /// sensitive)`, the same one `forgetSessionSearch` and the backfill use).
-    pub fn new(ingest: Option<Arc<mixdog_services::memory::session_search::ingest::SessionSearchIngest>>) -> Self {
-        Self(ingest)
+    pub fn new(
+        ingest: Option<Arc<mixdog_services::memory::session_search::ingest::SessionSearchIngest>>,
+        stored: Arc<dyn mixdog_services::memory::session_search::ingest::StoredSessions>,
+    ) -> Self {
+        Self(ingest.map(|ingest| (ingest, stored)))
     }
 }
-/// What the session-search writer takes of a session: its model context, and
+/// Rows with their places in the log, whether more follow, whether some are held back.
+type HistoryAfter = (Vec<(u64, ItemRecord)>, bool, bool);
+
+/// What the session-search writer takes of a session: its stored messages, and
 /// `isAgentOnlySession` (store-summary-visibility.mjs) of the session record. Node's record is
 /// the header with its `id` (`{ ...header, id }`); a stored header carries no `id`, and a root
 /// Lead is recognized by its owner link naming that id.
 pub(crate) fn search_session(
     id: &ThreadId,
     header: &mixdog_store::schema::record::Header,
-    messages: Vec<Value>,
+    messages: Vec<mixdog_services::memory::session_search::db::HistoryMessage>,
 ) -> mixdog_services::memory::session_search::ingest::IngestSession {
     let mut session = header.clone();
     session.insert("id".into(), Value::String(id.as_str().to_owned()));
@@ -1048,12 +1056,13 @@ pub(crate) fn search_session(
         id: id.as_str().to_owned(),
         messages,
         agent_only: mixdog_store::summary::session_visibility(&session) == "agent-only",
+        held: false,
     }
 }
 impl super::seams::TurnIngest for SessionSearchTurns {
-    fn ingest_turn(&self, id: &ThreadId, header: &mixdog_store::schema::record::Header, messages: Vec<Value>) {
-        if let Some(ingest) = &self.0 {
-            ingest.ingest_turn(search_session(id, header, messages));
+    fn ingest_turn(&self, id: &ThreadId) {
+        if let Some((ingest, stored)) = &self.0 {
+            ingest.ingest_turn(stored.clone(), id.as_str());
         }
     }
 }
@@ -3029,6 +3038,37 @@ impl StoreThreads {
                 Some(next) => cursor = Some(next),
                 None => return Ok(Some((rows, marks, true))),
             }
+        }
+    }
+
+    /// A page of the thread's stored history past the place `after`, oldest first, each row with its place in the
+    /// log, whether more follow and whether rows are held back: a turn still running is, with everything after it, as
+    /// a refusal or a withdrawal may yet take its prompt out.
+    pub(super) fn history_after(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, after: Option<u64>, limit: usize) -> Result<HistoryAfter, CoreError> {
+        self.wait(lane, self.projector.caught_up_of(id.as_str()))?;
+        let _gate = self.read_gate(id)?;
+        let ctl = super::read_trace::ReadCtl::untraced(mixdog_rt::CancellationToken::new());
+        loop {
+            let shape = self.shape(lane, id)?;
+            let cursor = match after {
+                Some(after) => {
+                    let from = after.saturating_add(1);
+                    let level = (0..shape.lineage.len()).rev().find(|&level| shape.lineage[level].end.is_none_or(|end| from < end));
+                    let history_rev = self.index.history_rev_on_lane(lane, &shape.lineage).map_err(|e| internal("history", &e))?;
+                    Some(mixdog_store::sqlite::AfterCursor { history_rev, level: level.unwrap_or(0), from })
+                }
+                None => None,
+            };
+            let Some((rows, marks, complete)) = self.read_rows_after(lane, id, &shape.lineage, shape.base_cut, cursor, limit, &ctl, None)? else {
+                continue;
+            };
+            let running = self.index.running_turns_on_lane(lane, id.as_str()).map_err(|e| internal("history", &e))?;
+            let mut page: Vec<_> = marks.iter().map(|mark| mark.ordinal).zip(rows).collect();
+            let held = page.iter().position(|(_, row)| row.turn.as_ref().is_some_and(|turn| running.iter().any(|rid| rid == turn.as_str())));
+            if let Some(at) = held {
+                page.truncate(at);
+            }
+            return Ok((page, !complete && held.is_none(), held.is_some()));
         }
     }
 

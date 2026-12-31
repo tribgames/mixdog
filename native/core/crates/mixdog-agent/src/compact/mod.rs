@@ -9,7 +9,7 @@ pub mod blob_reads;
 pub mod compactor;
 pub mod conversation;
 pub mod dropped;
-mod dropped_names;
+mod dropped_commits;
 pub mod estimate;
 pub mod execution_tail;
 pub mod file_restore;

@@ -173,7 +173,11 @@ impl SessionActor {
         self.start_prompt(input, body, op_ref, reply, prompt);
     }
 
-    pub(super) fn start_prompt(&mut self, input: TurnInput, body: Value, op_ref: Option<OpRef>, reply: Option<Effect>, prompt: Option<String>) {
+    pub(super) fn start_prompt(&mut self, input: TurnInput, mut body: Value, op_ref: Option<OpRef>, reply: Option<Effect>, prompt: Option<String>) {
+        // Stamped at its admission: a turn that waits (a save, a compaction) was still sent now.
+        if let Some(meta) = body.pointer_mut("/meta/transcript").and_then(Value::as_object_mut) {
+            meta.entry("at").or_insert_with(|| json!(self.deps.clock.now_ms()));
+        }
         // A direct start's identity is allocated here, at its admission, not when its input row is read.
         let submissions = submission_id(&input).map(str::to_owned).into_iter().collect();
         let work = self.work_of(new_id(), Vec::new(), submissions, &input, false);
@@ -856,6 +860,7 @@ impl SessionActor {
             _marks: marks,
             last_model,
             typed_input: None,
+            before_compaction: None,
             started_at,
             loop_started_at,
             paused: Default::default(),

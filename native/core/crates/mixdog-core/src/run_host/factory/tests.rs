@@ -289,6 +289,42 @@ impl mixdog_core_session::session::lifecycle_hooks::LifecycleHooks for HeldPromp
     }
 }
 
+/// A thread store on disk at `data`, which the session search reads.
+async fn search_store(data: &std::path::Path) -> Arc<mixdog_core_session::session::StoreThreads> {
+    use mixdog_core_api::domain::mock::MockOwnership;
+    let tokens = mixdog_rt::testing::tokens();
+    let root = data.to_path_buf();
+    let index = mixdog_rt::LaneToken::submit(tokens.maintenance_io, &mixdog_rt::CancellationToken::new(), move |lane| {
+        mixdog_store::sqlite::SqliteStore::open(lane, tokens.sqlite_writer_thread, tokens.interactive_io, &root)
+    })
+    .expect("lane")
+    .await
+    .expect("job ran")
+    .expect("index");
+    let owned = Arc::new(MockOwnership::default());
+    Arc::new(mixdog_core_session::session::StoreThreads::over_data_dir(data, index, owned, tokens.maintenance_io).await.expect("the thread store"))
+}
+
+/// Waits until the session search reads `expected` of the thread, in that order (compaction summaries aside).
+async fn searched(threads: &Arc<mixdog_core_session::session::StoreThreads>, id: &ThreadId, expected: &[&str]) {
+    use mixdog_services::memory::session_search::db::search_rows;
+    use mixdog_services::memory::session_search::ingest::StoredSessions;
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = mixdog_core_session::session::SessionLanes { cpu: tokens.cpu_interactive, io: tokens.interactive_io, durability: tokens.durability_io };
+    let stored = mixdog_core_session::session::search_backfill::StoredSearchSessions::new(threads.clone(), lanes);
+    let mut found = Vec::new();
+    for _ in 0..3_000 {
+        if let Some(read) = stored.read(id.as_str(), None).await {
+            found = search_rows(id.as_str(), &read.messages).into_iter().map(|row| row.content).filter(|content| content != "[summary]").collect();
+            if found == expected {
+                return;
+            }
+        }
+        mixdog_rt::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the search reads {found:?}, not {expected:?}");
+}
+
 /// The hooks a turn fired, in order, and what its `UserPromptSubmit` answers.
 #[derive(Default)]
 struct TurnHooks {
@@ -2206,6 +2242,7 @@ async fn turn_world_routed(
         (None, None)
     };
     let world_manual = manual.clone();
+    let rig_meters = outside_tests::RIG_METERS.with(std::cell::Cell::take);
     let session_clock = summaries_on_turn_registry.then(|| Arc::new(SessionClock(clock.clone())) as Arc<dyn mixdog_core_session::session::Clock>);
     // A world over a real store hosts a stored session: its surface is the production one, the header's tools.
     let production_surface = threads.is_some();
@@ -2285,7 +2322,7 @@ async fn turn_world_routed(
             move |runs| {
                 let mut deps = rig_deps;
                 deps.runs = runs;
-                if let Some(manual) = manual {
+                if let Some(manual) = manual.filter(|_| !rig_meters) {
                     deps.compaction = manual;
                 }
                 if let Some(context_status) = live_context_status {

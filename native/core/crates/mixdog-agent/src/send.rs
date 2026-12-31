@@ -644,7 +644,7 @@ impl Run {
                             Ok((conversation, generation)) if Some(generation) != self.config.options.tail_generation => {
                                 self.adopt_reloaded(conversation, generation);
                                 // A compaction made outside this run: its fold is taken with the rewritten transcript too.
-                                self.fold_compacted().await?;
+                                self.fold_reloaded().await?;
                             }
                             _ => return Err(AgentError::Provider(Box::new(failure.error))),
                         }

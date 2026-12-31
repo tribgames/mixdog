@@ -155,19 +155,21 @@ fn a_retry_leaves_a_reminder_staged_after_its_message_pending() {
     let mut session = staged_session();
     let failed = built(&facts(&session, "hello")).carry(&json!({ "role": "user", "content": "hello" })).expect("text content carries");
     session.insert("pendingSetupNotice".into(), json!({ "revision": 4, "content": "NEWER-SETUP" }));
-    assert_eq!(resubmit(&failed, &session, &[], None, None).expect("the retry builds").1.setup, None);
+    assert_eq!(staged::told_by(&failed, &session, None).setup, None);
 }
 
 #[test]
-fn a_retry_with_a_bare_or_trimmed_prompt_acknowledges_nothing() {
+fn a_retry_with_a_bare_or_trimmed_prompt_acknowledges_only_what_it_adds() {
     let session = staged_session();
     let failed = built(&facts(&session, "hello")).carry(&json!({ "role": "user", "content": "hello" })).expect("text content carries");
     let whole = failed["content"].as_str().expect("text");
     for content in ["hello", &whole[..whole.len() - 1]] {
         let mut resent = failed.clone();
         resent["content"] = json!(content);
-        let revisions = resubmit(&resent, &session, &[], None, None).expect("the retry builds").1;
-        assert_eq!(revisions, Default::default(), "{content}");
+        let (sent, revisions) = resubmit(&resent, &session, &[], None, None).expect("the retry builds");
+        let added = sent["content"].as_str().expect("text").strip_prefix(content).expect("behind it");
+        assert!(added.contains("SETTINGS-TEXT") && !added.contains("# Current Time"), "{added}");
+        assert_eq!(revisions.settings, Some(3), "{content}");
     }
 }
 
@@ -182,11 +184,51 @@ fn a_retried_turn_resends_its_message_and_acknowledges_only_what_it_carries() {
             "transcript": { "previousCompletions": [] },
         },
     });
-    let session = staged_session();
+    let mut session = staged_session();
+    for key in ["workflowSwitch", "orchestrationModeSwitch", "workspaceReroot", "pendingSetupNotice"] {
+        session.shift_remove(key);
+    }
     let (resent, revisions) = resubmit(&message, &session, &[], None, None).expect("the retry builds");
     assert_eq!(resent, message, "no agent list change: the message goes again as it was");
     assert_eq!(
         (revisions.settings, revisions.workflow, revisions.orchestration, revisions.workspace, revisions.setup, revisions.deferred),
         (Some(3), None, None, None, None, None)
     );
+}
+
+/// A failed message resent tells of the tools and the worktree set up since too, and acknowledges both.
+#[test]
+fn a_retry_adds_the_pending_tool_change_and_setup_notice() {
+    let typed = json!({ "role": "user", "content": "hello" });
+    let session = header(json!({
+        "pendingSetupNotice": { "revision": 4, "content": "SETUP-TEXT" },
+        "pendingDeferredToolDelta": { "revision": 6, "added": [{ "name": "recall" }], "removed": [] },
+    }));
+    let (sent, revisions) = resubmit(&typed, &session, &[], None, None).expect("the retry builds");
+    let text = sent["content"].as_str().expect("text");
+    assert!(text.contains("SETUP-TEXT") && text.contains("recall"), "{text}");
+    assert_eq!((revisions.setup, revisions.deferred), (Some(4), Some(6)));
+    assert_eq!(resubmit(&sent, &session, &[], None, None).expect("again"), (sent, revisions));
+}
+
+/// A failed message resent tells what is pending now behind what it told, each once.
+#[test]
+fn a_retry_adds_the_notices_pending_now() {
+    let settings = |text: &str| format!("<system-reminder>\nSettings changed during this conversation; x\n\n{text}\n</system-reminder>");
+    let folder = |cwd: &str| json!({ "revision": 5, "seen": { "cwd": "/old" }, "target": { "cwd": cwd } });
+    let staged = |revision: i64, text: &str, cwd: &str| {
+        header(json!({ "promptSettingsNotice": { "revision": revision, "content": settings(text) }, "workspaceReroot": folder(cwd) }))
+    };
+    let first = staged(3, "First.", "/new");
+    let typed = json!({ "role": "user", "content": "hello" });
+    let failed = built(&facts(&first, "hello")).carry(&typed).expect("text content carries");
+    let second = staged(4, "Second.", "/newer");
+    for (message, told) in [(&typed, &["Second.", "is now /newer."][..]), (&failed, &["First.", "is now /new.", "Second.", "is now /newer."])] {
+        let (sent, revisions) = resubmit(message, &second, &[], None, None).expect("the retry builds");
+        let text = sent["content"].as_str().expect("text");
+        let at: Vec<usize> = told.iter().map(|part| text.find(part).unwrap_or_else(|| panic!("{part} is not in {text}"))).collect();
+        assert!(at.is_sorted() && told.iter().all(|part| text.matches(part).count() == 1), "{text}");
+        assert_eq!((revisions.settings, revisions.workspace, sent["meta"]["promptSettingsNoticeRevision"].as_i64()), (Some(4), Some(5), Some(4)));
+        assert_eq!(resubmit(&sent, &second, &[], None, None).expect("again").0, sent);
+    }
 }

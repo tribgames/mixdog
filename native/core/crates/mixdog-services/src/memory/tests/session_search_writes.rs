@@ -1,13 +1,14 @@
-//! What the session-search writer stores: how a value marked sensitive replaces rows already written (also the rows of messages the
-//! transcript has since dropped), and what a completed turn writes, from the first one to a rewound transcript.
+//! What the session-search writer stores of a session's history: each message once and in order, the rows an earlier
+//! build stored replaced, and a value marked sensitive taken out of rows already written.
 
 use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use crate::memory::pg::db::{Db, Schema};
-use crate::memory::session_search::db::{SessionSearchDb, search_rows};
-use crate::memory::session_search::ingest::{IngestSession, SensitiveValues, SessionSearchIngest};
+use crate::memory::session_search::db::{HistoryMessage, SessionSearchDb};
+use crate::memory::session_search::ingest::{IngestSession, SensitiveValues, SessionSearchIngest, StoredSessions};
 use crate::memory::tests::support::TestPg;
 
 const SECRET: &str = "682419";
@@ -16,186 +17,172 @@ const SECRET: &str = "682419";
 #[derive(Default)]
 struct Marked(Mutex<Option<String>>);
 
-impl Marked {
-    fn mark(&self) {
-        *self.0.lock().unwrap() = Some("v1".to_owned());
-    }
-}
-
 impl SensitiveValues for Marked {
     fn version(&self, _: &str) -> Option<String> {
         self.0.lock().unwrap().clone()
     }
-    fn redact_message(&self, session_id: &str, message: &Value) -> Value {
+    fn redact_message(&self, _: &str, message: &Value) -> Value {
         let mut message = message.clone();
-        if let Some(text) = message["content"].as_str() {
-            message["content"] = Value::String(self.redact_text(session_id, text));
+        if let (Some(_), Some(text)) = (self.0.lock().unwrap().as_ref(), message["content"].as_str()) {
+            message["content"] = Value::String(text.replace(SECRET, "[redacted]"));
         }
         message
     }
-    fn redact_text(&self, _: &str, text: &str) -> String {
-        if self.0.lock().unwrap().is_some() { text.replace(SECRET, "[redacted]") } else { text.to_owned() }
+}
+
+/// The stored history of the session `s`, and the place each read was asked to start past.
+#[derive(Default)]
+struct History {
+    messages: Mutex<Vec<HistoryMessage>>,
+    held: std::sync::atomic::AtomicBool,
+    asked: Mutex<Vec<Option<u64>>>,
+}
+
+impl History {
+    /// Adds a message at the next odd place: other records lie between messages in a log.
+    fn say(&self, role: &str, text: &str) {
+        let mut messages = self.messages.lock().unwrap();
+        let at = messages.len() as u64;
+        messages.push(HistoryMessage { iid: format!("m{at}"), ordinal: at * 2 + 1, message: json!({ "role": role, "content": text }) });
     }
 }
 
-struct Stored {
-    reference: String,
-    ordinal: i32,
-    role: String,
-    ts: Option<i64>,
-    content: String,
-}
-
-async fn stored(raw: &Db, session_id: &str) -> Vec<Stored> {
-    raw.query("SELECT source_ref, ordinal, role, ts, content FROM session_search.messages WHERE session_id = $1 ORDER BY ordinal, content", &[&session_id])
-        .await
-        .expect("rows")
-        .iter()
-        .map(|r| Stored { reference: r.get(0), ordinal: r.get(1), role: r.get(2), ts: r.get(3), content: r.get(4) })
-        .collect()
-}
-
-fn contents(rows: &[Stored]) -> Vec<&str> {
-    rows.iter().map(|r| r.content.as_str()).collect()
-}
-
-fn say(role: &str, text: &str, ts: i64) -> Value {
-    json!({ "role": role, "content": text, "ts": ts })
-}
-
-fn redacted(messages: &[Value]) -> Vec<Value> {
-    messages.iter().map(|m| json!({ "role": m["role"], "content": m["content"].as_str().unwrap().replace(SECRET, "[redacted]"), "ts": m["ts"] })).collect()
-}
-
-fn is_fresh_id(reference: &str, session_id: &str) -> bool {
-    reference
-        .strip_prefix(&format!("session:{session_id}:"))
-        .is_some_and(|hex| hex.len() == 24 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+#[async_trait]
+impl StoredSessions for History {
+    async fn session_ids(&self) -> crate::memory::error::Result<Vec<String>> {
+        Ok(vec!["s".into()])
+    }
+    async fn record_stamp(&self, _: &str) -> crate::memory::error::Result<Option<String>> {
+        Ok(Some(self.messages.lock().unwrap().len().to_string()))
+    }
+    async fn read(&self, id: &str, after: Option<u64>) -> Option<IngestSession> {
+        self.asked.lock().unwrap().push(after);
+        let messages = self.messages.lock().unwrap().iter().filter(|m| after.is_none_or(|after| m.ordinal > after)).cloned().collect();
+        let held = self.held.load(std::sync::atomic::Ordering::SeqCst);
+        Some(IngestSession { id: id.into(), messages, agent_only: false, held })
+    }
 }
 
 async fn open(pg: &TestPg) -> (SessionSearchDb, Db) {
     (SessionSearchDb::open(pg.db(Schema::SessionSearch).await).await.expect("open"), pg.db(Schema::SessionSearch).await)
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn replacing_a_marked_value_rewrites_only_the_rows_that_hold_it_keeping_ordinal_role_and_time() {
-    let pg = TestPg::start().await;
-    let (db, raw) = open(&pg).await;
-    let plain = vec![say("user", "Finish the sign-up.", 10), say("assistant", &format!("The code is {SECRET}."), 20), say("user", "Thanks, done", 30)];
-    let other = vec![say("user", &format!("Someone else's {SECRET}"), 5)];
-    db.append("s", &plain).await.unwrap();
-    db.append("other", &other).await.unwrap();
-    let before = stored(&raw, "s").await;
-    let redact = |t: &str| t.replace(SECRET, "[redacted]");
-    assert_eq!(db.replace("s", &plain, &redacted(&plain), &redact).await.unwrap(), 1);
-    let after = stored(&raw, "s").await;
-    assert_eq!(contents(&after), ["Finish the sign-up.", "The code is [redacted].", "Thanks, done"]);
-    assert_eq!(
-        after.iter().map(|r| (r.ordinal, r.role.as_str(), r.ts)).collect::<Vec<_>>(),
-        [(0, "user", Some(10)), (1, "assistant", Some(20)), (2, "user", Some(30))]
-    );
-    assert_eq!((&before[0].reference, &before[2].reference), (&after[0].reference, &after[2].reference), "an untouched row keeps its identity");
-    assert_eq!(
-        after[1].reference,
-        search_rows("s", &redacted(&plain))[1].source_ref,
-        "a replaced row of the transcript has the identity of its redacted message"
-    );
-    assert_eq!(contents(&stored(&raw, "other").await), [format!("Someone else's {SECRET}").as_str()], "another session is not touched");
+async fn turn_end(ingest: &Arc<SessionSearchIngest>, history: &Arc<History>) {
+    ingest.ingest_turn(history.clone(), "s");
+    ingest.settle("s").await;
+}
+
+async fn contents(raw: &Db) -> Vec<String> {
+    let rows = raw.query("SELECT content FROM session_search.messages WHERE session_id = 's' ORDER BY ordinal, content", &[]).await.expect("rows");
+    rows.iter().map(|row| row.get(0)).collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn a_replace_that_changes_nothing_deletes_nothing_and_a_second_one_finds_nothing_left() {
+async fn a_turn_adds_what_is_past_the_newest_row_also_after_a_restart() {
     let pg = TestPg::start().await;
     let (db, raw) = open(&pg).await;
-    let plain = vec![say("user", "Nothing secret here", 1), say("assistant", &format!("Code {SECRET}"), 2)];
-    db.append("s", &plain).await.unwrap();
-    let redact = |t: &str| t.replace(SECRET, "[redacted]");
-    // Nothing is marked: the transcript as stored is the plain one, as the ingest hands it over with the same redaction.
-    assert_eq!(db.replace("s", &plain, &plain, &|t: &str| t.to_owned()).await.unwrap(), 0);
-    assert_eq!(contents(&stored(&raw, "s").await), ["Nothing secret here", format!("Code {SECRET}").as_str()]);
-    assert_eq!(db.replace("s", &plain, &redacted(&plain), &redact).await.unwrap(), 1);
-    assert_eq!(db.replace("s", &plain, &redacted(&plain), &redact).await.unwrap(), 0);
-    assert_eq!(contents(&stored(&raw, "s").await), ["Nothing secret here", "Code [redacted]"]);
+    let history = Arc::new(History::default());
+    history.say("user", "Ship it");
+    history.say("assistant", "Shipping");
+    let ingest = SessionSearchIngest::new(db.clone(), Arc::new(Marked::default()));
+    turn_end(&ingest, &history).await;
+    turn_end(&ingest, &history).await;
+    // The same words again are a message of their own; a restarted process starts where the table stands.
+    history.say("user", "Ship it");
+    turn_end(&SessionSearchIngest::new(db, Arc::new(Marked::default())), &history).await;
+    assert_eq!(contents(&raw).await, ["Ship it", "Shipping", "Ship it"]);
+    assert_eq!(*history.asked.lock().unwrap(), [None, Some(3), Some(3)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn the_row_of_a_message_the_transcript_dropped_is_rewritten_under_a_fresh_random_identity() {
+async fn rows_an_earlier_build_stored_are_replaced_once_when_the_session_is_next_indexed() {
     let pg = TestPg::start().await;
     let (db, raw) = open(&pg).await;
-    let old = vec![say("assistant", &format!("The code is {SECRET}."), 20), say("user", "Next step please", 30)];
-    db.append("s", &old).await.unwrap();
-    let old_ref = stored(&raw, "s").await.into_iter().find(|r| r.content.contains(SECRET)).unwrap().reference;
-    // The transcript was compacted: only the second message is left.
-    let now = vec![old[1].clone()];
-    let redact = |t: &str| t.replace(SECRET, "[redacted]");
-    assert_eq!(db.replace("s", &now, &redacted(&now), &redact).await.unwrap(), 1);
-    let after = stored(&raw, "s").await;
-    assert_eq!(contents(&after), ["The code is [redacted].", "Next step please"]);
-    let kept = &after[0];
-    assert_eq!((kept.ordinal, kept.role.as_str(), kept.ts), (0, "assistant", Some(20)));
-    assert!(is_fresh_id(&kept.reference, "s") && kept.reference != old_ref, "{}", kept.reference);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn a_turn_writes_the_new_rows_only_and_an_unchanged_transcript_writes_nothing() {
-    let pg = TestPg::start().await;
-    let (db, raw) = open(&pg).await;
+    // What 1.5.10 stored: named by place and text, one message twice after a compaction moved it, one not at all.
+    for (reference, ordinal, content) in [("session:s:aa", 0, "second"), ("session:s:bb", 3, "second")] {
+        raw.query(
+            "INSERT INTO session_search.messages (source_ref, session_id, ordinal, role, content) VALUES ($1, 's', $2, 'user', $3)",
+            &[&reference, &ordinal, &content],
+        )
+        .await
+        .expect("an old row");
+    }
+    let history = Arc::new(History::default());
+    history.say("user", "first, which a compaction took out");
+    history.say("user", "second");
     let ingest = SessionSearchIngest::new(db, Arc::new(Marked::default()));
-    let mut transcript = vec![say("user", "Plan the release", 1), say("assistant", "Drafting the plan", 2)];
-    let turn = |messages: &[Value]| IngestSession { id: "s".into(), messages: messages.to_vec(), agent_only: false };
-    ingest.ingest_turn(turn(&transcript));
-    ingest.settle("s").await;
-    let first = stored(&raw, "s").await;
-    assert_eq!(first.iter().map(|r| r.ordinal).collect::<Vec<_>>(), [0, 1]);
-    ingest.ingest_turn(turn(&transcript));
-    ingest.settle("s").await;
-    assert_eq!(stored(&raw, "s").await.len(), 2);
-    transcript.push(json!({ "role": "tool", "content": "tool output" }));
-    transcript.push(say("user", "Ship it", 4));
-    ingest.ingest_turn(turn(&transcript));
-    ingest.settle("s").await;
-    let grown = stored(&raw, "s").await;
-    assert_eq!(contents(&grown), ["Plan the release", "Drafting the plan", "Ship it"]);
-    assert_eq!(grown.iter().map(|r| r.ordinal).collect::<Vec<_>>(), [0, 1, 3], "a row keeps its place in the whole transcript, a tool message leaves a gap");
-    assert_eq!(grown[0].reference, first[0].reference, "earlier rows are not written again");
+    turn_end(&ingest, &history).await;
+    turn_end(&ingest, &history).await;
+    assert_eq!(contents(&raw).await, ["first, which a compaction took out", "second"]);
+    assert_eq!(*history.asked.lock().unwrap(), [None, Some(3)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn a_value_marked_after_rows_were_stored_replaces_them_on_the_next_turn_and_new_rows_are_stored_redacted() {
+async fn a_value_marked_after_rows_were_stored_rebuilds_them_from_the_history() {
     let pg = TestPg::start().await;
     let (db, raw) = open(&pg).await;
     let marked = Arc::new(Marked::default());
     let ingest = SessionSearchIngest::new(db, marked.clone());
-    let mut transcript = vec![say("user", "Finish the sign-up", 1), say("assistant", &format!("The code is {SECRET}"), 2)];
-    let turn = |messages: &[Value]| IngestSession { id: "s".into(), messages: messages.to_vec(), agent_only: false };
-    ingest.ingest_turn(turn(&transcript));
-    ingest.settle("s").await;
-    assert!(contents(&stored(&raw, "s").await).iter().any(|c| c.contains(SECRET)), "stored as it was said before the mark");
-    marked.mark();
-    transcript.push(say("user", &format!("Use {SECRET} again"), 3));
-    ingest.ingest_turn(turn(&transcript));
-    ingest.settle("s").await;
-    let after = stored(&raw, "s").await;
-    assert_eq!(contents(&after), ["Finish the sign-up", "The code is [redacted]", "Use [redacted] again"]);
-    assert!(after.iter().all(|r| !r.content.contains(SECRET)));
+    let history = Arc::new(History::default());
+    history.say("user", "Finish the sign-up");
+    history.say("assistant", &format!("The code is {SECRET}"));
+    turn_end(&ingest, &history).await;
+    *marked.0.lock().unwrap() = Some("v1".to_owned());
+    history.say("user", &format!("Use {SECRET} again"));
+    turn_end(&ingest, &history).await;
+    turn_end(&ingest, &history).await;
+    assert_eq!(contents(&raw).await, ["Finish the sign-up", "The code is [redacted]", "Use [redacted] again"]);
+    assert_eq!(*history.asked.lock().unwrap(), [None, None, Some(5)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-async fn a_rewound_transcript_adds_its_new_rows_and_keeps_the_stored_ones() {
+async fn a_session_with_a_held_back_turn_is_not_stamped_as_backfilled() {
+    use std::sync::atomic::Ordering;
     let pg = TestPg::start().await;
     let (db, raw) = open(&pg).await;
-    let ingest = SessionSearchIngest::new(db, Arc::new(Marked::default()));
-    let turn = |messages: Vec<Value>| IngestSession { id: "s".into(), messages, agent_only: false };
-    ingest.ingest_turn(turn(vec![say("user", "First question", 1), say("assistant", "First answer", 2)]));
-    ingest.settle("s").await;
-    // The history was compacted and the conversation went on: the last stored message is no longer where it was.
-    ingest.ingest_turn(turn(vec![say("user", "Summary of earlier work", 3), say("assistant", "Understood", 4), say("user", "Second question", 5)]));
-    ingest.settle("s").await;
-    assert_eq!(stored(&raw, "s").await.len(), 5, "the rows already stored stay; the compacted transcript's rows are added");
+    let ingest = SessionSearchIngest::new(db.clone(), Arc::new(Marked::default()));
+    let history = Arc::new(History::default());
+    history.say("user", "Ship it");
+    history.held.store(true, Ordering::SeqCst);
+    ingest.backfill(history.as_ref()).await.expect("backfill");
+    assert_eq!(contents(&raw).await, ["Ship it"]);
+    assert!(db.backfill_stamps().await.expect("stamps").is_empty());
+    history.held.store(false, Ordering::SeqCst);
+    ingest.backfill(history.as_ref()).await.expect("again");
+    assert!(db.backfill_stamps().await.expect("stamps").contains_key("s"));
+}
+
+/// A rebuild after a mark takes the value out of every row of the history, a compacted message's too, keeps each row's
+/// order, role and time, and leaves other sessions' rows alone.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
+async fn a_replacement_touches_only_its_session_and_keeps_order_role_and_time() {
+    let pg = TestPg::start().await;
+    let (db, raw) = open(&pg).await;
+    let other = HistoryMessage { iid: "o".into(), ordinal: 1, message: json!({ "role": "user", "content": format!("Theirs {SECRET}"), "ts": 5 }) };
+    db.append("other", &[other]).await.expect("another session");
+    let history = Arc::new(History::default());
+    // The first is one a compaction took out of the model context: only the stored history still has it.
+    for (at, (role, text)) in [("assistant", format!("The code is {SECRET}")), ("user", "Next step".to_owned())].into_iter().enumerate() {
+        let message = json!({ "role": role, "content": text, "ts": 10 * (at + 1) });
+        history.messages.lock().unwrap().push(HistoryMessage { iid: format!("m{at}"), ordinal: at as u64 + 1, message });
+    }
+    let marked = Arc::new(Marked::default());
+    let ingest = SessionSearchIngest::new(db.clone(), marked.clone());
+    turn_end(&ingest, &history).await;
+    *marked.0.lock().unwrap() = Some("v1".to_owned());
+    turn_end(&ingest, &history).await;
+    let rows = raw.query("SELECT session_id, ordinal, role, ts, content FROM session_search.messages ORDER BY session_id, ordinal", &[]).await.expect("rows");
+    let rows: Vec<(String, i32, String, Option<i64>, String)> = rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4))).collect();
+    let row = |session: &str, ordinal, role: &str, ts, content: &str| (session.to_owned(), ordinal, role.to_owned(), Some(ts), content.to_owned());
+    assert_eq!(
+        rows,
+        [row("other", 1, "user", 5, &format!("Theirs {SECRET}")), row("s", 1, "assistant", 10, "The code is [redacted]"), row("s", 2, "user", 20, "Next step"),]
+    );
+    let found = db.search(SECRET, 10).await.expect("search");
+    assert_eq!(found.iter().map(|hit| hit.session_id.as_str()).collect::<Vec<_>>(), ["other"]);
 }

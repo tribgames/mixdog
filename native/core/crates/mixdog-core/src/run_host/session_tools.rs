@@ -139,10 +139,14 @@ pub fn internal_tools(pool: &[Arc<dyn Tool>]) -> Tools {
     tools
 }
 
+pub(super) fn offers_apply_patch(model: &str) -> bool {
+    unused_model_edit_tool_name(model) == "edit"
+}
+
 /// Takes the line-edit note out of `read` for a model offered `apply_patch`, which takes no line numbers. Only for
 /// definitions being given now, never a stored list's.
 pub(super) fn drop_read_line_note(docs: &mut [Value], model: &str) {
-    if unused_model_edit_tool_name(model) != "edit" {
+    if !offers_apply_patch(model) {
         return;
     }
     for doc in docs.iter_mut().filter(|doc| doc.get("name").and_then(Value::as_str) == Some("read")) {
@@ -921,9 +925,8 @@ mod tests {
             assert_eq!(docs[0]["description"].as_str().unwrap().contains(READ_LINE_NOTE), stays, "{model}");
         }
         let roster = super::super::deferred_manifest::build_deferred_tool_manifest(&[("office".to_owned(), String::new())]);
-        let named = |provider: &str, text: &str| super::super::deferred_manifest::name_loader(&json!({ "provider": provider }), text);
-        let openai = named("openai-oauth", &roster);
+        let openai = super::super::deferred_manifest::name_loader("openai-oauth", &roster);
         assert!(!openai.contains("load_tool"));
-        assert_eq!(named("anthropic-oauth", &openai), roster);
+        assert_eq!(super::super::deferred_manifest::name_loader("anthropic-oauth", &openai), roster);
     }
 }

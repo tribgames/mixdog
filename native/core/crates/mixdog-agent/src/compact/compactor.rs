@@ -162,6 +162,8 @@ pub struct CompactorConfig {
     pub sizes: CompactSizes,
     /// The size restored files and skills may fill the rebuilt conversation up to; `None` leaves them the soft target.
     pub restore_ceiling: Option<u64>,
+    /// [`CompactSettings::prompt_rebuilt`].
+    pub prompt_rebuilt: bool,
 }
 
 impl CompactorConfig {
@@ -179,6 +181,7 @@ impl CompactorConfig {
             handoff_token_cap: None,
             sizes: CompactSizes::of(settings.agent_owner),
             restore_ceiling: Some(policy.restore_ceiling()),
+            prompt_rebuilt: settings.prompt_rebuilt,
         };
         Some((policy, config))
     }
@@ -311,6 +314,7 @@ impl FreshCompactor {
             token_calibration: self.config.token_calibration,
             sizes: self.config.sizes,
             restore_ceiling: self.config.restore_ceiling,
+            prompt_rebuilt: self.config.prompt_rebuilt,
             restore_time: time.clone(),
             summary_ends: None,
         }

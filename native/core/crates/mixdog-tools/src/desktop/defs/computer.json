@@ -87,7 +87,7 @@
               "ax",
               "zoom"
             ],
-            "description": "state (default): UI+image; som: +marks; vision: image only; ax: accessibility only; zoom: frame_id+region only (omit window_id/app/screen). Element line: #mark [ref] Role \"name\" [value= state= source=(non-UIA) disabled focused] @x,y,width,height actions. OCR: \"text\" @x,y,width,height line=N."
+            "description": "state (default): UI+image; som: +marks; vision: image only; ax: accessibility only; zoom: frame_id+region only (omit window_id/app/screen)."
           },
           "frame_id": {
             "type": "string",

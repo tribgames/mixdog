@@ -407,6 +407,15 @@ impl SqliteStore {
         self.with_of(&levels(lineage), |c| counted(c, lineage, |c| turn_messages_on(c, lineage, cut, turns)))
     }
 
+    /// The turns of `session` that have not ended.
+    pub fn running_turns_on_lane(&self, _lane: &InLane<InteractiveIo>, session: &str) -> Result<Vec<String>, DbError> {
+        self.with_of(&[session], |c| {
+            let mut stmt = c.prepare_cached("SELECT rid FROM turns WHERE session = ?1 AND phase = 'started' AND superseded_rev IS NULL")?;
+            let turns = stmt.query_map([session], |r| r.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+            Ok(turns)
+        })
+    }
+
     /// The history revision the index holds the rows of `lineage`'s thread at: the one its pages are of.
     pub fn history_rev_on_lane(&self, _lane: &InLane<InteractiveIo>, lineage: &[LineageLevel]) -> Result<u64, DbError> {
         self.with_of(&levels(lineage), |c| counted(c, lineage, |c| Ok(history_rev_on(c, lineage)?)))

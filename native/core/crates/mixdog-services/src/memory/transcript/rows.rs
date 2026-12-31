@@ -82,7 +82,12 @@ pub fn transcript_row_from_line(parsed: &Value, now_ms: f64) -> Option<Transcrip
         Some("assistant") => "assistant",
         _ => return None,
     };
-    let shaped = serde_json::json!({"role": role, "content": message.and_then(|m| m.get("content"))});
+    // Who wrote the line, as its writer marked it; a line without the marks is judged by its text.
+    let shaped = serde_json::json!({
+        "role": role,
+        "content": message.and_then(|m| m.get("content")),
+        "meta": { "source": parsed.get("source"), "transcript": { "typed": parsed.get("typed") } },
+    });
     if should_exclude_ingest_message(&shaped) {
         return None;
     }

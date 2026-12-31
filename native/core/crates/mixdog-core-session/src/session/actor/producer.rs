@@ -129,6 +129,17 @@ fn steer_row_body(input: &SteerInput, stage: DrainStage, now_ms: i64) -> Option<
     Some(row)
 }
 
+/// What storing `record` owes the watched transcript: a message taken into a turn under way has no other way to reach
+/// it (the turn writes only its own prompt and the replies). Whether memory keeps it is read off its line, as a turn's
+/// prompt is.
+pub(super) fn transcribed(record: &Record) -> Vec<Effect> {
+    let Record::Item(ItemRecord { body: Slot::Inline(body), .. }) = record else { return Vec::new() };
+    if mixdog_protocol::message_class::meta_source(body) != Some("steering") {
+        return Vec::new();
+    }
+    vec![Effect::Transcribe { row: body.clone() }]
+}
+
 fn cut_gone_card(body: &mut Value, card: Option<String>, exists: impl FnOnce(&str) -> bool) {
     if let Some(card) = card
         && !exists(&card)
@@ -527,8 +538,8 @@ impl SessionActor {
                 let record = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, unset, ..Default::default() }) });
                 self.accept_record(record, Class::Normal, Display::None, Vec::new(), vec![Effect::ItemAck(ack)]);
             }
-            ProducerMsg::Compacted { turn, compaction, header, ack } => {
-                self.accept_compacted(turn, compaction, header, ack);
+            ProducerMsg::Compacted { turn, compaction, header, pass, ack } => {
+                self.accept_compacted(turn, compaction, header, pass, ack);
             }
             ProducerMsg::ContextRewound { turn, replacement, unchanged, ack } => {
                 if !self.active(&turn) {
@@ -576,6 +587,9 @@ impl SessionActor {
                     return;
                 };
                 let cut = window.iter().position(|row| row.ordinal.is_some_and(|o| o >= ordinal));
+                if let Some(run) = &self.run {
+                    run.notice.take();
+                }
                 // A hidden prompt with no shown row after it takes no row from the screen: Node's store never held one, so its
                 // rows are not replaced (no `structureRevision`).
                 let note = cut.map(|cut| self.history_reset(HistoryResetReason::Rewind, self.before_rewind(cut)));
@@ -592,6 +606,13 @@ impl SessionActor {
                 // An external agent's session may already hold the rewound prompt.
                 if let Some(reset) = self.agent_session_reset() {
                     trailing.push(reset);
+                }
+                // A compaction the turn made leaves with it.
+                if let Some(before) = self.run.as_ref().and_then(|run| run.before_compaction.clone()) {
+                    // A figure still waiting for its write is of the context that leaves.
+                    self.save_usage();
+                    let change = super::super::usage_books::uncount_compactions(&before, &self.projected.header);
+                    trailing.push(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }));
                 }
                 // The rewind and the loop the run's own turn opened, which leaves with that turn, are one unit.
                 self.outbox.begin_unit(false);
@@ -648,6 +669,7 @@ impl SessionActor {
         turn: TurnId,
         compaction: super::super::run::Compaction,
         header: Option<super::super::run::DeferredHeader>,
+        pass: Option<Box<mixdog_agent::env::CompactPass>>,
         ack: oneshot::Sender<Result<(), RunError>>,
     ) {
         // An empty turn id is no turn: a manual compaction's commit (`commit_compaction`).
@@ -658,7 +680,20 @@ impl SessionActor {
         self.transcript_rewritten = true;
         // Older debounced usage updates must land before the compaction's header reset so run settlement cannot restore stale token counts.
         self.save_usage();
-        // The reset, the replacement and the header are one unit: a manual commit refused for a failed save leaves
+        let kept = |item: &str| compaction.replacement.iter().find(|(iid, _)| iid.as_str() == item).cloned();
+        let ack = match self.run.as_ref().filter(|run| run.turn == turn) {
+            Some(run) => Effect::RunCompacted(Box::new(super::super::outbox::RunCompacted {
+                turn: turn.clone(),
+                last: run.last_model.as_ref().and_then(|last| kept(last.iid.as_str())),
+                input: kept(run.input_item.as_str()).map(|(_, body)| body),
+                before: self.projected.header.clone(),
+                own_pass: pass.is_some(),
+                ack,
+            })),
+            // A manual compaction's commit awaits its save (`commitCompaction`): a failed save fails it, as a close's mark.
+            None => Effect::MarkAck(ack),
+        };
+        // The reset, the replacement and the header are one unit: a commit refused for a failed save leaves
         // none of them to be written later.
         self.outbox.begin_unit(false);
         // A compaction that changed the context drops the provider continuation
@@ -667,10 +702,9 @@ impl SessionActor {
             self.accept_record(reset, Class::Normal, Display::None, Vec::new(), Vec::new());
         }
         // A caller that states the header (the manual compaction's `compactionRecord`) writes it with
-        // the compaction, `compactCount` included (`compaction-runner.mjs:505`). The pre-send pass states
-        // none: its count is the telemetry's (`rememberCompactTelemetry`, `compact-policy.mjs:877`), written
-        // once by the pass's own `pass_change`.
-        let cid = new_id();
+        // the compaction, `compactCount` included (`compaction-runner.mjs:505`). A run's compaction is counted here, with its
+        // time and context reading: a turn started after a crash would compact again what holds none.
+        let (cid, at) = (new_id(), compaction.at);
         // An agent-mode session compacts silently: no divider, live or in its archive (`divider = !isAgentModeSession`,
         // `compaction-archive-capture.mjs:798`; `ask-turn-loop-options.mjs:202`). A compaction the session tool
         // scheduled runs after the turn with no host listening (`session.compact()`, `compaction-gate.mjs`): it shows
@@ -679,7 +713,7 @@ impl SessionActor {
         let shown_live = !silent && !(turn.as_str().is_empty() && self.after_compaction.is_some());
         // The divider shows live where the compaction happened (`compactionDivider`), as it reads from its record:
         // the divider alone.
-        let divider = super::super::transcript::divider_item(&cid, Some(compaction.at));
+        let divider = super::super::transcript::divider_item(&cid, Some(at));
         let note = Note::new(
             "item/completed",
             &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item: divider.clone(), room_view: None, texts: Vec::new() },
@@ -688,7 +722,7 @@ impl SessionActor {
             cid: id(&cid),
             summary_iid: None,
             op: None,
-            at: Some(compaction.at),
+            at: Some(at),
             dropped_count: Some(compaction.dropped_count),
             dropped: compaction.dropped.map(|d| CompactedDropped { message_ids: d.message_ids, call_ids: d.call_ids }),
             silent: silent.then_some(true),
@@ -697,30 +731,42 @@ impl SessionActor {
         // The header is computed after the replacement is in, as Node stamps `committedAt` after the transcript and
         // provider-state mutations (`compaction-runner.mjs:695-749`); its record follows the compaction's, and the
         // caller's ack rides the last record, so the header is durable when the commit answers.
-        // A turn's compaction owes its session's rebuilt prompt a fold: marked in the compaction's unit (merged into
-        // any caller-supplied header change), so the rewritten history is never stored without it, and cleared by the
+        // A turn's compaction owes its session's rebuilt prompt a fold: marked in the compaction's unit, so the rewritten history is never stored without it, and cleared by the
         // fold the run takes next. A turn that ends or a process that stops in between leaves it to the next turn start.
         let folds = self.projected.header.get("promptIdentity").is_some_and(Value::is_object);
-        let header: Option<super::super::run::DeferredHeader> = match header {
-            Some(header) if !turn.as_str().is_empty() && folds => Some(Box::new(move |current| {
-                let mut change = header(current);
-                change.set.entry("compactionFoldPending".to_owned()).or_insert(Value::Bool(true));
-                change
-            })),
-            Some(header) => Some(header),
-            None => folds.then(|| -> super::super::run::DeferredHeader {
-                Box::new(|_| HeaderChange { set: [("compactionFoldPending".to_owned(), Value::Bool(true))].into_iter().collect(), ..Default::default() })
-            }),
-        };
-        // A manual compaction's commit awaits its save (`commitCompaction`): a failed save fails it, as a close's mark.
-        let ack = if turn.as_str().is_empty() { Effect::MarkAck(ack) } else { Effect::ItemAck(ack) };
-        let (compaction_ack, header_ack) = if header.is_some() { (Vec::new(), vec![ack]) } else { (vec![ack], Vec::new()) };
+        // A prompt that is never rebuilt says nothing of what the notices the compaction took had told.
+        if !folds {
+            for change in super::super::reminders::retell_notices(&self.projected.header).collect::<Vec<_>>() {
+                self.accept_record(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Normal, Display::None, Vec::new(), Vec::new());
+            }
+        }
+        let of_run = !turn.as_str().is_empty();
+        let (compaction_ack, header_ack) = if of_run || header.is_some() { (Vec::new(), vec![ack]) } else { (vec![ack], Vec::new()) };
         let (display, notes) = if shown_live { (Display::Items(vec![Shown::Item(divider)]), vec![note]) } else { (Display::None, Vec::new()) };
         self.accept_record(record, Class::Normal, display, notes, compaction_ack);
-        if let Some(header) = header {
-            let change = header(&self.projected.header);
+        let stated = header.map(|header| header(&self.projected.header));
+        let change = if of_run { Some(self.run_compaction_change(at, pass.as_deref(), stated, folds)) } else { stated };
+        if let Some(change) = change {
             self.accept_record(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Normal, Display::None, Vec::new(), header_ack);
         }
         self.outbox.end_unit();
+    }
+
+    /// What a run's compaction writes into the header with its rows: its count, time and context reading, what its caller
+    /// states, and the prompt's fold it owes.
+    fn run_compaction_change(&self, at: i64, pass: Option<&mixdog_agent::env::CompactPass>, stated: Option<HeaderChange>, folds: bool) -> HeaderChange {
+        let header = &self.projected.header;
+        let books = pass.and_then(|pass| Some((pass, self.deps.compaction.books(&self.id, header)?)));
+        let mut change = books.and_then(|(pass, books)| super::super::usage_books::pass_change(header, pass, &books, at as f64)).unwrap_or_default();
+        super::super::usage_books::count_compaction(header, &mut change, at, pass.is_none());
+        if let Some(stated) = stated {
+            change.set.extend(stated.set);
+            change.unset.extend(stated.unset);
+            change.patch.extend(stated.patch);
+        }
+        if folds {
+            change.set.insert("compactionFoldPending".to_owned(), Value::Bool(true));
+        }
+        change
     }
 }

@@ -29,7 +29,7 @@ use crate::memory::error::{MemoryError, Result};
 use crate::memory::ingest::embed_flush::RawEmbedFlush;
 use crate::memory::ingest::ordinals::{OrdinalStore, PriorMatcher, SessionState, identity_hash};
 use crate::memory::ingest_shape::{
-    normalize_ingest_role, raw_ts, session_message_content_for_ingest, should_exclude_ingest_message, stable_session_source_ref, truthy,
+    normalize_ingest_role, raw_ts, row_time_ms, session_message_content_for_ingest, should_exclude_ingest_message, stable_session_source_ref, truthy,
 };
 use crate::memory::pg::db::Db;
 use crate::memory::project::resolve_project_scope;
@@ -88,7 +88,6 @@ struct Prepared {
     content: String,
     occurrence: u64,
     index: usize,
-    untimestamped: bool,
 }
 
 /// A usable original timestamp: a finite number or a non-blank string.
@@ -149,28 +148,12 @@ fn assign_occurrences(session_id: &str, messages: &[Value], start: f64, state: &
         snapshot.push((snapshot_key, occurrence));
         if index as f64 >= start {
             considered += 1;
-            prepared.push(Prepared { role, raw_content, content, occurrence, index, untimestamped });
+            prepared.push(Prepared { role, raw_content, content, occurrence, index });
         }
     }
     state.snapshot = snapshot;
     state.seeded = true;
     (prepared, considered)
-}
-
-/// `parseTsToMs`: seconds or milliseconds as a number, or a date string; the
-/// collection time when it cannot be read.
-fn parse_ts_to_ms(value: Option<&Value>, fallback_ms: i64) -> i64 {
-    match value {
-        Some(Value::Number(n)) => {
-            let n = n.as_f64().unwrap_or(0.0);
-            (if n < 1e12 { n * 1000.0 } else { n }) as i64
-        }
-        Some(other) => {
-            let parsed = mixdog_js::time::date_parse(&value_to_string(other));
-            if parsed.is_finite() { parsed as i64 } else { fallback_ms }
-        }
-        None => fallback_ms,
-    }
 }
 
 impl SessionIngest {
@@ -305,7 +288,7 @@ impl SessionIngest {
         for row in prepared {
             let message = &messages[row.index];
             let fallback = now - (messages.len() - row.index) as i64;
-            let (ts_ms, time_source) = if row.untimestamped { (fallback, "collected") } else { (parse_ts_to_ms(raw_ts(message), now), "recorded") };
+            let (ts_ms, time_source) = row_time_ms(message).map_or((fallback, "collected"), |at| (at, "recorded"));
             // The transcript watcher stores every session's own file: an occurrence it holds is not stored a second time.
             let held: i64 = client.query_one(TRANSCRIPT_HELD_SQL, &[&session_id, &row.role, &row.raw_content]).await?.get(0);
             if held > row.occurrence as i64 {

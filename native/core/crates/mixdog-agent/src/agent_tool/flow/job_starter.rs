@@ -15,7 +15,6 @@ use super::reconcile::JobHandle;
 use super::result::WorkerResult;
 use super::seams::Admission;
 use super::seams::TaskStarts;
-use super::seams::TurnSessions;
 use super::world::SpawnContext;
 use crate::agent_tool::board::CancelNotice;
 use crate::agent_tool::board::JobBoard;
@@ -75,7 +74,6 @@ type StartedJob = (Arc<JobHandle>, tokio::sync::oneshot::Sender<bool>, Option<mi
 pub struct JobStarter {
     board: JobBoard,
     sessions: Arc<dyn Sessions>,
-    turns: Arc<dyn TurnSessions>,
     admission: Arc<dyn Admission>,
     starts: Arc<dyn TaskStarts>,
     status_changed: Arc<dyn Fn() + Send + Sync>,
@@ -169,12 +167,11 @@ impl JobStarter {
     pub fn new(
         board: JobBoard,
         sessions: Arc<dyn Sessions>,
-        turns: Arc<dyn TurnSessions>,
         admission: Arc<dyn Admission>,
         starts: Arc<dyn TaskStarts>,
         status_changed: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        Self { board, sessions, turns, admission, starts, status_changed }
+        Self { board, sessions, admission, starts, status_changed }
     }
 
     pub fn board(&self) -> JobBoard {
@@ -353,14 +350,6 @@ impl JobStarter {
             )?
         };
         let job = handle.get().cloned().ok_or_else(|| "agent job did not start".to_owned())?;
-        let turns = self.turns.clone();
-        self.board.set_report_appendix(
-            &id,
-            Arc::new(move |current: Option<&str>| match current.filter(|s| !s.is_empty()).map(str::to_owned).or_else(|| session.clone()) {
-                Some(session) => turns.not_done_report(&session),
-                None => String::new(),
-            }),
-        );
         self.board.set_hop(&id, context.hop.as_ref().and_then(|h| h.as_u64()).map_or(0, |h| u32::try_from(h).unwrap_or(u32::MAX)));
         if let Some(call) = non_empty(&context.tool_call_id) {
             self.starts.record(&call, &id);

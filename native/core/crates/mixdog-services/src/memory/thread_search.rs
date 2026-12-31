@@ -107,7 +107,7 @@ mod tests {
     async fn service_over(pg: &TestPg, sessions: &[(&str, Vec<Value>)]) -> std::sync::Arc<ThreadSearchService> {
         let db = SessionSearchDb::open(pg.db(Schema::SessionSearch).await).await.unwrap();
         for (session, rows) in sessions {
-            db.append(session, rows).await.unwrap();
+            db.append(session, &crate::memory::tests::session_search::held(rows)).await.unwrap();
         }
         ThreadSearchService::new(crate::memory::access::MemoryAccess::over(db.db().clone()))
     }

@@ -52,13 +52,14 @@ async fn approval_ids_increase_across_a_reopen() {
     let ids = mixdog_core_base::approvals::StoreApprovalIds::open(open()).await.expect("ids");
     assert!(ids.next().await.expect("id").0 > b.0);
 }
-/// A completed turn reaches the search writer as its session and model context, agent-only when
+/// A completed turn reaches the search writer as its session and stored messages, agent-only when
 /// the header says so (`isAgentOnlySession`).
 #[test]
 fn a_turn_reaches_session_search_with_its_visibility() {
     let id = ThreadId::from("sess_1");
     let header = |value: Value| value.as_object().cloned().expect("a header");
-    let messages = vec![json!({ "role": "user", "content": "hi" })];
+    let message = json!({ "role": "user", "content": "hi" });
+    let messages = vec![mixdog_services::memory::session_search::db::HistoryMessage { iid: "u".into(), ordinal: 1, message }];
     let ordinary = super::store::search_session(&id, &header(json!({ "id": "sess_1" })), messages.clone());
     assert_eq!((ordinary.id.as_str(), ordinary.agent_only, ordinary.messages.len()), ("sess_1", false, 1));
     let hidden = super::store::search_session(&id, &header(json!({ "id": "sess_1", "visibility": "agent-only" })), messages);

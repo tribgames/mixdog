@@ -921,6 +921,16 @@ mod unloading {
         gates: Arc<dyn FeatureDenied>,
         pool: Vec<Arc<dyn Tool>>,
     ) -> Arc<LeadSurfaceHost> {
+        host_over_messages(store, prompt, gates, pool, Arc::new(NoMessages))
+    }
+
+    fn host_over_messages(
+        store: Arc<dyn ThreadState>,
+        prompt: Arc<dyn PromptRebuild>,
+        gates: Arc<dyn FeatureDenied>,
+        pool: Vec<Arc<dyn Tool>>,
+        messages: Arc<dyn ThreadMessages>,
+    ) -> Arc<LeadSurfaceHost> {
         let sources = SurfaceSources {
             mode: "lead".into(),
             pool,
@@ -939,7 +949,7 @@ mod unloading {
             clock: Arc::new(Now),
             sent_prefix: Arc::new(crate::run_host::sent_list::ByLastSend(Arc::new(Now))),
             threads: store,
-            messages: Arc::new(NoMessages),
+            messages,
             live: Arc::new(NoneLive),
             workflow: Arc::new(PlainWorkflow),
             config_revision: Arc::new(|| 1),

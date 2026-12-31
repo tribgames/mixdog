@@ -1,8 +1,9 @@
 //! The stored history a turn starts from and reloads, and the rows' conversions to messages.
 
 use super::super::deferred_manifest::name_loader;
-use super::super::tool_surface::unused_model_edit_tool_name;
+use super::super::session_tools::offers_apply_patch;
 use super::*;
+use mixdog_core_domains::domains::instructions::shared_rule_body;
 use mixdog_core_prompt::prompt::blocks::{BASE_KEY, STABLE_KEY};
 use mixdog_tools::policy::surface::loader_unnamed;
 
@@ -107,8 +108,10 @@ pub(crate) fn system_messages(header: &mixdog_store::schema::record::Header) -> 
     messages
 }
 
-const EDIT_RULE: &str = "# Edit Authoring\n\n- Author files with `edit`.";
-const PATCH_RULE: &str = "# Patch Authoring\n\n- Author files with `apply_patch`.";
+static EDIT_RULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| shared_rule_body(include_str!("../../../../../../../src/rules/shared/62-edit-authoring.md")));
+static PATCH_RULE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| shared_rule_body(include_str!("../../../../../../../src/rules/shared/64-patch-authoring.md")));
 const SKILL_LOAD: &str = "schema is missing, load it with `load_tool` instead of reloading the skill.";
 const SKILL_LOAD_UNNAMED: &str = "schema is missing, load it instead of reloading the skill.";
 
@@ -118,7 +121,7 @@ const SKILL_LOAD_UNNAMED: &str = "schema is missing, load it instead of reloadin
 fn name_for_route(header: &mixdog_store::schema::record::Header, messages: &mut [AgentMessage]) {
     let text = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default();
     let (model, provider, base) = (text("model"), text("provider"), text(BASE_KEY));
-    let (own, other) = if unused_model_edit_tool_name(model) == "edit" { (PATCH_RULE, EDIT_RULE) } else { (EDIT_RULE, PATCH_RULE) };
+    let (own, other) = if offers_apply_patch(model) { (&*PATCH_RULE, &*EDIT_RULE) } else { (&*EDIT_RULE, &*PATCH_RULE) };
     // A base that holds both quotes one of them in the user's own rules.
     if model.is_empty() || !base.contains(other) || base.contains(own) {
         return;
@@ -126,7 +129,7 @@ fn name_for_route(header: &mixdog_store::schema::record::Header, messages: &mut 
     let (from, to) = if loader_unnamed(provider) { (SKILL_LOAD, SKILL_LOAD_UNNAMED) } else { (SKILL_LOAD_UNNAMED, SKILL_LOAD) };
     messages[0].message.content = Content::Text(base.replacen(other, own, 1).replacen(from, to, 1).into());
     if let Some(stable) = header.get(STABLE_KEY).and_then(Value::as_str) {
-        messages[1].message.content = Content::Text(name_loader(&json!({ "provider": provider }), stable).into());
+        messages[1].message.content = Content::Text(name_loader(provider, stable).into());
     }
 }
 

@@ -199,7 +199,7 @@ pub fn workflow_meta(summary: &Value) -> Value {
     })
 }
 
-fn workflow_ref(workflow: &Value) -> Value {
+pub(super) fn workflow_ref(workflow: &Value) -> Value {
     let id = trimmed(workflow.get("id"));
     if id.is_empty() {
         return Value::Null;

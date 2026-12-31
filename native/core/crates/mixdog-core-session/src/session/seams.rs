@@ -125,11 +125,11 @@ pub struct HeadRead(pub Box<dyn Any + Send>);
 /// Store-private result of open job J2 (window rows, open sets, checkpoint-state blob).
 pub struct WindowRead(pub Box<dyn Any + Send>);
 
-/// Today's `ingestSessionTurn` (`session-search-ingest.mjs:121`): the session-search copy of a
-/// completed turn's transcript, after its terminal record is durable.
+/// Today's `ingestSessionTurn` (`session-search-ingest.mjs:121`): the session-search copy of what
+/// a session stored, after a turn's terminal record is durable.
 pub trait TurnIngest: Send + Sync + 'static {
-    /// Fire-and-forget; never fails the caller. `messages` is the model context.
-    fn ingest_turn(&self, id: &ThreadId, header: &Header, messages: Vec<Value>);
+    /// Fire-and-forget; never fails the caller.
+    fn ingest_turn(&self, id: &ThreadId);
 }
 
 /// A session's stored metadata as today's `readStoredSessionMetadata` gives it

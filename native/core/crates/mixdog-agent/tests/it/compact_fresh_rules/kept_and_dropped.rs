@@ -79,8 +79,8 @@ async fn older_tool_work_is_cut_as_whole_groups_newest_kept_and_the_cut_is_named
     assert_eq!(newest.text(), "data ".repeat(600), "the newest result is verbatim");
     let note = out.iter().find(|m| m.source == Some(Source::CompactExecutionRecovery)).expect("a recovery note");
     let text = note.text();
-    assert!(text.contains("available at <DATA>/tool-results/s/") && text.contains("(sha256:"), "{text}");
-    assert!(text.contains("Do not repeat those calls"));
+    assert!(text.contains("details from <DATA>/tool-results/s/") && !text.contains("sha256"), "{text}");
+    assert!(text.contains("Do not repeat archived calls."));
     assert!(out.iter().any(|m| m.text() == "do the long job"), "the request those calls served stays");
 }
 
@@ -210,4 +210,201 @@ async fn nothing_is_cut_that_no_archive_holds() {
     let messages = vec![AgentMessage::user(long.as_str()), AgentMessage::assistant(long.as_str(), Vec::new()), AgentMessage::user("now read them again")];
     let out = fresh_context_compact_messages(&ctx, &messages, 60_000, &options(&valid_summary("logs"))).await.unwrap().messages;
     assert_eq!(texts(&out)[2..], [long, "now read them again".to_owned()]);
+}
+
+/// `messages` as the store gives them back.
+fn stored(messages: &[AgentMessage]) -> Vec<AgentMessage> {
+    use mixdog_agent::message_row::{message_of, row_of};
+    messages.iter().map(|m| message_of(&row_of(m)).expect("the row decodes")).collect()
+}
+
+/// A disk that keeps every archive by its content.
+#[derive(Default)]
+struct Files(Mutex<std::collections::HashMap<String, String>>);
+
+#[async_trait]
+impl mixdog_agent::offload::ArtifactStore for Files {
+    async fn persist(&self, content: &str) -> Option<mixdog_agent::offload::Artifact> {
+        let artifact = self.preview(content).await?;
+        self.0.lock().unwrap().insert(artifact.path.clone(), content.to_owned());
+        Some(artifact)
+    }
+    async fn preview(&self, content: &str) -> Option<mixdog_agent::offload::Artifact> {
+        PreviewArchive { session: "s".into() }.preview(content).await
+    }
+}
+
+impl Files {
+    /// Everything `archivedMessage` lines lead to from the file `path`.
+    fn reached_from(&self, path: &str) -> String {
+        let files = self.0.lock().unwrap();
+        let (mut open, mut seen, mut text) = (vec![path.to_owned()], HashSet::new(), String::new());
+        while let Some(path) = open.pop() {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            for line in files.get(&path).unwrap_or_else(|| panic!("no file {path}")).lines() {
+                let row: Value = serde_json::from_str(line).expect("a JSON line");
+                open.extend(row["archivedMessage"]["path"].as_str().map(str::to_owned));
+                text.push_str(line);
+            }
+        }
+        text
+    }
+}
+
+/// The path the archive note names, its wording checked.
+fn noted_path(messages: &[AgentMessage]) -> String {
+    let notes: Vec<String> = messages.iter().filter(|m| m.source == Some(Source::CompactExecutionRecovery)).map(AgentMessage::text).collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let lead = "<system-reminder>\nDo not repeat archived calls. Read only missing details from ";
+    let end = " (JSONL, line N+1 = message N); follow `archivedMessage` paths.\n</system-reminder>";
+    notes[0].strip_prefix(lead).and_then(|note| note.strip_suffix(end)).unwrap_or_else(|| panic!("{}", notes[0])).to_owned()
+}
+
+/// Defect caught: a compaction that left no step out wrote no note, so only its summary named its archive, and the next one
+/// lost the way to what it had dropped. From the newest note every earlier archive is reached, also the one a note of 1.5.10
+/// names, and the lines of the messages keep their numbers.
+#[tokio::test]
+async fn every_earlier_archive_is_reached_from_the_newest_note() {
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let files = Files::default();
+    let ctx =
+        FreshContext { tail: TailContext { meter: &meter, rows: &Rows, archive: &files, redactor: &NoRedaction, preview: false }, attachments: &NoAttachments };
+    let of_1_5_10 = "<DATA>/tool-results/s/of-1-5-10.txt";
+    for (path, text) in
+        [(of_1_5_10, "dropped by 1.5.10"), ("<DATA>/tool-results/s/older.txt", "dropped before"), ("<DATA>/tool-results/s/oldest.txt", "dropped first")]
+    {
+        files.0.lock().unwrap().insert(path.to_owned(), format!("{{\"content\":\"{text}\"}}\n"));
+    }
+    let old_note = format!(
+        "<system-reminder>\nSome execution history was omitted or shortened. Do not repeat those calls: the originals are available at {of_1_5_10} (sha256:00). It is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read there only what is missing.\nEarlier dumps (older first): <DATA>/tool-results/s/oldest.txt | <DATA>/tool-results/s/older.txt\n</system-reminder>"
+    );
+    let mut messages = vec![AgentMessage::sourced(Source::CompactExecutionRecovery, old_note)];
+    for pass in 0..6 {
+        messages.push(AgentMessage::user(format!("please do part {pass} of the work")));
+        messages.push(AgentMessage::assistant(format!("reply only pass {pass} had"), Vec::new()));
+        // Every other pass has nothing to leave out but the replies.
+        if pass % 2 == 1 {
+            messages.extend(group(&format!("old{pass}"), &"data ".repeat(2_000)));
+        }
+        messages.push(AgentMessage::user(format!("now check part {pass} once more")));
+        messages.extend(group(&format!("new{pass}"), "ok"));
+        messages.push(AgentMessage::assistant("done", Vec::new()));
+        let out = fresh_context_compact_messages(&ctx, &messages, 50_000, &options(&valid_summary("forgets"))).await.unwrap().messages;
+        messages = stored(&out);
+    }
+    let path = noted_path(&messages);
+    let reached = files.reached_from(&path);
+    for pass in 0..6 {
+        assert!(reached.contains(&format!("reply only pass {pass} had")), "pass {pass}");
+    }
+    for text in ["dropped by 1.5.10", "dropped before", "dropped first"] {
+        assert!(reached.contains(text), "{text}");
+    }
+    let dump = files.0.lock().unwrap()[&path].clone();
+    let first: Value = serde_json::from_str(dump.lines().next().unwrap()).unwrap();
+    assert!(first["role"].is_string(), "line 1 is message 0: {first}");
+    let last: Value = serde_json::from_str(dump.lines().last().unwrap()).unwrap();
+    assert!(last["archivedMessage"]["path"].is_string(), "{last}");
+}
+
+/// Defect caught: a steered message answered long ago still said "answer this first" after every compaction. Only the one no
+/// reply follows yet says it, and once dropped it stays dropped when the reply itself is gone.
+#[tokio::test]
+async fn only_a_steered_message_that_waits_for_an_answer_says_so_after_a_compaction() {
+    fresh!(_meter, ctx, &NoAttachments);
+    let steer = |text: &str| {
+        let mut m = AgentMessage::sourced(Source::Steering, text);
+        m.typed = true;
+        m
+    };
+    let sent = |messages: &[AgentMessage], text: &str| {
+        let wire = mixdog_agent::project::project_for_wire(messages);
+        let found: Vec<String> = wire
+            .iter()
+            .filter_map(|m| match &m.content {
+                Content::Text(sent) if sent.ends_with(text) => Some(sent.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found.len(), 1, "{text}: {found:?}");
+        found[0].clone()
+    };
+    let noted = |text: &str| format!("{}\n{text}", mixdog_agent::project::STEERING_NOTE);
+    let mut messages = vec![AgentMessage::user("do the long job")];
+    messages.extend(group("a", "one"));
+    messages.push(steer("what is the status?"));
+    let mut answered = group("b", "two");
+    answered[0].message.content = Content::Text("Half of it is done.".to_owned().into());
+    messages.extend(answered);
+    messages.push(steer("use the other file"));
+    messages.extend(group("c", "three"));
+    let messages = stored(&messages);
+    let before = messages.clone();
+
+    let opts = FreshOptions { active_turn: true, ..options(&valid_summary("job")) };
+    let out = stored(&fresh_context_compact_messages(&ctx, &messages, 50_000, &opts).await.unwrap().messages);
+    assert_eq!(sent(&messages, "what is the status?"), noted("what is the status?"), "what was sent is not touched");
+    assert_eq!(messages, before);
+    assert_eq!(sent(&out, "what is the status?"), "what is the status?");
+    assert_eq!(sent(&out, "use the other file"), noted("use the other file"));
+
+    // The reply that answered the first is gone by now, and the second is answered.
+    let mut later: Vec<AgentMessage> = out.into_iter().filter(|m| m.text() != "Half of it is done.").collect();
+    assert_eq!(sent(&later, "what is the status?"), "what is the status?");
+    later.push(AgentMessage::assistant("Using it.", Vec::new()));
+    later.push(AgentMessage::user("good"));
+    let again = stored(&fresh_context_compact_messages(&ctx, &later, 50_000, &options(&valid_summary("job"))).await.unwrap().messages);
+    for text in ["what is the status?", "use the other file"] {
+        assert_eq!(sent(&again, text), text);
+    }
+}
+
+/// The index tells the files and their places and the commits, no search and no other name, in its own small size; a preview
+/// measures the same one.
+#[tokio::test]
+async fn the_index_names_files_and_commits_alone_and_is_small() {
+    use mixdog_agent::compact::file_restore::IndexOnlyFileRestorer;
+    use mixdog_agent::compact::fresh::fresh_context_compact_messages_with_file_restore;
+    fresh!(meter, ctx, &NoAttachments);
+    let step = |id: String, name: &str, arguments: Value, result: &str| -> [AgentMessage; 2] {
+        [AgentMessage::assistant(String::new(), vec![call(&id, name, arguments)]), AgentMessage::tool_text(&id, result, ToolKind::Normal)]
+    };
+    let mut messages = vec![AgentMessage::user("go on")];
+    messages.extend(step("git".into(), "shell", json!({ "command": "git log --oneline -n 1" }), "913409ddfa fix(prompt): a change"));
+    for n in 0..30 {
+        let path = format!("native/core/crates/mixdog-agent/src/compact/some_long_module_name_{n}.rs");
+        messages.extend(step(format!("s{n}"), "grep", json!({ "pattern": format!("needle_{n}"), "path": "src" }), &format!("src/hit_{n}.rs:3:needle_{n}")));
+        messages.extend(step(format!("r{n}"), "read", json!({ "file_path": path }), "1\tx"));
+        messages.extend(step(format!("x{n}"), "shell", json!({ "command": format!("cargo test task_agent_{n} branch/of-work-{n}") }), &"row ".repeat(900)));
+    }
+    messages.extend(step(
+        "e".into(),
+        "edit",
+        json!({ "file_path": "src/edited.rs", "old_string": "a", "new_string": "b" }),
+        "Updated src/edited.rs (1 replacement)",
+    ));
+    messages.extend(step("last".into(), "shell", json!({ "command": "ls" }), "ok"));
+    let restorer = IndexOnlyFileRestorer::new("/work".into());
+    let index = async |messages: &[AgentMessage], preview: bool| {
+        let opts = FreshOptions { preview, ..options(&valid_summary("all")) };
+        let out = fresh_context_compact_messages_with_file_restore(&ctx, messages, 60_000, &opts, Some(&restorer)).await.unwrap().messages;
+        let row = out.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("the index").clone();
+        (row, stored(&out))
+    };
+    let (row, out) = index(&messages, false).await;
+    let text = row.text();
+    println!("{} tokens\n{text}", meter.message(&row));
+    assert!(meter.message(&row) <= 350, "{text}");
+    assert!(text.contains("Modified files:\n- `src/edited.rs` @") && text.contains("some_long_module_name_29.rs` @"), "{text}");
+    assert!(text.contains("913409ddfa"), "{text}");
+    for left_out in ["Completed searches", "needle_", "task_agent_", "of-work"] {
+        assert!(!text.contains(left_out), "{left_out}: {text}");
+    }
+    assert_eq!(index(&messages, true).await.0.text(), text, "a preview measures what is sent");
+    // Right after it the next one still knows them.
+    let again = index(&out, false).await.0.text();
+    assert!(again.contains("- `src/edited.rs`") && again.contains("913409ddfa"), "{again}");
 }

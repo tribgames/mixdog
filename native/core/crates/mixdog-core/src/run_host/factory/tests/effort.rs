@@ -406,7 +406,7 @@ async fn carried_input_effort_and_reminders_amend_in_place_without_compacting() 
     );
 }
 
-fn user_texts(request: &ModelRequest) -> Vec<String> {
+pub(super) fn user_texts(request: &ModelRequest) -> Vec<String> {
     request
         .messages
         .iter()

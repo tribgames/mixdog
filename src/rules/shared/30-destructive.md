@@ -15,9 +15,9 @@
 - Never put the user's name, project, email or other personal details in a
   request to an outside service unless the user asks; content sent to an
   outside service is published.
-- Before submitting agent-drafted text as the user's own words, show the full
-  final wording in chat and get the user's approval. If unattended, report the
-  draft unsent.
+- Get the user's approval of the full final wording before submitting
+  agent-drafted text as the user's own, in chat or through a confirmation card
+  that shows it in full. If unattended, report the draft unsent.
 - Back up only when changes risk irreversible loss, not for routine code edits;
   keep backups unless the user requests removal.
 - A temp workspace is a uniquely named new folder under TEMP, never an

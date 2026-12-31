@@ -126,6 +126,84 @@ async fn an_agents_compaction_leaves_the_prompt_the_next_turn_is_asked_with() {
     assert_eq!(next.get("promptStable"), compacted.get("promptStable"), "the next turn is asked with the prompt the compaction left");
 }
 
+/// The prompt an agent's compaction rebuilt states the settings the turn's message had told: the message is sent without that
+/// notice, and what the person typed and any other notice stay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_compaction_sends_the_turns_message_without_its_settings_notice() {
+    let agent = Arc::new(Agent::default());
+    let header = json!({ "provider": "outside", "model": "default", "promptIdentity": {}, "promptStable": "stable as written" });
+    let (world, id, handle) = on_agents_route(&agent, &[], header).await;
+    start_turn(&id, &handle, "go").await;
+    until(&world, &handle, "the first turn", || lock(&agent.turns).len() == 1).await;
+    let mut staged = settings_notice();
+    staged["workspaceReroot"] = json!({ "revision": 1, "seen": { "cwd": "/old" }, "target": { "cwd": "/new" } });
+    let patch = request("thread/header/patch", json!({ "threadId": id, "set": staged }), "op-patch");
+    handle.request(CoreRequest { op: None, ctx: CallContext::internal("test"), ..patch }).await.expect("staged");
+    *lock(&world.rebuilt_prompt) = Some("stable rebuilt".to_owned());
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "what was said before" })]);
+
+    let typed = "compact Settings changed during this conversation;";
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": typed } }), "op-2")).await.expect("turn/start");
+    until(&world, &handle, "the compaction", || !lock(&agent.compacted).is_empty()).await;
+    let compactions = lock(&agent.compacted).clone();
+    assert!(matches!(compactions.as_slice(), [Ok(Some(_))]), "{compactions:?}");
+    assert!(prompt_text(&lock(&agent.turns)[1].1).contains("Added: docx"));
+    let sent = lock(&agent.sent_inputs).clone();
+    let context = world.directory.model_context(&id).read().await.expect("the stored context");
+    let kept = context.iter().map(|(_, row)| row.to_string()).find(|row| row.contains(typed)).expect("the kept input");
+    for text in [&sent[0], &kept] {
+        assert!(text.contains(typed) && text.contains("The working folder is now /new") && !text.contains("Added: docx"), "{text}");
+    }
+}
+
+/// The header of a session whose next message tells a setting.
+fn settings_notice() -> Value {
+    let settings = format!("{}\n\n# Skills\nAdded: docx\n\n</system-reminder>", mixdog_core_prompt::prompt::notice::NOTICE_OPEN);
+    json!({ "promptSettingsNotice": { "revision": 1, "content": settings, "record": { "hashes": {}, "texts": {} }, "emitted": ["skills"], "fresh": ["skills"] } })
+}
+
+/// An agent that compacted the session and then ran out of quota hands the turn on without the settings notice its message
+/// carried: the model that goes on reads it in no copy of the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_handed_on_after_a_compaction_carries_no_notice() {
+    for next_agent in [false, true] {
+        let agent = Arc::new(Agent { quota_on_round: Some(2), ..Agent::default() });
+        let fallback = scripted(&["one", "two"]);
+        let route = if next_agent { json!([{ "provider": AGENT_ROUTE, "model": "gem" }]) } else { json!([{ "provider": "scripted", "model": "m" }]) };
+        let header = json!({ "provider": "outside", "model": "default", "agent": "lead", "promptIdentity": {}, "promptStable": "stable as written" });
+        let (world, id, handle) = outside_with_fallbacks(&agent, route, vec![("scripted", fallback.clone() as Arc<dyn ProviderAdapter>)], header).await;
+        start_turn(&id, &handle, "go").await;
+        until(&world, &handle, "the first turn", || lock(&agent.turns).len() == 1).await;
+        let patch = request("thread/header/patch", json!({ "threadId": id, "set": settings_notice() }), "op-patch");
+        handle.request(CoreRequest { op: None, ctx: CallContext::internal("test"), ..patch }).await.expect("staged");
+        *lock(&world.rebuilt_prompt) = Some("stable rebuilt".to_owned());
+        *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "what was said before" })]);
+
+        for (turn, prompt) in [(2, "compact this"), (3, "next")] {
+            let op = format!("op-{turn}");
+            handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": prompt } }), &op)).await.expect("turn/start");
+            let asked = || lock(&agent.turns).len() + lock(&fallback.requests).len() > turn;
+            until(&world, &handle, "the turn that went on", asked).await;
+        }
+        let first = prompt_text(&lock(&agent.turns)[1].1);
+        assert!(first.starts_with("compact this") && first.contains("Added: docx"), "{first}");
+        let mut later: Vec<String> = lock(&agent.turns)[2..].iter().map(|(_, input)| input.to_string()).collect();
+        later.extend(lock(&fallback.requests).iter().map(|request| format!("{:?}", request.messages)));
+        assert!(later.iter().any(|sent| sent.contains("compact this")), "next_agent={next_agent}: {later:?}");
+        assert!(
+            later.iter().filter(|sent| sent.contains("compact this")).all(|sent| sent.matches("Added: docx").count() <= usize::from(sent.contains("next"))),
+            "next_agent={next_agent}: {later:?}"
+        );
+        let context = world.directory.model_context(&id).read().await.expect("the stored context");
+        let kept: Vec<String> = context.iter().map(|(_, row)| row.to_string()).collect();
+        assert!(
+            kept.iter().any(|row| row.contains("compact this"))
+                && kept.iter().filter(|row| row.contains("compact this")).all(|row| !row.contains("Added: docx")),
+            "{kept:?}"
+        );
+    }
+}
+
 /// Regression (3): when rebuilding the system prompt fails after `OutsideHistory::compact` stores the
 /// compaction, the stored compaction remains intact (`Record::Compacted` written, fold still pending)
 /// and `rebuilt_prompt()` surfaces `Err` so the ACP handoff fails the turn without sending a request
@@ -182,4 +260,48 @@ async fn a_tool_an_agents_compaction_folds_in_runs_in_the_same_turn() {
     assert!(matches!(compactions.as_slice(), [Ok(Some(_))]), "{compactions:?}");
     let (text, failed) = lock(&agent.results)[1].clone();
     assert!(!failed, "the call of the tool the fold added ran: {text}");
+}
+
+/// The folder a turn's message told stays in it through the agent's compaction, and is told by no later turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_an_agents_compaction_keeps_in_the_message_is_told_once() {
+    let agent = Arc::new(Agent::default());
+    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
+    start_turn(&id, &handle, "go").await;
+    until(&world, &handle, "the first turn", || lock(&agent.turns).len() == 1).await;
+    let staged = json!({ "workspaceReroot": { "revision": 1, "seen": { "cwd": "/old" }, "target": { "cwd": "/new" } } });
+    let patch = request("thread/header/patch", json!({ "threadId": id, "set": staged }), "op-patch");
+    handle.request(CoreRequest { op: None, ctx: CallContext::internal("test"), ..patch }).await.expect("staged");
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "what was said before" })]);
+    for (turn, prompt) in [(2, "compact"), (3, "next"), (4, "last")] {
+        let op = format!("op-{turn}");
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": prompt } }), &op)).await.expect("turn/start");
+        until(&world, &handle, "the turn", || lock(&agent.turns).len() == turn).await;
+    }
+    let told: Vec<bool> = lock(&agent.turns)[1..].iter().map(|(_, input)| prompt_text(input).contains("The working folder is now /new")).collect();
+    assert_eq!(told, [true, false, false]);
+}
+
+/// An agent's compaction the disk refused fails: the agent's session stands, no divider shows, and the next one works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_compaction_the_disk_refused_leaves_the_session_as_it_was() {
+    const HELD: &str = mixdog_core_session::session::turn_ops::AGENT_SESSION;
+    let agent = Arc::new(Agent::default());
+    let header = json!({ "provider": "outside", "model": "default", HELD: { "agent": "outside", "sessionId": "s-1" } });
+    let (world, id, handle) = on_agents_route(&agent, &[], header).await;
+    start_turn(&id, &handle, "go").await;
+    until(&world, &handle, "the first turn", || lock(&agent.turns).len() == 1).await;
+    *lock(&world.rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "what was said before" })]);
+    *lock(&agent.disk_full) = Some(world.rig.store.failing.clone());
+    for (turn, stored) in [(2, false), (3, true)] {
+        let op = format!("op-{turn}");
+        handle.request(request("turn/start", json!({ "threadId": id, "opId": op, "input": { "prompt": "compact" } }), &op)).await.expect("turn/start");
+        until(&world, &handle, "the compaction", || lock(&agent.compacted).len() == turn - 1).await;
+        let made = lock(&agent.compacted).last().cloned().expect("made");
+        assert_eq!(made.is_ok(), stored, "{made:?}");
+        assert_eq!(handle.live_header().header().contains_key(HELD), !stored);
+        let shown = world.rig.feeds.frames(id.as_str()).iter().filter(|(_, _, params)| params["item"]["type"] == "contextCompaction").count();
+        assert_eq!(shown, usize::from(stored));
+        *lock(&world.rig.store.failing) = None;
+    }
 }

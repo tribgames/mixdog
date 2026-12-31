@@ -614,7 +614,7 @@ impl AgentRuntime {
             *text = self.deps.sessions.redact_text(job.session_id.as_deref().unwrap_or_default(), std::mem::take(text));
         }
         if let (Some(task_id), Some(reader), Some(status)) = (job.task_id.clone(), scope.caller_session_id.as_deref(), job.view.status.clone()) {
-            job.view.report = self.deps.tasks.report_read(&task_id, reader).map(|rest| TaskReport { executions: vec![task_id], status, rest });
+            job.view.report = self.deps.tasks.report_read(&task_id, reader).then(|| TaskReport { executions: vec![task_id], status });
         }
         Ok(AgentReply::Task { view: job.view, diagnostics: true })
     }

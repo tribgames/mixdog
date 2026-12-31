@@ -41,7 +41,6 @@ pub(super) fn spawn_acp_steering(
     let now_ms = context.now_ms.clone();
     let tail_reminder = context.tail_reminder.clone();
     let attachments = context.attachments.clone();
-    let transcript = context.transcript.clone();
     tokio::spawn(async move {
         use mixdog_core_session::session::run::{DeliveryOutcome, DrainRequest, DrainStage, Priority};
         if !session.steering_supported() || cancel.is_cancelled() || session.gone().is_cancelled() || turn_end.is_cancelled() {
@@ -94,17 +93,7 @@ pub(super) fn spawn_acp_steering(
         match session.send_steering(&stable_id, blocks, armed).await {
             Ok((crate::session::SteeringOutcome::Injected | crate::session::SteeringOutcome::StartedNewTurn, armed)) => {
                 session.steered_attachments(carried);
-                if let Ok(Ok(claimed)) = armed.finish(DeliveryOutcome::Flushed).await
-                    && let Some(transcript) = &transcript
-                {
-                    for steer in &claimed {
-                        if steer.mode == mixdog_agent::env::SteerMode::Prompt
-                            && steer.transcript_meta.as_ref().and_then(|m| m.get(mixdog_agent::message_row::TYPED)) == Some(&Value::Bool(true))
-                        {
-                            transcript.user(&steer.content);
-                        }
-                    }
-                }
+                let _ = armed.finish(DeliveryOutcome::Flushed).await;
                 SteeringStep::Injected
             }
             Ok((crate::session::SteeringOutcome::PromptRequired | crate::session::SteeringOutcome::Refused { .. }, armed)) => {
