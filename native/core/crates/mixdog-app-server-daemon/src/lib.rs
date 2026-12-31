@@ -281,6 +281,7 @@ async fn serve(executors: &Arc<Executors>, tokens: LaneTokens, desktop_confirmat
     mixdog_rt::node_log::install(log.memory_sink());
     let ready_log = log.clone();
     let sweep_dir = data_dir.clone();
+    let own_folders = js_runtime::own_folders(&js_runtime, &data_dir);
     let config = compose::ComposeConfig {
         rebuild: booting.discovery.rebuild_progress(),
         user_data_dir: data_dir.join("userdata"),
@@ -320,6 +321,7 @@ async fn serve(executors: &Arc<Executors>, tokens: LaneTokens, desktop_confirmat
             return Err(error);
         }
     };
+    core.keep_leftovers(own_folders);
     tracing::info!("core composed");
     ready_log.boot_mark("core-composed");
     // The sessions of the earlier version still to convert are listed before the first client can read the list, by the rows that version kept; an open of one waits for

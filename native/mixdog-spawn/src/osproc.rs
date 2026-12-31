@@ -113,6 +113,11 @@ fn undelivered(error: &io::Error) -> Signalled {
     }
 }
 
+/// The file `pid` runs; `None` when the system does not tell.
+pub(crate) fn image(pid: u32) -> Option<std::path::PathBuf> {
+    sys::image(pid)
+}
+
 impl OsReader {
     /// The start token of `pid`, `None` unless a live process with a readable row has it.
     pub(crate) fn identity(pid: u32) -> Option<String> {
@@ -171,6 +176,10 @@ mod sys {
         let name = stat.iter().position(|&byte| byte == b'(').and_then(|open| stat.get(open + 1..close)).unwrap_or_default();
         let name = String::from_utf8_lossy(name).into_owned();
         Ok((state != "Z" && state != "X").then_some(Proc { pid, ppid, pgid, token, name }))
+    }
+
+    pub(super) fn image(pid: u32) -> Option<std::path::PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
     }
 
     pub(super) fn table() -> io::Result<Table> {
@@ -398,6 +407,14 @@ mod sys {
         }
     }
 
+    pub(super) fn image(pid: u32) -> Option<std::path::PathBuf> {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: the call writes at most the buffer's length and answers how much it wrote.
+        let len = unsafe { libc::proc_pidpath(pid as libc::c_int, path.as_mut_ptr().cast(), path.len() as u32) };
+        let path = path.get(..usize::try_from(len).ok().filter(|len| *len > 0)?)?;
+        Some(std::path::PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(path)))
+    }
+
     pub(super) fn table() -> io::Result<Table> {
         let wanted = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
         if wanted <= 0 {
@@ -428,6 +445,10 @@ mod sys {
 
     pub(super) fn proc_of(_pid: u32) -> io::Result<Option<Proc>> {
         Err(io::Error::new(io::ErrorKind::Unsupported, "no process table adapter on this platform"))
+    }
+
+    pub(super) fn image(_pid: u32) -> Option<std::path::PathBuf> {
+        None
     }
 
     pub(super) fn table() -> io::Result<Table> {

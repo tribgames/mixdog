@@ -52,6 +52,7 @@ use crate::contain::ShutdownOutcome;
 use crate::feed::Feed;
 use crate::launch::Launch;
 use crate::launch::environment;
+use crate::left::OwnFolders;
 use crate::left::SetAside;
 use crate::left::Tap;
 use crate::left::Tied;
@@ -394,6 +395,8 @@ pub(crate) struct Proc {
     exit: OnceLock<ProcessExit>,
     done: watch::Sender<Option<bool>>,
     automatic_stop: Arc<Mutex<bool>>,
+    /// [`LocalProcessManager::keep_leftovers`].
+    leftovers: Arc<OnceLock<Arc<OwnFolders>>>,
     exit_order: AtomicU64,
     /// When [`LocalProcessManager::hang_up`] closed the terminal, on the runtime clock of the caller.
     hung_up: Mutex<Option<tokio::time::Instant>>,
@@ -405,6 +408,18 @@ impl Proc {
     /// Whether the root process has ended (its descendants may not have).
     fn root_ended(&self) -> bool {
         !self.life().running
+    }
+
+    /// [`Self::root_ended`], or it has exited and that is not recorded yet.
+    fn root_exited(&self) -> bool {
+        let life = self.life();
+        if !life.running {
+            return true;
+        }
+        #[cfg(windows)]
+        return life.win_root.as_ref().is_some_and(|root| matches!(root.try_wait(), Ok(Some(_))));
+        #[cfg(unix)]
+        return life.group_pinned && Root::exited_unreaped(self.pid).is_some();
     }
 
     fn life(&self) -> MutexGuard<'_, Life> {
@@ -486,18 +501,37 @@ impl Proc {
         Ok(())
     }
 
+    /// The root ended with `status` and was not killed: what a command of the user's work leaves goes on after this process,
+    /// whatever its exit code. A failed exit says nothing of what the command started before it, some programs that only open
+    /// another one always fail (`explorer`), and what is kept wrongly can still be closed, where unsaved work ended with it is
+    /// lost. A root a signal ended did not end by itself.
+    fn leave(&self, life: &Life, status: mixdog_core_api::domain::process::ExitStatus) {
+        use mixdog_core_api::domain::process::ExitStatus;
+        let Some(own) = self.leftovers.get() else { return };
+        if life.killed.is_none() && matches!(status, ExitStatus::Code(_)) && matches!(*self.owner(), ProcessOwner::Tool { .. }) {
+            self.containment.leave(own);
+        }
+    }
+
     fn request_shutdown(&self) {
         let life = self.life();
         if life.running {
+            // A root that has ended may not be recorded yet: what it left is not taken for a running command's.
             #[cfg(windows)]
-            {
-                if life.win_root.as_ref().is_some_and(|root| matches!(root.try_wait(), Ok(None))) {
-                    self.containment.kill();
-                }
+            match life.win_root.as_ref().map(|root| root.try_wait()) {
+                Some(Ok(None)) => self.containment.kill(),
+                Some(Ok(Some(status))) => self.leave(&life, crate::contain::exit_status(status)),
+                Some(Err(_)) | None => {}
             }
             #[cfg(unix)]
             if life.group_pinned {
-                self.containment.shutdown_signal();
+                if let Some(status) = Root::exited_unreaped(self.pid) {
+                    self.containment.root_exited();
+                    self.leave(&life, status);
+                }
+                if !self.containment.is_left() {
+                    self.containment.shutdown_signal();
+                }
             }
         }
         drop(life);
@@ -526,6 +560,10 @@ impl Proc {
                 if life.group_killed {
                     self.containment.kill();
                 }
+                // Before the reap: the warden is told to let go of the session by a pid that is still this root's.
+                if let Some(status) = Root::exited_unreaped(self.pid) {
+                    self.leave(&life, status);
+                }
                 let status = root.wait();
                 self.containment.root_reaped();
                 life.running = false;
@@ -543,6 +581,9 @@ impl Proc {
         #[cfg(windows)]
         {
             life.win_root = None;
+            if let Ok(status) = &status {
+                self.leave(&life, *status);
+            }
         }
         status
     }
@@ -605,6 +646,7 @@ struct Inner {
     table: Mutex<Table>,
     admissions_settled: Notify,
     automatic_stop: Arc<Mutex<bool>>,
+    leftovers: Arc<OnceLock<Arc<OwnFolders>>>,
     shutdown: tokio::sync::Mutex<()>,
     live: AtomicU32,
     exit_counter: AtomicU64,
@@ -1296,6 +1338,7 @@ fn launch_process(
         exit: OnceLock::new(),
         done: watch::Sender::new(None),
         automatic_stop: Arc::clone(&inner.automatic_stop),
+        leftovers: Arc::clone(&inner.leftovers),
         exit_order: AtomicU64::new(0),
         hung_up: Mutex::new(None),
         #[cfg(feature = "core-test")]
@@ -1473,6 +1516,11 @@ impl LocalProcessManager {
         self.inner.survivor_containment(handle)
     }
 
+    /// Whether the root of `handle`'s command has exited, recorded or not.
+    pub(crate) fn root_exited(&self, handle: &ProcessHandle) -> bool {
+        self.inner.lookup(handle).is_ok_and(|proc| proc.root_exited())
+    }
+
     /// `spawn_io` is the io-spawn lane token the composition root hands to this module.
     pub fn new(spawn_io: SpawnIo, config: ProcessConfig) -> Self {
         Self {
@@ -1482,6 +1530,7 @@ impl LocalProcessManager {
                 table: Mutex::new(Table::default()),
                 admissions_settled: Notify::new(),
                 automatic_stop: Arc::new(Mutex::new(false)),
+                leftovers: Arc::default(),
                 shutdown: tokio::sync::Mutex::new(()),
                 live: AtomicU32::new(0),
                 exit_counter: AtomicU64::new(0),
@@ -1492,8 +1541,21 @@ impl LocalProcessManager {
         }
     }
 
+    /// From here what a tool's command that ended by itself left running goes on after this process, however this process ends;
+    /// until then it stays this manager's, to be watched and killed. What runs from one of `own`, the folders of this program's
+    /// installation and runtimes, still ends in [`Self::shutdown`], and so does everything of a command that runs or was killed.
+    /// Without this call all of it ends with this process.
+    pub fn keep_leftovers(&self, own: Vec<std::path::PathBuf>) {
+        let _ = self.inner.leftovers.set(Arc::new(OwnFolders(own)));
+    }
+
+    /// Whether [`Self::keep_leftovers`] was called.
+    pub fn keeps_leftovers(&self) -> bool {
+        self.inner.leftovers.get().is_some()
+    }
+
     /// Closes admission for all clones, stops the children of this manager and
-    /// awaits their waiters. A confirmed survivor takes precedence over a
+    /// awaits their waiters, but for what [`Self::keep_leftovers`] keeps. A confirmed survivor takes precedence over a
     /// gap in the available evidence. Each waiter gets 5 s, while a subscriber
     /// that holds a reader may itself wait longer to take its output (a shell
     /// job's log admission waits up to 30 s, `LOG_STALL`): a reaped process
@@ -1530,7 +1592,13 @@ impl LocalProcessManager {
         }
         let mut waits = tokio::task::JoinSet::new();
         for (_proc, containment, mut done) in owned {
+            let own = inner.leftovers.get().filter(|_| containment.is_left()).cloned();
             waits.spawn(async move {
+                if let Some(own) = own {
+                    // Its root has ended. What it left may hold its output open, which nothing waits for now.
+                    let outcome = Arc::clone(&containment).end_own(own).await;
+                    return (outcome, containment, false);
+                }
                 containment.shutdown_descendants().await;
                 let reaped = match tokio::time::timeout(Duration::from_secs(5), done.wait_for(Option::is_some)).await {
                     Ok(Ok(reaped)) => *reaped == Some(true),

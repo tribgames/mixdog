@@ -20,7 +20,6 @@ use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::process::ProcessOwner;
 use mixdog_core_api::domain::process::SpawnRequest;
 use mixdog_protocol::ProcessHandle;
-use mixdog_protocol::ThreadId;
 use mixdog_protocol::ToolCallId;
 use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
@@ -178,7 +177,6 @@ pub struct SnapshotRequest<'a> {
     pub data_dir: &'a Path,
     pub launcher_dir: &'a str,
     pub cwd: AbsPath,
-    pub thread: ThreadId,
     pub call: ToolCallId,
 }
 
@@ -303,7 +301,8 @@ impl Snapshots {
             pty: None,
             stdin_piped: false,
             output: OutputMode::Separate,
-            owner: ProcessOwner::Tool { thread_id: request.thread.clone(), tool_call_id: request.call.clone() },
+            // Not the user's command: what the shell's profile starts here ends with this process.
+            owner: ProcessOwner::Internal,
             time_limit: Some(SNAPSHOT_TIMEOUT),
             no_child_processes: false,
         };
@@ -401,7 +400,6 @@ mod tests {
             data_dir: dir.path(),
             launcher_dir: "",
             cwd: AbsPath::new(dir.path()).unwrap(),
-            thread: ThreadId::from("t"),
             call: ToolCallId::from("c"),
         };
         let target = dir.path().join("snapshot-sh-1-abc.sh");
@@ -557,7 +555,6 @@ mod tests {
                         data_dir: &data_dir,
                         launcher_dir: "",
                         cwd,
-                        thread: ThreadId::from("t"),
                         call,
                     })
                     .await

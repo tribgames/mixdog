@@ -35,6 +35,20 @@ pub(crate) enum Seen {
     Unknown,
 }
 
+/// What becomes of a tree when this process ends.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fate {
+    /// It ends with this process.
+    Tied,
+    /// Its command ended by itself: what it left goes on, but for what runs from this program's own folders.
+    Left,
+    /// [`Self::Left`], and the warden has let go of its session.
+    #[cfg(unix)]
+    Untied,
+    /// It is being ended, and ends with this process whatever is left of it.
+    Ending,
+}
+
 #[cfg(windows)]
 mod imp {
     use std::collections::HashMap;
@@ -74,8 +88,10 @@ mod imp {
     use windows_sys::Win32::System::JobObjects::TerminateJobObject;
     use windows_sys::Win32::System::Threading::INFINITE;
 
+    use super::Fate;
     use super::ShutdownOutcome;
     use super::Waited;
+    use crate::left::OwnFolders;
     use crate::usage::TreeUse;
 
     /// `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` (winnt.h), which windows-sys does not export: the
@@ -208,6 +224,8 @@ mod imp {
         /// Set when `kill()` could not freeze new spawns or open every live member of the job before
         /// `TerminateJobObject`, so teardown must not claim verified completion.
         unverified_kill: AtomicBool,
+        /// Held while the job's limits are set, so a kill and [`Self::leave`] never undo each other's.
+        fate: Mutex<Fate>,
     }
 
     unsafe impl Send for Containment {}
@@ -239,7 +257,14 @@ mod imp {
                 return Err(error);
             }
             let watch = associate_port(job);
-            Ok(Self { job: RwLock::new(job), breakaway_ok, watch, terminating: Mutex::new(Vec::new()), unverified_kill: AtomicBool::new(false) })
+            Ok(Self {
+                job: RwLock::new(job),
+                breakaway_ok,
+                watch,
+                terminating: Mutex::new(Vec::new()),
+                unverified_kill: AtomicBool::new(false),
+                fate: Mutex::new(Fate::Tied),
+            })
         }
 
         fn handle(&self) -> RwLockReadGuard<'_, HANDLE> {
@@ -521,7 +546,52 @@ mod imp {
             *self.handle()
         }
 
+        fn fate(&self) -> std::sync::MutexGuard<'_, Fate> {
+            self.fate.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// The command ended by itself: what it left goes on after this process, a kill of this process included. A job in
+        /// which one of this program's own programs runs stays tied until [`Self::end_own`] has ended that one. Nothing
+        /// changes for a tree that is being ended.
+        pub(crate) fn leave(&self, own: &OwnFolders) {
+            let mut fate = self.fate();
+            if *fate != Fate::Tied {
+                return;
+            }
+            *fate = Fate::Left;
+            if self.lend(|job| crate::console_hosts::running_from(job, |image| own.hold(image)).is_empty()) == Some(true) {
+                // One that cannot be untied now is untied by the shutdown.
+                let _ = self.outlive_handles();
+            }
+        }
+
+        pub(crate) fn is_left(&self) -> bool {
+            *self.fate() == Fate::Left
+        }
+
+        /// This process ends: ends what runs from `own` in a job [`Self::leave`] let go of, and unties the rest.
+        pub(crate) async fn end_own(self: Arc<Self>, own: Arc<OwnFolders>) -> ShutdownOutcome {
+            let ended = tokio::task::spawn_blocking(move || {
+                let mut own_left: Vec<crate::console_hosts::Member> = Vec::new();
+                for _ in 0..KILL_ROUNDS {
+                    for member in &own_left {
+                        member.terminate(KILL_EXIT_CODE);
+                    }
+                    crate::console_hosts::wait_all(&own_left, KILL_WAIT);
+                    own_left = self.lend(|job| crate::console_hosts::running_from(job, |image| own.hold(image))).unwrap_or_default();
+                    if own_left.is_empty() {
+                        let fate = self.fate();
+                        return *fate != Fate::Left || self.outlive_handles().is_ok();
+                    }
+                }
+                false
+            });
+            if ended.await.unwrap_or(false) { ShutdownOutcome::Clean } else { ShutdownOutcome::ConfirmedFailure }
+        }
+
         pub(crate) fn kill(&self) {
+            let mut fate = self.fate();
+            *fate = Fate::Ending;
             let job = self.handle();
             if job.is_null() {
                 return;
@@ -664,9 +734,11 @@ mod imp {
     use crate::tree::Tree;
     use tokio_util::sync::CancellationToken;
 
+    use crate::left::OwnFolders;
     use crate::usage::Followed;
     use crate::usage::TreeUse;
 
+    use super::Fate;
     use super::ShutdownOutcome;
     use super::Waited;
 
@@ -684,13 +756,57 @@ mod imp {
     pub struct Containment {
         tree: OnceLock<Tree<OsReader, OsSignals, TokioClock>>,
         followed: OnceLock<Followed>,
+        fate: std::sync::Mutex<Fate>,
+    }
+
+    /// Whether `pid` runs from one of `own`.
+    fn runs_from(own: &OwnFolders, pid: u32) -> bool {
+        crate::osproc::image(pid).is_some_and(|image| own.hold(&image))
     }
 
     impl Containment {
         /// `breakaway_ok` and `no_child_processes` are Windows job-object limits. On Linux, callers
         /// suppress browser launches via `env.remove`; macOS stays as it is.
         pub fn create(_breakaway_ok: bool, _no_child_processes: bool) -> std::io::Result<Self> {
-            Ok(Self { tree: OnceLock::new(), followed: OnceLock::new() })
+            Ok(Self { tree: OnceLock::new(), followed: OnceLock::new(), fate: std::sync::Mutex::new(Fate::Tied) })
+        }
+
+        fn fate(&self) -> std::sync::MutexGuard<'_, Fate> {
+            self.fate.lock().unwrap_or_else(|e| e.into_inner())
+        }
+
+        /// The command ended by itself and is not reaped yet ([`Self::root_exited`] kept what it left): that goes on after
+        /// this process, a kill of this process included. A session in which one of this program's own programs runs stays
+        /// the warden's until [`Self::end_own`] has ended that one. Nothing changes for a tree that is being ended.
+        pub(crate) fn leave(&self, own: &OwnFolders) {
+            let Some(tree) = self.tree.get() else { return };
+            let mut fate = self.fate();
+            if *fate != Fate::Tied {
+                return;
+            }
+            // One that cannot be untied now is untied by the shutdown.
+            let untied = tree.keeps_none(|pid| runs_from(own, pid)) && crate::warden::untie(tree.root(), tree.root_token().as_deref()).is_ok();
+            *fate = if untied { Fate::Untied } else { Fate::Left };
+        }
+
+        pub(crate) fn is_left(&self) -> bool {
+            matches!(*self.fate(), Fate::Left | Fate::Untied)
+        }
+
+        /// This process ends: ends what runs from `own` in a tree [`Self::leave`] let go of, and unties the rest if it is still
+        /// tied. A tree in which one of `own` may still run stays the warden's.
+        pub(crate) async fn end_own(self: std::sync::Arc<Self>, own: std::sync::Arc<OwnFolders>) -> ShutdownOutcome {
+            let Some(tree) = self.tree.get() else { return ShutdownOutcome::Unverified };
+            let ended = tree.end_of(|pid| runs_from(&own, pid)).await;
+            let mut fate = self.fate();
+            // The root is reaped. A member that still runs keeps the session's id from being given to a new process; a session
+            // with none has nothing to let go of.
+            // SAFETY: getsid has no memory preconditions.
+            let same_session = || tree.runs_any(|pid| unsafe { libc::getsid(pid as libc::pid_t) } == tree.root() as libc::pid_t);
+            if ended && *fate == Fate::Left && same_session() && crate::warden::untie(tree.root(), tree.root_token().as_deref()).is_ok() {
+                *fate = Fate::Untied;
+            }
+            if ended { ShutdownOutcome::Unverified } else { ShutdownOutcome::ConfirmedFailure }
         }
 
         /// `pid` is our own child, just spawned and not yet reaped: the one moment its start token is
@@ -715,6 +831,7 @@ mod imp {
         }
 
         pub(crate) fn kill(&self) {
+            *self.fate() = Fate::Ending;
             if let Some(tree) = self.tree.get() {
                 tree.signal_group(Signal::Kill);
             }
@@ -746,6 +863,7 @@ mod imp {
 
         /// The caller holds the lock that excludes reaping the root.
         pub(crate) fn shutdown_signal(&self) {
+            *self.fate() = Fate::Ending;
             if let Some(tree) = self.tree.get() {
                 tree.shutdown_private_group();
             }
@@ -780,6 +898,7 @@ mod imp {
 
         /// SIGTERM to the group: the gentle first stop of an escalating one (`kill` is the second).
         pub(crate) fn terminate(&self) {
+            *self.fate() = Fate::Ending;
             if let Some(tree) = self.tree.get() {
                 tree.signal_group(Signal::Term);
             }
@@ -840,6 +959,7 @@ mod imp {
 
         /// Ends the tree ([`Tree::cancel`]); `true` when a fresh look finds nothing left.
         pub(crate) async fn cancel(&self) -> bool {
+            *self.fate() = Fate::Ending;
             match self.tree.get() {
                 Some(tree) => tree.cancel().await,
                 None => true,

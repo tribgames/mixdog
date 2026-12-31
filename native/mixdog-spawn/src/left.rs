@@ -4,9 +4,14 @@
 //! writes to pipes only that process reads, so its next line of output would fail once they closed.
 //! [`SetAside::hand_over`] gives each pipe to a program of the system that reads it to nowhere and ends with the last process
 //! that can write to it, then unties the command in one step, before which everything still ends with this process.
+//!
+//! A daemon lets go of less: what a command that ended left running ([`crate::LocalProcessManager::keep_leftovers`]), whose
+//! pipes close with the daemon.
 
 use std::io;
 use std::io::Read;
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -22,6 +27,22 @@ use std::os::fd::OwnedFd as Owned;
 use std::os::windows::io::AsRawHandle as AsRaw;
 #[cfg(windows)]
 use std::os::windows::io::OwnedHandle as Owned;
+
+/// The folders this program's installation and its runtimes run from. What runs from them never outlives this process: it would
+/// block the next update of the files it runs from.
+#[derive(Debug)]
+pub(crate) struct OwnFolders(pub(crate) Vec<PathBuf>);
+
+impl OwnFolders {
+    /// Compared as the system resolves both now: a runtime's folder may be made after this list, and either may be named
+    /// through a link or in another case.
+    #[allow(clippy::disallowed_methods, reason = "runs on a process's waiter thread or on a blocking thread of the shutdown")]
+    pub(crate) fn hold(&self, image: &Path) -> bool {
+        let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let image = resolved(image);
+        self.0.iter().any(|folder| image.starts_with(resolved(folder)))
+    }
+}
 
 /// The output a reader thread reads, for as long as it reads it.
 pub(crate) struct Tap(Mutex<Option<usize>>);
@@ -190,7 +211,7 @@ mod sys {
     }
 
     pub(super) fn untie(command: &SetAside) -> io::Result<()> {
-        warden::untie(command.root)
+        warden::untie(command.root, None)
     }
 
     pub(super) fn token(pid: u32) -> Option<String> {

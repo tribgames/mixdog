@@ -71,6 +71,10 @@ name = "survivors"
 required-features = ["core-test"]
 
 [[test]]
+name = "leftovers"
+required-features = ["core-test"]
+
+[[test]]
 name = "exit_window"
 required-features = ["core-test"]
 

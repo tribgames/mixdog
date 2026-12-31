@@ -277,6 +277,8 @@ pub struct ExecRuntime {
     /// The hoisted scripts and tee captures a command still uses, removed when it settles or, for
     /// a tree that never settled, at shutdown (`PENDING_ARTIFACT_PATHS`, `transport-artifacts.mjs`).
     artifacts: Mutex<Vec<PathBuf>>,
+    /// [`Self::leave_leftovers`].
+    leaves_leftovers: std::sync::atomic::AtomicBool,
     /// The removals waiting for a job to settle, so a test waits for one to finish.
     #[cfg(test)]
     cleanups: Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -484,6 +486,7 @@ impl ExecRuntime {
             kill_verify_ms: std::sync::atomic::AtomicU64::new(super::super::KILL_VERIFY.as_millis() as u64),
             reconciled: tokio::sync::watch::Sender::new(None),
             artifacts: Mutex::new(Vec::new()),
+            leaves_leftovers: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             cleanups: Mutex::new(Vec::new()),
             standby: Arc::default(),
@@ -616,6 +619,17 @@ impl ExecRuntime {
 
     pub(crate) fn admission(&self) -> Arc<dyn ShellAdmission> {
         Arc::clone(&lock(&self.admission))
+    }
+
+    /// The app ends, and what its finished commands left running goes on: the close of a session no longer ends it.
+    pub fn leave_leftovers(&self) {
+        self.leaves_leftovers.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether a closing session leaves `job` be ([`Self::leave_leftovers`]): its command has ended, so a kill would reach only
+    /// what it left.
+    pub(crate) fn leaves(&self, job: &Job) -> bool {
+        self.leaves_leftovers.load(std::sync::atomic::Ordering::SeqCst) && self.config.survivors.as_ref().is_some_and(|watch| watch.may_have_left(&job.handle))
     }
 
     /// Shutdown: ends the parked PowerShell standby, removes the shell snapshots this runtime made, and the hoisted

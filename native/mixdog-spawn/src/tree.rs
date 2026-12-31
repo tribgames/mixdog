@@ -260,6 +260,8 @@ struct Tracker {
     root_token: Option<String>,
     tracked: Vec<Identity>,
     shutdown_tracked: HashSet<Identity>,
+    /// A table was read for `shutdown_tracked` while the root was unreaped: until then it does not tell what was left.
+    shutdown_listed: bool,
     candidates: Vec<Candidate>,
 }
 
@@ -458,7 +460,14 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
             signals,
             clock,
             root,
-            tracker: Mutex::new(Tracker { root, root_token, tracked: Vec::new(), shutdown_tracked: HashSet::new(), candidates: Vec::new() }),
+            tracker: Mutex::new(Tracker {
+                root,
+                root_token,
+                tracked: Vec::new(),
+                shutdown_tracked: HashSet::new(),
+                shutdown_listed: false,
+                candidates: Vec::new(),
+            }),
             reaped: AtomicBool::new(false),
             live: Mutex::new(Vec::new()),
         }
@@ -533,7 +542,9 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
     /// process-table read.
     pub(crate) fn keep_private_group(&self) {
         if let Ok(table) = self.reader.table() {
-            self.tracker().absorb_shutdown(&table, true, &self.reader);
+            let mut tracker = self.tracker();
+            tracker.absorb_shutdown(&table, true, &self.reader);
+            tracker.shutdown_listed = true;
         }
     }
 
@@ -569,6 +580,55 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
     /// Whether `identity` is known to have ended, read now: its pid is free or another's. A row that cannot be read is not.
     fn ended(&self, identity: &Identity) -> bool {
         matches!(self.reader.row(identity.pid), Ok(row) if matches!(row.relation(identity), Relation::Absent | Relation::Different))
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn root(&self) -> u32 {
+        self.root
+    }
+
+    /// The root's start token, if it was read while the root was known to be ours.
+    #[cfg(unix)]
+    pub(crate) fn root_token(&self) -> Option<String> {
+        self.tracker().root_token.clone()
+    }
+
+    /// Whether `of` names a process of the tree that is verified to run still.
+    #[cfg(unix)]
+    pub(crate) fn runs_any(&self, of: impl Fn(u32) -> bool) -> bool {
+        self.tracker().shutdown_members().any(|identity| of(identity.pid) && self.is_same(identity))
+    }
+
+    /// Whether [`Self::keep_private_group`] saw what was left and `of` names none of it that may still run.
+    #[cfg(unix)]
+    pub(crate) fn keeps_none(&self, of: impl Fn(u32) -> bool) -> bool {
+        let tracker = self.tracker();
+        tracker.shutdown_listed && !tracker.shutdown_members().any(|identity| of(identity.pid) && !self.ended(identity))
+    }
+
+    /// SIGKILL to what is left of the tree and `of` names, round after round; whether a table that could be read shows that
+    /// none of it may still run.
+    #[cfg(unix)]
+    pub(crate) async fn end_of(&self, of: impl Fn(u32) -> bool) -> bool {
+        let named = || -> Option<HashSet<Identity>> {
+            let table = self.reader.table();
+            self.observe_in(&table);
+            let table = table.ok()?;
+            let mut tracker = self.tracker();
+            tracker.absorb_shutdown(&table, false, &self.reader);
+            Some(tracker.shutdown_members().filter(|identity| of(identity.pid) && !self.ended(identity)).cloned().collect())
+        };
+        for _ in 0..KILL_ROUNDS {
+            let targets = named();
+            if targets.as_ref().is_some_and(HashSet::is_empty) {
+                return true;
+            }
+            for target in targets.iter().flatten() {
+                self.signals.kill_identified(target);
+            }
+            self.clock.sleep(GROUP_FORCED_WAIT).await;
+        }
+        named().is_some_and(|left| left.is_empty())
     }
 
     /// Whether everything kept for the shutdown is known to have ended ([`Self::ended`]).

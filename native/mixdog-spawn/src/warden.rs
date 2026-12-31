@@ -147,13 +147,14 @@ pub fn tie(pid: u32, end: End) -> io::Result<()> {
     write_name(fd, &line[..len])
 }
 
-/// Lets go of the session `pid` leads: it goes on when this process ends.
-pub(crate) fn untie(pid: u32) -> io::Result<()> {
+/// Lets go of the session `pid` leads: it goes on when this process ends. `token` is its leader's start token, where it is
+/// known: a session at that pid whose leader is known to be another process stays tied.
+pub(crate) fn untie(pid: u32, token: Option<&str>) -> io::Result<()> {
     let fd = TIE.load(Ordering::Acquire);
     if fd < 0 {
         return Ok(());
     }
-    write_name(fd, format!("-{pid}\n").as_bytes())
+    write_name(fd, format!("-{pid} {}\n", token.unwrap_or_default()).as_bytes())
 }
 
 /// One write of a name to the warden's input, again when interrupted. A name is at most PIPE_BUF bytes, so the write is whole
@@ -347,8 +348,9 @@ mod watch {
                 continue;
             }
             let text = std::str::from_utf8(line).ok();
-            if let Some(untied) = text.and_then(|text| text.strip_prefix('-')?.parse::<u32>().ok()) {
-                followed.retain(|session| session.sid != untied);
+            if let Some((untied, token)) = text.and_then(|text| text.strip_prefix('-')?.split_once(' ')) {
+                let same = |session: &Session| token.is_empty() || session.token.as_ref().is_none_or(|named| named == token);
+                followed.retain(|session| untied.parse() != Ok(session.sid) || !same(session));
             }
             let parsed = text.and_then(|text| {
                 let (pid, wait_ms) = match text.split_once(' ') {
@@ -575,7 +577,10 @@ mod tests {
             sleep.spawn().unwrap()
         };
         let (mut left, mut tied) = (start(), start());
-        untie(left.id()).unwrap();
+        let token = crate::osproc::OsReader::identity(left.id()).unwrap();
+        untie(left.id(), Some(&token)).unwrap();
+        // The pid of a session that ended, now this one's.
+        untie(tied.id(), Some("another")).unwrap();
         // The owner's end: the last writer of the warden's input closes.
         // SAFETY: the descriptor is the write end stored above, closed once.
         unsafe { libc::close(TIE.swap(-1, Ordering::AcqRel)) };
@@ -588,6 +593,53 @@ mod tests {
         left.wait().unwrap();
         assert!(running && seen, "the session let go of still runs, and is followed");
         assert!(!followed.any_left(), "a session that ended is followed no longer");
+    }
+
+    /// What a command that ended by itself left is let go of once, after this program's own program among it has ended, and not at
+    /// all while one may run.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_session_is_let_go_of_once_and_never_with_an_own_program_in_it() {
+        use std::io::Read;
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::process::CommandExt;
+        use std::sync::Arc;
+
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sleep = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|dir| dir.join("sleep")).find(|path| path.is_file()).unwrap();
+        let own = Arc::new(crate::left::OwnFolders(vec![sleep]));
+        let nothing_own = Arc::new(crate::left::OwnFolders(Vec::new()));
+        // The third starts its own program again whenever it ends.
+        let cases = [("sleep 600 &", nothing_own, 1), ("sleep 600 & tail -f /dev/null &", own.clone(), 1), ("(while :; do sleep 600; done) &", own, 0)];
+        for (script, own, untied) in cases {
+            let (mut names, tie_end) = std::io::pipe().unwrap();
+            TIE.store(tie_end.into_raw_fd(), Ordering::Release);
+            let mut shell = std::process::Command::new("sh");
+            shell.args(["-c", &format!("{script} command sleep 0.3")]);
+            // SAFETY: the hook is enter_session, async-signal-safe.
+            unsafe { shell.pre_exec(enter_session) };
+            let mut shell = shell.spawn().unwrap();
+            let containment = Arc::new(crate::Containment::create(false, false).unwrap());
+            containment.adopt(shell.id());
+            // SAFETY: a wait that leaves the child for its reaper; the out struct lives across the call.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                assert_eq!(libc::waitid(libc::P_PID, shell.id() as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT), 0);
+            }
+            containment.root_exited();
+            containment.leave(&own);
+            shell.wait().unwrap();
+            containment.root_reaped();
+            containment.clone().end_own(own).await;
+            // SAFETY: the group this test started, held by what is left of it; then the write end stored above, closed once.
+            unsafe {
+                libc::kill(-(shell.id() as libc::pid_t), libc::SIGKILL);
+                libc::close(TIE.swap(-1, Ordering::AcqRel));
+            }
+            let mut told = String::new();
+            names.read_to_string(&mut told).unwrap();
+            assert_eq!(told.lines().filter(|line| line.starts_with('-')).count(), untied, "{script}: {told:?}");
+        }
     }
 
     /// The defect this catches: on macOS (`pre_exec` disables `posix_spawn` and there is no `pipe2`), a sibling spawn's

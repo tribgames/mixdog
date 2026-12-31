@@ -180,6 +180,15 @@ fn which(name: &str, path: Option<&OsStr>) -> Option<PathBuf> {
     let suffixes: &[&str] = if cfg!(windows) { &["", ".exe", ".cmd"] } else { &[""] };
     std::env::split_paths(path?).flat_map(|dir| suffixes.iter().map(move |suffix| dir.join(format!("{name}{suffix}")))).find(|candidate| candidate.is_file())
 }
+/// The folders this install runs programs from, and those of the runtimes and tools it brings into `data_dir`; not `data_dir`
+/// itself, whose scratch folders and worktrees hold the user's own programs.
+pub(crate) fn own_folders(js: &JsRuntime, data_dir: &Path) -> Vec<PathBuf> {
+    const IN_DATA: [&str; 8] = ["acp-agents", "ffmpeg-runtime", "local-provider", "office", "plugins", "runtime", "tools", "voice-runtime"];
+    // The app's own program, on macOS with all of its bundle; any other interpreter may be the system's.
+    let app = js.program.ancestors().find(|path| path.extension().is_some_and(|extension| extension == "app")).or_else(|| js.program.parent());
+    let install = js.core_program.parent().into_iter().chain(app.filter(|_| js.electron)).chain([js.package_root.as_path()]);
+    install.map(Path::to_path_buf).chain(IN_DATA.map(|folder| data_dir.join(folder))).collect()
+}
 /// A test install under `root`: a manifest, an interpreter file and a package root holding the
 /// skill entry and `package.json`, resolved through [`resolve`] as a product install is.
 #[cfg(test)]
@@ -230,5 +239,25 @@ mod tests {
         assert!(js.electron);
         assert!(js.program.ends_with("app/Mixdog") || js.program.ends_with("app\\Mixdog"));
         assert!(js.package_root.ends_with("node_modules/mixdog") || js.package_root.ends_with("node_modules\\mixdog"));
+    }
+
+    #[test]
+    fn own_folders_are_the_installs_and_not_the_systems_or_the_users() {
+        let js = |program: &str, electron: bool| JsRuntime {
+            program: PathBuf::from(program),
+            package_root: PathBuf::from("/pkg"),
+            electron,
+            core_program: PathBuf::from("/install/core/mixdogd"),
+            node_version: None,
+            ext_worker: None,
+        };
+        let own = |js: &JsRuntime, path: &str| own_folders(js, Path::new("/data")).iter().any(|folder| Path::new(path).starts_with(folder));
+        let bundle = js("/Applications/Mixdog.app/Contents/MacOS/Mixdog", true);
+        assert!(own(&bundle, "/Applications/Mixdog.app/Contents/Frameworks/Helper") && !own(&bundle, "/Applications/Other.app/Contents/MacOS/Other"));
+        assert!(own(&js("/opt/Mixdog/mixdog", true), "/opt/Mixdog/chrome"));
+        let node = js("/usr/bin/node", false);
+        assert!(!own(&node, "/usr/bin/node") && own(&node, "/install/core/mixdogd") && own(&node, "/pkg/bin/tool"));
+        assert!(own(&node, "/data/runtime/pg/bin/postgres") && own(&node, "/data/tools/biome"));
+        assert!(!own(&node, "/data/scratch/s/app") && !own(&node, "/data/worktrees-v1/w/app"));
     }
 }

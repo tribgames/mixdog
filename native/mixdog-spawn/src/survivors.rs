@@ -56,9 +56,11 @@ impl ProcessSurvivors {
     }
 
     /// Whether [`Self::left`] has to look at `handle`'s command: `false` when it left nothing, as far as that is known without a
-    /// look. Never blocks.
+    /// look. A command whose root has exited is asked for before that exit is recorded too. Never blocks.
     pub fn may_have_left(&self, handle: &ProcessHandle) -> bool {
-        self.ended(handle).is_some_and(|containment| !containment.known_gone())
+        self.manager
+            .survivor_containment(handle)
+            .is_some_and(|(containment, ended)| (ended || self.manager.root_exited(handle)) && containment.watchable() && !containment.known_gone())
     }
 
     fn ended(&self, handle: &ProcessHandle) -> Option<std::sync::Arc<Containment>> {

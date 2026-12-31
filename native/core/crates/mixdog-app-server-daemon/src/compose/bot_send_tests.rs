@@ -91,7 +91,7 @@ const HOME: &str = "sess_home_ann";
 const TARGET: &str = "sess_b";
 
 /// The settings in `dir` of a user signed in to the provider at `base`, with the bot `ann`.
-fn seed_bot(dir: &Path, base: &str) {
+pub(super) fn seed_bot(dir: &Path, base: &str) {
     let bot_id = "ann";
     let data = dir.join("data");
     std::fs::create_dir_all(&data).unwrap();
@@ -105,7 +105,7 @@ fn seed_bot(dir: &Path, base: &str) {
     std::fs::write(bot_dir.join("AGENT.md"), "---\nkind: bot\n---\n\nYou help with builds.\n").unwrap();
 }
 
-async fn composed(dir: &Path) -> (ComposedCore, Arc<mixdog_app_server::Outgoing>) {
+pub(super) async fn composed(dir: &Path) -> (ComposedCore, Arc<mixdog_app_server::Outgoing>) {
     let data = dir.join("data");
     let tokens = mixdog_rt::testing::tokens();
     let stop = mixdog_rt::CancellationToken::new();
@@ -122,7 +122,7 @@ async fn composed(dir: &Path) -> (ComposedCore, Arc<mixdog_app_server::Outgoing>
 }
 
 /// A chat on the seeded route.
-async fn create_chat(core: &ComposedCore, dir: &Path, id: &str) {
+pub(super) async fn create_chat(core: &ComposedCore, dir: &Path, id: &str) {
     let mut header = Map::new();
     if id != TARGET {
         header.insert("sourceType".into(), json!("exec"));
@@ -343,7 +343,7 @@ async fn timed(name: &'static str, step: impl std::future::Future<Output = ()>, 
 /// Diagnostic: `ComposedCore::stop` phase by phase and step by step, each timed on stderr under [`STEP_LIMIT`], so the one that does
 /// not end is named. It takes the registered steps and runs them itself, where the core's stop runs them through `StopSteps::run`:
 /// a step over its limit is given up here, and a stop that overlaps this one finds no steps and does not wait for these.
-async fn diagnosed_stop(core: &ComposedCore) -> Vec<&'static str> {
+pub(super) async fn diagnosed_stop(core: &ComposedCore) -> Vec<&'static str> {
     let mut stuck = Vec::new();
     core.set_stop_reason("session send test");
     core.run_final_barriers();

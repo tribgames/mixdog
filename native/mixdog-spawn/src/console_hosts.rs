@@ -42,15 +42,35 @@ impl Member {
         (unsafe { WaitForSingleObject(self.0, 0) }) == WAIT_OBJECT_0
     }
 
-    /// The file name of its image; `None` when it can no longer be read, which Windows answers for a process already tearing
+    /// The path of its image; `None` when it can no longer be read, which Windows answers for a process already tearing
     /// down (access denied, or a device error once its image is unmapped).
-    fn image(&self) -> Option<String> {
+    fn path(&self) -> Option<String> {
         let mut path = [0u16; 1024];
         let mut len = path.len() as u32;
         if unsafe { QueryFullProcessImageNameW(self.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len) } == 0 {
             return None;
         }
-        String::from_utf16_lossy(&path[..len as usize]).rsplit('\\').next().map(str::to_owned)
+        Some(String::from_utf16_lossy(&path[..len as usize]))
+    }
+
+    /// The file name of [`Self::path`].
+    fn image(&self) -> Option<String> {
+        self.path()?.rsplit('\\').next().map(str::to_owned)
+    }
+
+    /// Ends it. Its open handle keeps its pid from naming another process meanwhile.
+    #[cfg(feature = "core")]
+    pub(crate) fn terminate(&self, code: u32) {
+        use windows_sys::Win32::System::Threading::GetProcessId;
+        use windows_sys::Win32::System::Threading::PROCESS_TERMINATE;
+        use windows_sys::Win32::System::Threading::TerminateProcess;
+        unsafe {
+            let process = OpenProcess(PROCESS_TERMINATE, 0, GetProcessId(self.0));
+            if !process.is_null() {
+                TerminateProcess(process, code);
+                CloseHandle(process);
+            }
+        }
     }
 
     /// Whether it may be a console host on its way out: its image is `conhost.exe`, or cannot be read ([`Self::image`]).
@@ -78,6 +98,13 @@ pub(crate) fn named(job: HANDLE) -> Vec<(u32, String)> {
         Some((pid as u32, member.image().filter(|name| !is_console_host(name))?))
     };
     list_pids(job).unwrap_or_default().into_iter().filter_map(name).collect()
+}
+
+/// The processes running in `job` whose image `of` takes.
+#[cfg(feature = "core")]
+pub(crate) fn running_from(job: HANDLE, of: impl Fn(&std::path::Path) -> bool) -> Vec<Member> {
+    let own = |member: &Member| !member.exited() && member.path().is_some_and(|path| of(std::path::Path::new(&path)));
+    snapshot_members(job).0.into_iter().filter(own).collect()
 }
 
 fn list_pids(job: HANDLE) -> Option<Vec<usize>> {

@@ -282,10 +282,11 @@ impl ShellControl {
     /// executionSessionId: id})` of a closing session, then `noteShellOwnerSessionClosed`: every
     /// shell the thread started is killed, those of a finished command that outlived it through
     /// their observer, and what is still held is flagged for the sessions that see its folder.
-    /// The close does not wait for a confirmation.
+    /// The close does not wait for a confirmation. At the app's end what a finished command left is
+    /// not ended with its session ([`ExecRuntime::leave_leftovers`]).
     pub fn cancel_owned(&self, owner: &ThreadId) {
         for job in self.runtime.list(owner) {
-            if job.is_running() {
+            if job.is_running() && !self.runtime.leaves(&job) {
                 self.kill_without_waiting(job);
             }
         }

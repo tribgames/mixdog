@@ -166,6 +166,9 @@ fn main() -> ExitCode {
         Command::Serve { desktop_confirmation_pipe, owner_stdin } => {
             #[cfg(all(feature = "alloc-profile", windows))]
             alloc_profile::enable_from_env();
+            // What a command leaves running goes on after this core, and holds nothing of what the app gave it.
+            #[cfg(target_os = "linux")]
+            mixdog_spawn::left::keep_inherited_descriptors();
             if let Err(code) = tie_children() {
                 return code;
             }

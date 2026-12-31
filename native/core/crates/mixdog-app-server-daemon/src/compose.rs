@@ -338,6 +338,8 @@ mod config_watch_tests;
 #[cfg(test)]
 mod disk_watch_tests;
 #[cfg(test)]
+mod leftover_tests;
+#[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
 mod maintenance_schedule_tests;
@@ -1155,7 +1157,8 @@ impl ComposedCore {
     }
 
     /// Takes the background commands no model waits for, and the processes they left, out of this core, whose stop then ends none
-    /// of them. For a process that ends with its one run (`mixdogd exec`); a daemon's commands end with it.
+    /// of them. For a process that ends with its one run (`mixdogd exec`); a daemon's commands end with it, and what its finished
+    /// ones left does not ([`Self::keep_leftovers`]).
     pub fn set_commands_aside(&self) -> Vec<UnawaitedCommand> {
         let runtime = &self.exec.runtime;
         let set_aside = |(job, shown, scratch): (Arc<mixdog_tools::exec::Job>, String, Option<std::path::PathBuf>)| {
@@ -1170,6 +1173,13 @@ impl ComposedCore {
             Some(UnawaitedCommand { shown, scratch, aside })
         };
         runtime.unawaited().into_iter().filter_map(set_aside).collect()
+    }
+
+    /// What finished commands of the user's work left running goes on after this core
+    /// ([`LocalProcessManager::keep_leftovers`]), but for what runs from `own`. For the daemon; a run's core (`mixdogd exec`)
+    /// decides by [`Self::set_commands_aside`].
+    pub fn keep_leftovers(&self, own: Vec<PathBuf>) {
+        self.local_processes.keep_leftovers(own);
     }
 
     /// The one file service the tools and `WriteHost` share.
@@ -1253,6 +1263,10 @@ impl ComposedCore {
     /// later `stop` agree on one reason.
     pub fn set_stop_reason(&self, reason: &str) {
         let _ = self.stop_reason.0.set(reason.to_owned());
+        // The stop steps close every session, which would end what its commands left.
+        if self.local_processes.keeps_leftovers() {
+            self.exec.runtime.leave_leftovers();
+        }
         // The stop's entry is also where closing is requested (Node's `closeRequested` flag, set before its first step): the warm-ups
         // waiting on it end now, not in the late session-directory step, which a step over its budget would skip.
         self.real.close_requested.cancel();

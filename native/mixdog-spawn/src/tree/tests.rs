@@ -215,6 +215,22 @@ async fn shutdown_neither_signals_a_reused_group_nor_forgets_an_escaped_descenda
     assert_eq!(identified, vec![&json!({"op": "kill_identified", "id": 5200})]);
 }
 
+/// A table that cannot be read tells nothing of what is left, and is read again.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unreadable_table_never_tells_that_nothing_of_the_own_programs_is_left() {
+    for (tables, ended) in [(json!([{"error": "denied"}]), false), (json!([{"error": "denied"}, {"error": "denied"}, []]), true)] {
+        let log = Log::default();
+        let clock = ScriptedClock::new(&log);
+        clock.gate.add_permits(KILL_ROUNDS);
+        let tree = Tree::new(ScriptedReader::new(&tables, &log), ScriptedSignals::new(&log), clock, ROOT, Some("leader".to_owned()));
+        tree.keep_private_group();
+        assert!(!tree.keeps_none(|_| true));
+        tree.root_reaped();
+        assert_eq!(tree.end_of(|_| true).await, ended);
+    }
+}
+
 /// The defect this catches: a kill that could not be tried now (no descriptor free) ended the rounds as though nothing were
 /// left to kill, and the process it was for lived on.
 #[tokio::test]

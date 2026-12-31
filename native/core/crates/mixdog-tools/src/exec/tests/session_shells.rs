@@ -58,6 +58,41 @@ async fn a_closing_session_kills_its_shells_and_flags_the_owner_closed() {
     assert!(!control.tasks().get("task-y").unwrap().owner_closed);
 }
 
+/// The app's end closes every session: that kills what still runs, and lets go of what a command that ended left.
+#[tokio::test]
+async fn a_session_closed_by_the_apps_end_keeps_what_its_finished_commands_left() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for app_ends in [false, true] {
+        let rig = rig();
+        let watch = FakeSurvivors::new(true);
+        let mut config = rig.runtime.config.clone_for_test();
+        config.survivors = Some(watch.clone());
+        let runtime = ExecRuntime::new(config);
+        let (shell, control) = (ShellTool::new(runtime.clone()), ShellControl::new(runtime.clone(), rig.manager.clone()));
+        let owner = ThreadId::from("t");
+        shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await.unwrap();
+        let left = runtime.get(&owner, "task-s1").expect("what the command left is a task");
+        if app_ends {
+            runtime.leave_leftovers();
+        }
+        control.cancel_owned(&owner);
+        if app_ends {
+            tokio::task::yield_now().await;
+            assert!(left.is_running() && watch.kills.load(SeqCst) == 0);
+        } else {
+            left.settled().await;
+            assert_eq!(watch.kills.load(SeqCst), 1);
+        }
+
+        watch.nothing_left.store(true, SeqCst);
+        shell.call(&ctx(&rig, "s2"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+        let running = runtime.get(&owner, "task-s2").unwrap();
+        control.cancel_owned(&owner);
+        running.settled().await;
+        assert_eq!(running.status(), JobStatus::Cancelled);
+    }
+}
+
 /// Session `t` leads `sess_agent`, and nobody leads another.
 struct Leads;
 
