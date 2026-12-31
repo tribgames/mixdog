@@ -132,13 +132,17 @@ impl AcpCountingSummarySender {
 impl mixdog_agent::compact::summary_run::SummarySender for AcpCountingSummarySender {
     async fn send(
         &self,
-        _: &str,
+        system: &str,
         prompt: &str,
         _: &mixdog_agent::compact::summary_run::SummaryCall,
     ) -> Result<mixdog_agent::compact::summary_run::SummaryResponse, mixdog_agent::compact::summary_run::SummaryFailure> {
         self.prompts.lock().unwrap().push(prompt.to_owned());
         Ok(mixdog_agent::compact::summary_run::SummaryResponse {
-            text: self.response.clone(),
+            text: match system {
+                _ if system.starts_with("# Role: cycle1-agent") => "key|fact\nwhat was said".to_owned(),
+                _ if system.starts_with("You maintain the running summary") => "HISTORY:\nwhat was done\nRULES:\nEND".to_owned(),
+                _ => self.response.clone(),
+            },
             tool_call: false,
             stop: Some(StopReason::EndTurn),
             usage: Some(mixdog_core_api::domain::provider::Usage { input_tokens: 100, output_tokens: 40, ..Default::default() }),
@@ -173,12 +177,6 @@ impl mixdog_agent::compact::summary_run::RouteResolver for AcpOpenAiMaintainerRe
     }
 }
 
-fn acp_valid_summary(critical_context: &str) -> String {
-    format!(
-        "## Goal\n- continue ACP task\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- (none)\n\n## Progress\n### Done\n- compacted\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n{critical_context}\n\n## Relevant Files\n- (none)"
-    )
-}
-
 fn acp_real_compactor(sender: Arc<AcpCountingSummarySender>, archive: Arc<AcpMemoryArchive>, context_window: u64) -> Arc<dyn Compactor> {
     use mixdog_agent::compact::compactor::{CompactorConfig, FreshCompactor, FreshParts, PlannedHandoff, SummaryConfig};
     use mixdog_agent::compact::summary_run::SummaryMode;
@@ -193,19 +191,18 @@ fn acp_real_compactor(sender: Arc<AcpCountingSummarySender>, archive: Arc<AcpMem
         blobs: Arc::new(crate::compact_support::NoBlobs),
         skills: None,
         file_restore: None,
+        recaps: None,
+        ids: None,
     });
     let handoff = PlannedHandoff {
-        parts: parts.clone(),
         fork: Arc::new(AcpColdFork),
         resolver: Arc::new(AcpOpenAiMaintainerResolver(sender)),
         config: SummaryConfig {
             mode: SummaryMode::Maintainer,
-            reserve_tokens: 0,
             context_window,
             token_calibration: 1.0,
             conversation_threshold_tokens: Some(1),
             timeout_ms: None,
-            sizes: Default::default(),
         },
     };
     Arc::new(FreshCompactor {
@@ -250,7 +247,7 @@ async fn acp_antigravity_reactive_overflow_compacts_multibyte_fresh_replay_to_fi
         messages.push(AgentMessage::tool_text(&id, format!("기록-{i}: {}{}", "é".repeat(5_500), "한글".repeat(400)), ToolKind::Normal));
     }
 
-    let summary = acp_valid_summary(&format!("- 요약기록 {}", "가".repeat(7_500)));
+    let summary = format!("요약기록 {}", "가".repeat(7_500));
     let summary_sender = AcpCountingSummarySender::new(summary);
     let archive = Arc::new(AcpMemoryArchive::new());
     let provider = AcpByteCheckingProvider::new();
@@ -270,7 +267,7 @@ async fn acp_antigravity_reactive_overflow_compacts_multibyte_fresh_replay_to_fi
         "compacted retry request must fit {PROMPT_TEXT_LIMIT} UTF-8 bytes, got {}",
         acp_wire_replay_bytes(&requests[1].messages)
     );
-    assert_eq!(summary_sender.prompts().len(), 1, "OpenAI maintainer summary should run once");
+    assert!(!summary_sender.prompts().is_empty(), "the Maintainer writes it");
     assert!(output.transcript.iter().any(|m| m.text() == protected_policy), "protected prefix must stay verbatim");
     assert!(output.transcript.iter().any(|m| m.text() == latest_user), "latest user request must stay verbatim");
     assert!(
@@ -299,7 +296,7 @@ async fn acp_antigravity_irreducible_overflow_uses_the_next_route_without_resubm
         Vec::new(),
     );
     h.route = Some(route.clone());
-    let summary = AcpCountingSummarySender::new(acp_valid_summary("- not needed"));
+    let summary = AcpCountingSummarySender::new("- not needed".to_owned());
     h.real_compactor = Some(acp_real_compactor(summary.clone(), Arc::new(AcpMemoryArchive::new()), 500_000));
     let mut cfg = RunConfig::new(ThreadId::from("t"), TurnId::from("r"), "gemini-4-neon");
     cfg.agent_mode = true;
@@ -329,7 +326,7 @@ async fn acp_antigravity_irreducible_and_no_progress_overflow_stops_across_attem
             AgentMessage::user(huge_latest),
         ];
 
-        let summary_sender = AcpCountingSummarySender::new(acp_valid_summary("- must not run"));
+        let summary_sender = AcpCountingSummarySender::new("- must not run".to_owned());
         let compactor = acp_real_compactor(summary_sender.clone(), Arc::new(AcpMemoryArchive::new()), NEON_WINDOW);
         let mut cfg = RunConfig::new(ThreadId::from("t"), TurnId::from("r"), "gemini-4-neon");
         cfg.agent_mode = true;
@@ -480,7 +477,7 @@ async fn acp_antigravity_irreducible_overflow_fallback_adopts_destination_tool_s
     h.route = Some(route.clone());
     h.mcp = Some(mcp.clone());
 
-    let summary = AcpCountingSummarySender::new(acp_valid_summary("- not needed"));
+    let summary = AcpCountingSummarySender::new("- not needed".to_owned());
     h.real_compactor = Some(acp_real_compactor(summary.clone(), Arc::new(AcpMemoryArchive::new()), 500_000));
     let mut cfg = RunConfig::new(ThreadId::from("t"), TurnId::from("r"), "gemini-4-neon");
     cfg.agent_mode = true;
@@ -509,7 +506,6 @@ async fn acp_antigravity_irreducible_overflow_fallback_adopts_destination_tool_s
 async fn acp_antigravity_coding_mode_live_session_sends_valid_suffix_when_only_fresh_replay_overflows() {
     use mixdog_agent::compact::compactor::{CompactorConfig, FreshCompactor, FreshParts, HandoffSource, PlannedHandoff, SummaryConfig};
     use mixdog_agent::compact::summary_run::SummaryMode;
-    use mixdog_agent::compact::summary_schema::summary_is_schema_valid;
     use mixdog_ai::providers::antigravity_cli::PROVIDER_ID;
     use mixdog_ai::providers::antigravity_cli::acp_wire::{
         AcpIncoming, AcpNotification, AcpRpcError, AgyModelInfo, AgySessionConfig, PermissionDecision, PromptResult,
@@ -733,9 +729,8 @@ async fn acp_antigravity_coding_mode_live_session_sends_valid_suffix_when_only_f
     let old_user = format!("Old request: {}end", "alpha ".repeat(1_667));
     let old_assistant = format!("Old answer: {}end", "bravo ".repeat(1_667));
     let new_user = format!("New request: {}end", "delta ".repeat(24_000));
-    let handoff_8kb = acp_valid_summary(&format!("- detail {}end", "note ".repeat(1_600)));
+    let handoff_8kb = format!("- detail {}end", "note ".repeat(1_600));
 
-    assert!(summary_is_schema_valid(&handoff_8kb), "8KB handoff fixture must be schema-valid");
     assert!(handoff_8kb.len() >= 8_000, "handoff fixture must be ~8KB, got {}", handoff_8kb.len());
     assert!(new_user.len() + 2 <= PROMPT_TEXT_LIMIT, "original 144KB suffix must fit PROMPT_TEXT_LIMIT");
     assert!(new_user.len() + handoff_8kb.len() > PROMPT_TEXT_LIMIT, "valid 8KB handoff plus 144KB latest message must overflow PROMPT_TEXT_LIMIT");
@@ -750,20 +745,19 @@ async fn acp_antigravity_coding_mode_live_session_sends_valid_suffix_when_only_f
         blobs: Arc::new(crate::compact_support::NoBlobs),
         skills: None,
         file_restore: None,
+        recaps: None,
+        ids: None,
     });
     let sender = AcpCountingSummarySender::new(handoff_8kb);
     let handoff = Arc::new(PlannedHandoff {
-        parts: parts.clone(),
         fork: Arc::new(AcpColdFork),
         resolver: Arc::new(AcpOpenAiMaintainerResolver(sender.clone())),
         config: SummaryConfig {
             mode: SummaryMode::Maintainer,
-            reserve_tokens: 0,
             context_window: WINDOW,
             token_calibration: 1.0,
             conversation_threshold_tokens: None,
             timeout_ms: None,
-            sizes: Default::default(),
         },
     });
     let compactor: Arc<dyn Compactor> = Arc::new(FreshCompactor {

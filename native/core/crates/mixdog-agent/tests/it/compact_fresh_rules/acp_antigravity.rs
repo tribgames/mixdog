@@ -1,13 +1,26 @@
 //! Antigravity CLI (#599) fresh-replay byte fit.
 
 use super::*;
+use mixdog_ai::providers::antigravity_cli::PROVIDER_ID;
+use mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT;
+
+const NEON_WINDOW: u64 = 1_048_576;
+
+/// The answer to a refused request in a turn, or a pass between turns.
+fn pass_over(messages: &[AgentMessage], in_turn: bool) -> CompactRequest<'_> {
+    CompactRequest {
+        budget_tokens: 157_286,
+        trigger: if in_turn { CompactTrigger::Reactive } else { CompactTrigger::Auto },
+        reference_latest_attachments: in_turn,
+        active_turn: in_turn,
+        ..request(messages, false)
+    }
+}
 
 #[tokio::test]
 async fn acp_antigravity_fresh_compaction_fits_multibyte_replay_and_preserves_mandatory_content() {
     use mixdog_agent::compact::messages::context_ack_message;
     use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult, CurrentSkills};
-    use mixdog_agent::compact::summary_run::RouteStep;
-    use mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT;
 
     struct KoreanSkill(String);
     #[async_trait]
@@ -19,9 +32,6 @@ async fn acp_antigravity_fresh_compaction_fits_multibyte_replay_and_preserves_ma
             }))
         }
     }
-
-    const NEON_WINDOW: u64 = 1_048_576;
-    const NEON_TARGET: u64 = 157_286;
 
     let protected_policy = format!("<system-reminder>\nProtected policy: preserve verbatim.\n{}\n</system-reminder>", "보호규칙".repeat(1_000));
     let pending_notif = format!(
@@ -47,43 +57,16 @@ async fn acp_antigravity_fresh_compaction_fits_multibyte_replay_and_preserves_ma
     let total_chars: usize = messages.iter().map(|m| m.text().chars().count()).sum();
     assert!(total_chars < PROMPT_TEXT_LIMIT, "fixture must stay below 150k Unicode chars while exceeding 150k UTF-8 bytes ({total_chars})");
 
-    let summary_body =
-        valid_summary("acp-multibyte").replace("## Critical Context\n- (none)", &format!("## Critical Context\n- 요약기록 {}", "가".repeat(7_500)));
-
     for active_turn in [true, false] {
         let archive = Arc::new(RecordingArchive::new());
-        let sender = Arc::new(Scripted::answering(vec![summary_body.clone()]));
-        let resolver = Arc::new(MapResolver(vec![RouteSpec {
-            step: RouteStep::Maintainer,
-            provider: "openai",
-            model: "gpt-5-mini",
-            context_window: 200_000,
-            calibration: 1.0,
-            sender: sender.clone(),
-        }]));
-        let compactor = acp_planned_compactor(
-            mixdog_ai::providers::antigravity_cli::PROVIDER_ID,
-            NEON_WINDOW,
-            1,
-            resolver,
-            archive.clone(),
-            Some(Arc::new(KoreanSkill(skill_body.clone()))),
-        );
-        let req = CompactRequest {
-            messages: &messages,
-            budget_tokens: NEON_TARGET,
-            trigger: if active_turn { CompactTrigger::Reactive } else { CompactTrigger::Auto },
-            require_reduction: false,
-            reference_latest_attachments: active_turn,
-            active_turn,
-            latest_user_prefix: "",
-            tail_reminder: None,
-            spent: None,
-        };
-
-        let output = compactor.compact(req).await.expect("reducible ACP multibyte transcript must compact to fit");
+        let model = Model::new(0, |piece, prompt| if piece == Piece::Note { Ok(format!("요약기록 {}", "가".repeat(1_500))) } else { usual(piece, prompt) });
+        let mut compactor = writing(&model, PROVIDER_ID, NEON_WINDOW, false);
+        let own = parts(&mut compactor);
+        own.archive = archive.clone();
+        own.skills = Some(Arc::new(KoreanSkill(skill_body.clone())));
+        let output = compactor.compact(pass_over(&messages, active_turn)).await.expect("reducible ACP multibyte transcript must compact to fit");
         assert!(!output.skipped, "active_turn={active_turn}: compaction must not skip");
-        assert_eq!(sender.prompts().len(), 1, "active_turn={active_turn}: OpenAI maintainer summary should run once");
+        assert_eq!(model.asked(Piece::Note).len(), 1, "active_turn={active_turn}");
 
         let replay_bytes = acp_fresh_replay_bytes(&output.messages);
         assert!(
@@ -119,11 +102,6 @@ async fn acp_antigravity_fresh_compaction_fits_multibyte_replay_and_preserves_ma
 #[tokio::test]
 async fn acp_antigravity_irreducible_mandatory_content_fails_before_summary_without_dropping_it() {
     use mixdog_agent::compact::messages::context_ack_message;
-    use mixdog_agent::compact::summary_run::RouteStep;
-    use mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT;
-
-    const NEON_WINDOW: u64 = 1_048_576;
-    const NEON_TARGET: u64 = 157_286;
 
     // Sub-case A: a single multibyte latest user request under 150k chars and 1M tokens but over 150k UTF-8 bytes.
     let huge_latest = format!("최신 한국어 요청: {}", "한".repeat(52_000));
@@ -137,31 +115,12 @@ async fn acp_antigravity_irreducible_mandatory_content_fails_before_summary_with
     ];
 
     for active_turn in [true, false] {
-        let sender = Arc::new(Scripted::answering(vec![valid_summary("must-not-run")]));
-        let resolver = Arc::new(MapResolver(vec![RouteSpec {
-            step: RouteStep::Maintainer,
-            provider: "openai",
-            model: "gpt-5-mini",
-            context_window: 200_000,
-            calibration: 1.0,
-            sender: sender.clone(),
-        }]));
-        let compactor =
-            acp_planned_compactor(mixdog_ai::providers::antigravity_cli::PROVIDER_ID, NEON_WINDOW, 1, resolver, Arc::new(RecordingArchive::new()), None);
-        let req = CompactRequest {
-            messages: &single_oversized,
-            budget_tokens: NEON_TARGET,
-            trigger: if active_turn { CompactTrigger::Reactive } else { CompactTrigger::Auto },
-            require_reduction: false,
-            reference_latest_attachments: active_turn,
-            active_turn,
-            latest_user_prefix: "",
-            tail_reminder: None,
-            spent: None,
-        };
+        let model = Model::new(0, usual);
+        let compactor = writing(&model, PROVIDER_ID, NEON_WINDOW, false);
+        let req = pass_over(&single_oversized, active_turn);
         assert!(!compactor.reduces(&req).await, "active_turn={active_turn}: irreducible ACP replay must not report reduces=true");
         assert!(compactor.compact(req).await.is_err(), "active_turn={active_turn}: irreducible multibyte latest turn must fail");
-        assert!(sender.prompts().is_empty(), "active_turn={active_turn}: irreducible ACP replay must fail before calling summary route");
+        assert!(model.sent.lock().unwrap().is_empty(), "active_turn={active_turn}: irreducible ACP replay must fail before calling summary route");
     }
 
     // Sub-case B: each mandatory message fits individually, but protected prefix + pending notification + latest user exceed 150k UTF-8 bytes together.
@@ -182,39 +141,18 @@ async fn acp_antigravity_irreducible_mandatory_content_fails_before_summary_with
         AgentMessage::sourced(Source::TaskNotification, pending_notif),
     ];
 
-    let sender = Arc::new(Scripted::answering(vec![valid_summary("must-not-run")]));
-    let resolver = Arc::new(MapResolver(vec![RouteSpec {
-        step: RouteStep::Maintainer,
-        provider: "openai",
-        model: "gpt-5-mini",
-        context_window: 200_000,
-        calibration: 1.0,
-        sender: sender.clone(),
-    }]));
-    let compactor =
-        acp_planned_compactor(mixdog_ai::providers::antigravity_cli::PROVIDER_ID, NEON_WINDOW, 1, resolver, Arc::new(RecordingArchive::new()), None);
-    let req = CompactRequest {
-        messages: &combined_mandatory,
-        budget_tokens: NEON_TARGET,
-        trigger: CompactTrigger::Reactive,
-        require_reduction: false,
-        reference_latest_attachments: true,
-        active_turn: true,
-        latest_user_prefix: "",
-        tail_reminder: None,
-        spent: None,
-    };
+    let model = Model::new(0, usual);
+    let compactor = writing(&model, PROVIDER_ID, NEON_WINDOW, false);
     assert!(
-        compactor.compact(req).await.is_err(),
+        compactor.compact(pass_over(&combined_mandatory, true)).await.is_err(),
         "combined mandatory content exceeding 150KB must refuse rather than silently dropping protected prefix or pending notification"
     );
-    assert!(sender.prompts().is_empty(), "combined irreducible mandatory content must fail before calling summary route");
+    assert!(model.sent.lock().unwrap().is_empty(), "combined irreducible mandatory content must fail before calling summary route");
 }
 
 #[tokio::test]
 async fn acp_antigravity_resized_compactor_follows_seated_provider_for_replay_byte_limit() {
     use mixdog_agent::boundary::CompactSettings;
-    use mixdog_agent::compact::summary_run::RouteStep;
     use mixdog_agent::env::SeatedRoute;
 
     let huge_korean_latest = format!("최신 한국어 요청: {}", "한".repeat(52_000));
@@ -226,385 +164,184 @@ async fn acp_antigravity_resized_compactor_follows_seated_provider_for_replay_by
     ];
 
     // Direction A: switching from openai to acp-antigravity must activate the 150KB ACP replay byte limit.
-    let to_acp_sender = Arc::new(Scripted::answering(vec![valid_summary("must-not-run")]));
-    let to_acp_resolver = Arc::new(MapResolver(vec![RouteSpec {
-        step: RouteStep::Maintainer,
-        provider: "openai",
-        model: "gpt-5-mini",
-        context_window: 200_000,
-        calibration: 1.0,
-        sender: to_acp_sender.clone(),
-    }]));
-    let openai_compactor = acp_planned_compactor("openai", 1_048_576, 1, to_acp_resolver, Arc::new(RecordingArchive::new()), None);
+    let model = Model::new(0, usual);
+    let openai_compactor = writing(&model, "openai", 1_048_576, false);
     let acp_seated = SeatedRoute {
         header: json!({ "provider": mixdog_ai::providers::antigravity_cli::PROVIDER_ID, "model": "gemini-4-neon" }).as_object().unwrap().clone(),
         settings: CompactSettings { auto: true, context_window: Some(1_048_576), token_calibration: 1.0, ..CompactSettings::default() },
     };
     let resized_to_acp = openai_compactor.resized(&acp_seated).expect("resized compactor for acp-antigravity");
-    let acp_req = CompactRequest {
-        messages: &messages,
-        budget_tokens: 157_286,
-        trigger: CompactTrigger::Reactive,
-        require_reduction: false,
-        reference_latest_attachments: true,
-        active_turn: true,
-        latest_user_prefix: "",
-        tail_reminder: None,
-        spent: None,
-    };
-    assert!(resized_to_acp.compact(acp_req).await.is_err(), "resized acp-antigravity compactor must reject irreducible >150KB fresh replay");
-    assert!(to_acp_sender.prompts().is_empty(), "resized acp-antigravity compactor must fail before calling summary route");
+    assert!(resized_to_acp.compact(pass_over(&messages, true)).await.is_err(), "resized acp-antigravity compactor must reject irreducible >150KB fresh replay");
+    assert!(model.sent.lock().unwrap().is_empty(), "resized acp-antigravity compactor must fail before calling summary route");
 
     // Direction B: switching from acp-antigravity to anthropic must drop the ACP 150KB byte limit.
-    let to_anthropic_sender = Arc::new(Scripted::answering(vec![valid_summary("anthropic-ok")]));
-    let to_anthropic_resolver = Arc::new(MapResolver(vec![RouteSpec {
-        step: RouteStep::Maintainer,
-        provider: "openai",
-        model: "gpt-5-mini",
-        context_window: 200_000,
-        calibration: 1.0,
-        sender: to_anthropic_sender.clone(),
-    }]));
-    let acp_compactor =
-        acp_planned_compactor(mixdog_ai::providers::antigravity_cli::PROVIDER_ID, 1_048_576, 1, to_anthropic_resolver, Arc::new(RecordingArchive::new()), None);
+    let acp_compactor = writing(&model, PROVIDER_ID, 1_048_576, false);
     let anthropic_seated = SeatedRoute {
         header: json!({ "provider": "anthropic", "model": "claude-opus-4-6" }).as_object().unwrap().clone(),
         settings: CompactSettings { auto: true, context_window: Some(1_000_000), token_calibration: 1.0, ..CompactSettings::default() },
     };
     let resized_to_anthropic = acp_compactor.resized(&anthropic_seated).expect("resized compactor for anthropic");
-    let anthropic_req = CompactRequest {
-        messages: &messages,
-        budget_tokens: 150_000,
-        trigger: CompactTrigger::Reactive,
-        require_reduction: false,
-        reference_latest_attachments: false,
-        active_turn: true,
-        latest_user_prefix: "",
-        tail_reminder: None,
-        spent: None,
-    };
+    let anthropic_req = CompactRequest { budget_tokens: 150_000, reference_latest_attachments: false, ..pass_over(&messages, true) };
     let output = resized_to_anthropic.compact(anthropic_req).await.expect("resized non-ACP compactor must not enforce Antigravity's 150KB limit");
     assert!(output.messages.iter().any(|m| m.text() == huge_korean_latest), "non-ACP target must preserve the 156KB latest user turn");
 }
 
-#[tokio::test]
-async fn acp_antigravity_under_threshold_preview_requires_minimum_valid_summary_headings() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use mixdog_agent::compact::summary_run::RouteStep;
-    use mixdog_agent::compact::summary_schema::{minimal_schema_summary, minimum_valid_schema_summary, summary_is_schema_valid};
-    use mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT;
-
-    const NEON_WINDOW: u64 = 1_048_576;
-    const NEON_TARGET: u64 = 157_286;
-
-    let min_headings = minimum_valid_schema_summary();
-    assert!(summary_is_schema_valid(&min_headings));
-    let concise_valid = "## Goal\n- a\n## Constraints\n- b\n## User Messages\n- c\n## Progress\n- d\n## Key Decisions\n- e\n## Next Steps\n- f\n## Critical Context\n- g\n## Relevant Files\n- h";
-    assert!(summary_is_schema_valid(concise_valid));
-    assert!(concise_valid.len() > min_headings.len() && concise_valid.len() < minimal_schema_summary().len());
-
-    let older_user = format!("이전 대화: {}", "기록".repeat(2_000));
-    let older_assistant = format!("이전 응답: {}", "완료".repeat(2_000));
-    let build_messages = |latest: String| {
-        vec![
-            system("Session rules."),
-            AgentMessage::user(older_user.clone()),
-            AgentMessage::assistant(older_assistant.clone(), Vec::new()),
-            AgentMessage::user(latest),
-        ]
-    };
-
-    let base_latest = "요청: ".to_owned();
-    let probe_msgs = build_messages(base_latest.clone());
-    let owner = mixdog_protocol::ProviderId::from(mixdog_ai::providers::antigravity_cli::PROVIDER_ID);
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let probe_archive = RecordingArchive::new();
-    let probe_ctx = FreshContext {
-        tail: TailContext { meter: &meter, rows: &Rows, archive: &probe_archive, redactor: &NoRedaction, preview: false },
-        attachments: &NoAttachments,
-    };
-    let header_only = fresh_context_compact_messages(
-        &probe_ctx,
-        &probe_msgs,
-        NEON_TARGET,
-        &FreshOptions {
-            force: true,
-            preview: true,
-            preview_summary: true,
-            active_turn: false,
-            context_window: NEON_WINDOW,
-            max_budget_tokens: NEON_WINDOW,
-            ..FreshOptions::default()
-        },
-    )
-    .await
-    .expect("header-only probe fits");
-    let base_header_bytes = acp_fresh_replay_bytes(&header_only.messages);
-    let messages_with_headroom = |headroom: usize| {
-        let pad = PROMPT_TEXT_LIMIT - headroom - base_header_bytes;
-        build_messages(format!("{base_latest}{}", "x".repeat(pad)))
-    };
-    fn make_req(messages: &[AgentMessage]) -> CompactRequest<'_> {
-        CompactRequest { budget_tokens: NEON_TARGET, trigger: CompactTrigger::Reactive, ..request(messages, true) }
-    }
-
-    // 1. Header-only fits with 80 bytes left (< 122 bytes for `\n\n` + required headings):
-    // under default threshold (no forced threshold), PlannedHandoff must refuse before calling summary.
-    let tight_msgs = messages_with_headroom(80);
-    assert!(acp_fresh_replay_bytes(&tight_msgs) > PROMPT_TEXT_LIMIT);
-    let tight_sender = Arc::new(Scripted::answering(vec![concise_valid.to_owned()]));
-    let tight_resolver = Arc::new(MapResolver(vec![RouteSpec {
-        step: RouteStep::Maintainer,
-        provider: "openai",
-        model: "gpt-5-mini",
-        context_window: 200_000,
-        calibration: 1.0,
-        sender: tight_sender.clone(),
-    }]));
-    let tight_compactor =
-        acp_planned_compactor(mixdog_ai::providers::antigravity_cli::PROVIDER_ID, NEON_WINDOW, 0, tight_resolver, Arc::new(RecordingArchive::new()), None);
-    assert!(
-        !tight_compactor.summary.as_ref().unwrap().triggered(tight_compactor.estimate_tokens(&tight_msgs[1..3])),
-        "fixture must stay under default threshold"
-    );
-    assert!(!tight_compactor.reduces(&make_req(&tight_msgs)).await, "cannot promote when minimum valid headings overflow");
-    assert!(tight_compactor.compact(make_req(&tight_msgs)).await.is_err(), "must fail cleanly when minimum valid headings cannot fit");
-    assert!(tight_sender.prompts().is_empty(), "must not spend a futile summary call");
-
-    // 2. Actual fitting case: 180 bytes left (< minimal_schema_summary's 277 bytes, >= concise_valid's 154 bytes)
-    // still promotes under the default threshold and succeeds verbatim.
-    let fitting_msgs = messages_with_headroom(180);
-    let fit_sender = Arc::new(Scripted::answering(vec![concise_valid.to_owned()]));
-    let fit_resolver = Arc::new(MapResolver(vec![RouteSpec {
-        step: RouteStep::Maintainer,
-        provider: "openai",
-        model: "gpt-5-mini",
-        context_window: 200_000,
-        calibration: 1.0,
-        sender: fit_sender.clone(),
-    }]));
-    let fit_compactor =
-        acp_planned_compactor(mixdog_ai::providers::antigravity_cli::PROVIDER_ID, NEON_WINDOW, 0, fit_resolver, Arc::new(RecordingArchive::new()), None);
-    assert!(
-        !fit_compactor.summary.as_ref().unwrap().triggered(fit_compactor.estimate_tokens(&fitting_msgs[1..3])),
-        "fitting fixture must stay under default threshold"
-    );
-    assert!(fit_compactor.reduces(&make_req(&fitting_msgs)).await, "actual fitting under-threshold ACP case must report reduces=true");
-    let fit_out = fit_compactor.compact(make_req(&fitting_msgs)).await.expect("concise valid summary must fit");
-    assert!(!fit_out.skipped);
-    assert_eq!(fit_sender.prompts().len(), 1);
-    assert!(acp_fresh_replay_bytes(&fit_out.messages) <= PROMPT_TEXT_LIMIT);
-    assert!(fit_out.messages.iter().any(|m| m.source == Some(Source::CompactSummary) && m.text().contains(concise_valid)));
-
-    // 3. Custom HandoffSource without a schema floor still fits in the 80-byte headroom.
-    struct TinyCustomHandoff(AtomicUsize);
-    #[async_trait]
-    impl HandoffSource for TinyCustomHandoff {
-        fn triggered(&self, _: u64) -> bool {
-            false
-        }
-        async fn handoff(&self, _: &[AgentMessage], _: u64, _: Option<&mixdog_agent::env::SummarySpendLog>) -> Result<Handoff, CompactError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(Handoff { text: "ok".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None })
-        }
-    }
-    let custom_source = Arc::new(TinyCustomHandoff(AtomicUsize::new(0)));
-    let custom_compactor = FreshCompactor {
-        parts: tight_compactor.parts.clone(),
-        triggers: None,
-        summary: Some(Arc::clone(&custom_source) as Arc<dyn HandoffSource>),
-        config: tight_compactor.config.clone(),
-    };
-    assert!(custom_compactor.reduces(&make_req(&tight_msgs)).await, "custom source without schema floor must still be allowed");
-    let custom_out = custom_compactor.compact(make_req(&tight_msgs)).await.expect("custom source returning 'ok' must fit in 80-byte headroom");
-    assert!(!custom_out.skipped);
-    assert_eq!(custom_source.0.load(Ordering::SeqCst), 1);
-    assert!(acp_fresh_replay_bytes(&custom_out.messages) <= PROMPT_TEXT_LIMIT);
-    assert!(custom_out.messages.iter().any(|m| m.source == Some(Source::CompactSummary) && m.text().ends_with("\n\nok")));
+/// A compactor's source that keeps the mark of an overflow, as the host's store does.
+struct RoomFloor {
+    inner: Arc<dyn HandoffSource>,
+    failed_room: Arc<Mutex<Option<usize>>>,
+    under_threshold: bool,
 }
 
-#[tokio::test]
-async fn acp_antigravity_retry_room_sizing_handles_tiny_tools_and_ignores_non_overflow_failures() {
-    use mixdog_agent::compact::summary_run::RouteStep;
-    use mixdog_ai::providers::antigravity_cli::PROVIDER_ID as ACP_ANTIGRAVITY;
-    use mixdog_ai::providers::antigravity_cli::host::PROMPT_TEXT_LIMIT;
-
-    const NEON_WINDOW: u64 = 1_048_576;
-    const NEON_TARGET: u64 = 157_286;
-
-    struct RoomFloor {
-        inner: Arc<dyn HandoffSource>,
-        failed_room: Arc<Mutex<Option<usize>>>,
+#[async_trait]
+impl HandoffSource for RoomFloor {
+    fn acp_handoff_room_floor(&self) -> Option<usize> {
+        self.failed_room.lock().unwrap().map(|room| room.saturating_add(1))
     }
-    #[async_trait]
-    impl HandoffSource for RoomFloor {
-        fn minimum_handoff_text(&self) -> Option<String> {
-            self.inner.minimum_handoff_text()
-        }
-        fn acp_handoff_room_floor(&self) -> Option<usize> {
-            self.failed_room.lock().unwrap().map(|room| room.saturating_add(1))
-        }
-        fn record_acp_handoff_overflow(&self, available_room_bytes: usize) {
-            let mut slot = self.failed_room.lock().unwrap();
-            *slot = Some(slot.map_or(available_room_bytes, |cur| cur.max(available_room_bytes)));
-        }
-        fn clear_acp_handoff_overflow(&self) {
-            *self.failed_room.lock().unwrap() = None;
-        }
-        fn triggered(&self, dropped_tokens: u64) -> bool {
-            self.inner.triggered(dropped_tokens)
-        }
-        async fn handoff(
-            &self,
-            messages: &[AgentMessage],
-            budget_tokens: u64,
-            spent: Option<&mixdog_agent::env::SummarySpendLog>,
-        ) -> Result<Handoff, CompactError> {
-            self.inner.handoff(messages, budget_tokens, spent).await
-        }
+    fn record_acp_handoff_overflow(&self, available_room_bytes: usize) {
+        let mut slot = self.failed_room.lock().unwrap();
+        *slot = Some(slot.map_or(available_room_bytes, |cur| cur.max(available_room_bytes)));
     }
-
-    fn recovery(messages: &[AgentMessage]) -> CompactRequest<'_> {
-        CompactRequest {
-            budget_tokens: NEON_TARGET,
-            trigger: CompactTrigger::Reactive,
-            active_turn: true,
-            reference_latest_attachments: true,
-            ..request(messages, false)
-        }
+    fn clear_acp_handoff_overflow(&self) {
+        *self.failed_room.lock().unwrap() = None;
     }
+    fn triggered(&self, dropped_tokens: u64) -> bool {
+        !self.under_threshold && self.inner.triggered(dropped_tokens)
+    }
+    async fn write(&self, work: Work<'_>) -> Result<Handoff, CompactError> {
+        self.inner.write(work).await
+    }
+}
 
-    fn ok_summary(text: String) -> Result<SummaryResponse, SummaryFailure> {
-        Ok(SummaryResponse { text, tool_call: false, stop: Some(StopReason::EndTurn), usage: None, input_excludes_cache: false, model: None })
+/// A session whose latest request leaves a replay just the room a short note needs.
+struct Tight {
+    in_turn: bool,
+    model: Arc<Model>,
+    note: Arc<Mutex<&'static str>>,
+    failed_room: Arc<Mutex<Option<usize>>>,
+    fullest: usize,
+}
+
+impl Tight {
+    async fn new(in_turn: bool) -> Self {
+        let note = Arc::new(Mutex::new("SHORT"));
+        let model = Model::new(0, {
+            let note = note.clone();
+            move |piece, _| match piece {
+                _ if *note.lock().unwrap() == "FAILS" => Err(SummaryFailure::Failed("transient failure".into())),
+                Piece::Recap => Ok("k|fact\nr".to_owned()),
+                Piece::Merge => Ok(merged("m", &[])),
+                Piece::Note => Ok((*note.lock().unwrap()).to_owned()),
+            }
+        });
+        let mut tight = Self { in_turn, model, note, failed_room: Arc::default(), fullest: 140_000 };
+        let mut over = PROMPT_TEXT_LIMIT;
+        while over - tight.fullest > 1 {
+            let pad = tight.fullest.midpoint(over);
+            let fits = tight.compactor(PROVIDER_ID, false).compact(tight.pass(&Self::conversation(pad))).await.is_ok();
+            *if fits { &mut tight.fullest } else { &mut over } = pad;
+            *tight.failed_room.lock().unwrap() = None;
+        }
+        tight
     }
 
-    async fn probe_header_bytes(probe_ctx: &FreshContext<'_>, probe_msgs: &[AgentMessage]) -> usize {
-        let out = fresh_context_compact_messages(
-            probe_ctx,
-            probe_msgs,
-            NEON_TARGET,
-            &FreshOptions {
-                force: true,
-                preview: true,
-                preview_summary: true,
-                active_turn: true,
-                context_window: NEON_WINDOW,
-                max_budget_tokens: NEON_WINDOW,
-                ..FreshOptions::default()
-            },
-        )
-        .await
-        .expect("header-only probe fits");
-        acp_fresh_replay_bytes(&out.messages)
+    /// One that has paid for a note that did not fit.
+    async fn overflown(in_turn: bool) -> Self {
+        let tight = Self::new(in_turn).await;
+        *tight.note.lock().unwrap() = "TOO LONG BY A LITTLE";
+        assert!(tight.compactor(PROVIDER_ID, false).compact(tight.pass(&tight.full())).await.is_err());
+        tight
     }
 
-    let concise_valid = "## Goal\n- a\n## Constraints\n- b\n## User Messages\n- c\n## Progress\n- d\n## Key Decisions\n- e\n## Next Steps\n- f\n## Critical Context\n- g\n## Relevant Files\n- h";
-    let overflowing_valid = valid_summary("overflow");
-    assert!(summary_is_schema_valid(concise_valid) && summary_is_schema_valid(&overflowing_valid));
-    assert!(2 + concise_valid.len() <= 180 && 2 + overflowing_valid.len() > 200);
+    /// The pass of a turn, or the clear of a session that rests.
+    fn pass<'a>(&self, messages: &'a [AgentMessage]) -> CompactRequest<'a> {
+        let pass = pass_over(messages, self.in_turn);
+        if self.in_turn { pass } else { CompactRequest { trigger: CompactTrigger::AutoClear, ..pass } }
+    }
 
-    let older_user = format!("이전 대화: {}", "기록".repeat(2_000));
-    let older_assistant = format!("이전 응답: {}", "완료".repeat(2_000));
-    let base_latest = "요청: ".to_owned();
-    let active_tiny_tool = |latest: String| {
-        vec![
-            system("Session rules."),
-            AgentMessage::user(older_user.clone()),
-            AgentMessage::assistant(older_assistant.clone(), Vec::new()),
-            AgentMessage::user(latest),
-            AgentMessage::assistant("", vec![ToolCall { id: "c1".into(), name: "ok".into(), arguments: json!({}), native_type: None }]),
-            AgentMessage::tool_text("c1", "ok", ToolKind::Normal),
-        ]
-    };
-    let earlier_tiny_tool = |latest: String| {
-        vec![
-            system("Session rules."),
-            AgentMessage::user(older_user.clone()),
-            AgentMessage::assistant(older_assistant.clone(), Vec::new()),
-            AgentMessage::user("ping"),
-            AgentMessage::assistant("", vec![ToolCall { id: "c0".into(), name: "ok".into(), arguments: json!({}), native_type: None }]),
-            AgentMessage::tool_text("c0", "ok", ToolKind::Normal),
-            AgentMessage::user(latest),
-        ]
-    };
-
-    let owner = mixdog_protocol::ProviderId::from(ACP_ANTIGRAVITY);
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let probe_archive = RecordingArchive::new();
-    let probe_ctx = FreshContext {
-        tail: TailContext { meter: &meter, rows: &Rows, archive: &probe_archive, redactor: &NoRedaction, preview: false },
-        attachments: &NoAttachments,
-    };
-
-    let active_base = probe_header_bytes(&probe_ctx, &active_tiny_tool(base_latest.clone())).await;
-    let active_tight = active_tiny_tool(format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - 180 - active_base)));
-    let active_improved = active_tiny_tool(format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - 200 - active_base)));
-
-    let earlier_base = probe_header_bytes(&probe_ctx, &earlier_tiny_tool(base_latest.clone())).await;
-    let earlier_tight = earlier_tiny_tool(format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - 180 - earlier_base)));
-
-    let sender = Arc::new(OutcomeSender::with_outcomes(vec![
-        Err(SummaryFailure::Failed("transient summary failure".into())),
-        ok_summary(overflowing_valid.clone()),
-        ok_summary(concise_valid.to_owned()),
-        ok_summary(overflowing_valid),
-    ]));
-    let resolver: Arc<dyn summary_run::RouteResolver> = Arc::new(MapResolver(vec![RouteSpec {
-        step: RouteStep::Maintainer,
-        provider: "openai",
-        model: "gpt-5-mini",
-        context_window: 200_000,
-        calibration: 1.0,
-        sender: sender.clone(),
-    }]));
-    let failed_room = Arc::new(Mutex::new(None));
-    let build_compactor = || {
-        let mut compactor = acp_planned_compactor(ACP_ANTIGRAVITY, NEON_WINDOW, 0, resolver.clone(), Arc::new(RecordingArchive::new()), None);
-        let inner = compactor.summary.take().expect("planned handoff");
-        compactor.summary = Some(Arc::new(RoomFloor { inner, failed_room: failed_room.clone() }));
+    fn compactor(&self, owner: &str, under_threshold: bool) -> FreshCompactor {
+        let mut compactor = writing(&self.model, owner, NEON_WINDOW, false);
+        let inner = compactor.summary.take().expect("a source");
+        compactor.summary = Some(Arc::new(RoomFloor { inner, failed_room: self.failed_room.clone(), under_threshold }));
         compactor
-    };
+    }
 
-    // 1. Summary-route error before completion must not arm the room floor.
-    let c0 = build_compactor();
-    assert!(!c0.summary.as_ref().unwrap().triggered(c0.estimate_tokens(&active_tight[1..3])), "fixture stays under default 20k threshold");
-    let proactive = CompactRequest { trigger: CompactTrigger::Auto, require_reduction: true, reference_latest_attachments: false, ..recovery(&active_tight) };
-    assert!(!c0.reduces(&proactive).await, "wait for a wire refusal before promoting a speculative replay");
-    assert!(c0.compact(recovery(&active_tight)).await.is_err());
-    assert_eq!(sender.sent.lock().unwrap().len(), 1);
-    assert_eq!(*failed_room.lock().unwrap(), None);
+    fn conversation(pad: usize) -> Vec<AgentMessage> {
+        let mut messages = vec![
+            system("Session rules."),
+            AgentMessage::user(format!("이전 대화: {}", "기록".repeat(2_000))),
+            AgentMessage::assistant(format!("이전 응답: {}", "완료".repeat(2_000)), Vec::new()),
+            AgentMessage::user(format!("요청: {}", "x".repeat(pad))),
+        ];
+        messages.extend(group("c1", "ok"));
+        messages
+    }
 
-    // 2. Active-turn tiny tool: completed-handoff overflow records unarchived 180B room (not a larger recovery reminder),
-    // so retrying identical history never pays again.
-    let c1 = build_compactor();
-    assert!(c1.reduces(&recovery(&active_tight)).await);
-    assert!(c1.compact(recovery(&active_tight)).await.is_err());
-    assert_eq!(sender.sent.lock().unwrap().len(), 2);
-    assert_eq!(*failed_room.lock().unwrap(), Some(180));
+    fn full(&self) -> Vec<AgentMessage> {
+        Self::conversation(self.fullest)
+    }
 
-    let c2 = build_compactor();
-    assert!(!c2.reduces(&recovery(&active_tight)).await);
-    assert!(c2.compact(recovery(&active_tight)).await.is_err());
-    assert_eq!(sender.sent.lock().unwrap().len(), 2, "identical active tiny-tool history must not pay again");
+    fn room(&self) -> Option<usize> {
+        *self.failed_room.lock().unwrap()
+    }
 
-    // Slightly more room (200B > 180B) recovers and clears the marker.
-    let c3 = build_compactor();
-    assert!(c3.reduces(&recovery(&active_improved)).await);
-    let recovered = c3.compact(recovery(&active_improved)).await.expect("improved room recovers");
-    assert!(!recovered.skipped && acp_fresh_replay_bytes(&recovered.messages) <= PROMPT_TEXT_LIMIT);
-    assert_eq!(sender.sent.lock().unwrap().len(), 3);
-    assert_eq!(*failed_room.lock().unwrap(), None);
+    fn calls(&self) -> usize {
+        self.model.sent.lock().unwrap().len()
+    }
+}
 
-    // 3. Earlier-turn tiny tool: archiving must likewise not inflate failed room; identical history pays once.
-    let c4 = build_compactor();
-    assert!(c4.reduces(&recovery(&earlier_tight)).await);
-    assert!(c4.compact(recovery(&earlier_tight)).await.is_err());
-    assert_eq!(sender.sent.lock().unwrap().len(), 4);
-    assert_eq!(*failed_room.lock().unwrap(), Some(180));
+/// What was written and does not fit beside the latest request marks the room there was; a pass that failed before anything was
+/// written says nothing of it.
+#[tokio::test]
+async fn a_note_that_does_not_fit_marks_the_room_there_was() {
+    let tight = Tight::new(true).await;
+    *tight.note.lock().unwrap() = "FAILS";
+    assert!(tight.compactor(PROVIDER_ID, false).compact(tight.pass(&tight.full())).await.is_err());
+    assert_eq!(tight.room(), None, "nothing was written");
+    let short = "SHORT".len();
+    let room = Tight::overflown(true).await.room().expect("marked");
+    assert!((short..short + 200).contains(&room), "{room}");
+}
 
-    let c5 = build_compactor();
-    assert!(!c5.reduces(&recovery(&earlier_tight)).await);
-    assert!(c5.compact(recovery(&earlier_tight)).await.is_err());
-    assert_eq!(sender.sent.lock().unwrap().len(), 4, "identical earlier tiny-tool history must not pay again");
+/// The same conversation is not paid for again, in a turn or by a clear at rest, whether or not it leaves enough to summarize.
+#[tokio::test]
+async fn a_replay_too_full_for_what_was_written_is_not_paid_for_again() {
+    for in_turn in [true, false] {
+        let tight = Tight::overflown(in_turn).await;
+        let (messages, paid) = (tight.full(), tight.calls());
+        for under_threshold in [false, true] {
+            let compactor = tight.compactor(PROVIDER_ID, under_threshold);
+            assert!(!compactor.reduces(&tight.pass(&messages)).await, "in a turn: {in_turn}");
+            assert!(compactor.compact(tight.pass(&messages)).await.is_err(), "in a turn: {in_turn}");
+        }
+        assert_eq!(tight.calls(), paid);
+    }
+}
+
+/// With more room it is written again and the mark goes; a clear at rest is continued by nothing.
+#[tokio::test]
+async fn more_room_has_it_written_again_and_clears_the_mark() {
+    for in_turn in [true, false] {
+        let tight = Tight::overflown(in_turn).await;
+        let improved = Tight::conversation(tight.fullest - 20);
+        let out = tight.compactor(PROVIDER_ID, !in_turn).compact(tight.pass(&improved)).await.expect("the room is enough now");
+        assert!(!out.skipped && acp_fresh_replay_bytes(&out.messages) <= PROMPT_TEXT_LIMIT);
+        assert_eq!(out.messages.iter().any(|m| m.source == Some(Source::ActiveTurnContinuation)), in_turn);
+        assert_eq!(tight.room(), None);
+    }
+}
+
+/// The mark holds back no compaction the user asks for, and none on a route without the limit.
+#[tokio::test]
+async fn a_marked_room_holds_back_neither_the_user_nor_another_provider() {
+    let tight = Tight::overflown(false).await;
+    let messages = tight.full();
+    let other = tight.compactor("anthropic", false).compact(tight.pass(&messages)).await.expect("no limit there");
+    assert!(!other.skipped);
+
+    *tight.failed_room.lock().unwrap() = Some(PROMPT_TEXT_LIMIT);
+    *tight.note.lock().unwrap() = "SHORT";
+    let manual = tight.compactor(PROVIDER_ID, false).compact(pass_over(&messages, false)).await.expect("the user's own");
+    assert!(!manual.skipped && !manual.messages.iter().any(|m| m.source == Some(Source::ActiveTurnContinuation)));
+    assert_eq!(tight.room(), None);
 }

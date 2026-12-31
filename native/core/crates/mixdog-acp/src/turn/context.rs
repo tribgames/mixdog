@@ -123,8 +123,6 @@ pub struct TurnContext {
     pub attachments: Option<Arc<dyn crate::runs::Attachments>>,
     /// Where the pictures the agent shows are kept; `None` for a turn whose pictures are shown nowhere.
     pub pictures: Option<Pictures>,
-    /// The session's conversation transcript writer for assistant text and delivered user prompts.
-    pub transcript: Option<TurnTranscript>,
     /// Set once the turn emits any visible output (text, reasoning, tool call, image card, or visible row).
     pub output_produced: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Live automatic compaction policy for mid-turn `usage_update` readings; `None` when mid-turn compaction is off.

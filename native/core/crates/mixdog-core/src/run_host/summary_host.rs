@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use mixdog_agent::compact::summary_run::{SummaryCall, SummaryFailure, SummaryResponse, SummarySender};
@@ -26,6 +26,7 @@ use crate::run_host::maintenance::{agent_can_fallback, maintainer_routes};
 use crate::run_host::retry::{RandomJitter, TimerWait};
 use crate::run_host::run_seams::EnvReader;
 use crate::run_host::run_seams::token_calibration;
+use crate::run_host::side_question_store::ForkScope;
 use crate::run_host::summary_routes::{MaintainerRoute, SessionRoute, SummaryHost};
 use mixdog_core_base::support::on_lane;
 use mixdog_core_ports::ports::route_facts::{AgentAnswer, RouteFacts, RouteSender};
@@ -289,6 +290,7 @@ impl SummaryHost for ProcessSummaryHost {
             provider: provider.to_owned(),
             account_pin: account_pin.map(str::to_owned),
             model_parameters,
+            lane: OnceLock::new(),
         })
     }
 
@@ -352,6 +354,9 @@ struct RouteSummarySender {
     provider: String,
     account_pin: Option<String>,
     model_parameters: Option<Value>,
+    /// A provider runs one request at a time on a lane. A sender is made for one text, its second, shorter request included, so
+    /// texts written at once have a lane each, closed with the sender.
+    lane: OnceLock<ForkScope>,
 }
 
 #[async_trait]
@@ -396,6 +401,7 @@ impl SummarySender for RouteSummarySender {
         };
         let options = RequestOptions {
             session_id: attributed_session(&self.thread, self.attributed),
+            transport_scope: self.attributed.then(|| self.lane.get_or_init(|| ForkScope::new(&self.thread, "compact", &provider)).name().to_owned()),
             usage_session_id: self.attributed.then(|| self.thread.as_str().to_owned()),
             account_pin: self.account_pin.clone(),
             model_parameters: self.model_parameters.clone(),

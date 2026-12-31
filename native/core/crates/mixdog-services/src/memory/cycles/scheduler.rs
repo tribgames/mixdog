@@ -13,6 +13,7 @@ use mixdog_rt::MaintenanceIo;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
+use crate::memory::conversation::Conversations;
 use crate::memory::lifecycle::Owned;
 
 /// What a run the stopping database scope refused or revoked answers.
@@ -20,7 +21,7 @@ const STOPPING: &str = "memory service stopping";
 
 use super::ledger::Ledger;
 use super::requests::{RetryRunner, claim_and_mark_scheduled_cycle, resolve_coalesce_max_retries, spawn_in, wait};
-use super::rows::{cycle1_row_due_sql, cycle1_unchunked_sql};
+use super::rows::{count_pending_rows, count_raw_unchunked_rows};
 use super::run::{Cycle1Options, Cycle1Result, Cycle1Runner};
 use super::signature::{number_or_zero, parse_interval, periodic_cycle_due, scheduled_cycle1_signature};
 use super::{Cycle1Llm, CycleConfig, CycleEmbeddings, log};
@@ -103,6 +104,7 @@ pub struct SchedulerDeps {
     pub llm: Arc<dyn Cycle1Llm>,
     pub embeddings: Arc<dyn CycleEmbeddings>,
     pub config: Arc<dyn CycleConfig>,
+    pub conversations: Arc<Conversations>,
     /// `memory-cycle-state.json`.
     pub state_file: PathBuf,
     pub lane: MaintenanceIo,
@@ -115,8 +117,8 @@ use mixdog_js::truthy_opt as truthy;
 
 impl CycleScheduler {
     pub fn new(deps: SchedulerDeps) -> Self {
-        let SchedulerDeps { db, llm, embeddings, config, state_file, lane, now, timer } = deps;
-        let runner = Cycle1Runner::new(db.clone(), llm, Arc::clone(&embeddings), Arc::clone(&config), Arc::clone(&now), Arc::clone(&timer));
+        let SchedulerDeps { db, llm, embeddings, config, conversations, state_file, lane, now, timer } = deps;
+        let runner = Cycle1Runner::new(db.clone(), llm, Arc::clone(&embeddings), Arc::clone(&config), conversations, Arc::clone(&now), Arc::clone(&timer));
         let ledger = Arc::new(Ledger::new(state_file, lane, Arc::clone(&now)));
         Self(Arc::new(Inner {
             db,
@@ -309,7 +311,7 @@ impl Inner {
     }
 
     fn periodic_cycle1_config(&self) -> Value {
-        let mut config = json!({"min_batch": 20, "session_cap": 4, "batch_size": 50, "max_packets": 4, "concurrency": 4});
+        let mut config = json!({"min_batch": 20, "session_cap": 4, "batch_size": 50, "concurrency": 4});
         let current = self.main_config.lock().expect("main config").get("cycle1").cloned();
         if let (Some(Value::Object(extra)), Value::Object(base)) = (current, &mut config) {
             base.extend(extra);
@@ -382,14 +384,14 @@ impl Inner {
 
     async fn await_run(self: Arc<Self>, config: Value, options: Cycle1Options) -> Result<Cycle1Result> {
         let in_flight = self.in_flight.lock().expect("in flight").as_ref().map(|(_, run)| run.clone());
-        let deadline = options.plan.caller_deadline_ms.map_or(0.0, |n| if n.is_nan() { 0.0 } else { n });
+        let deadline = options.caller_deadline_ms.map_or(0.0, |n| if n.is_nan() { 0.0 } else { n });
         let target = in_flight.unwrap_or_else(|| Arc::clone(&self).start_run(config, options));
         if deadline <= 0.0 {
             return target.await.map_err(run_failure);
         }
         tokio::select! {
             outcome = target => outcome.map_err(run_failure),
-            () = wait(self.timer.as_ref(), Duration::from_millis(deadline as u64)) => Ok(Cycle1Result::timed_out(deadline)),
+            () = wait(self.timer.as_ref(), Duration::from_millis(deadline as u64)) => Ok(Cycle1Result::timed_out()),
         }
     }
 
@@ -448,14 +450,7 @@ impl Inner {
     /// `backlog-probe`: the unchunked counts for the state file and the warning; answers the unchunked count (0 when it could not be
     /// read). Never fails the tick.
     async fn probe_backlog(self: &Arc<Self>, now: i64) -> i64 {
-        let unchunked_sql = cycle1_unchunked_sql("");
-        let counted = async {
-            let unchunked: i64 = self.db.query(format!("SELECT COUNT(*) c FROM entries WHERE {unchunked_sql}").as_str(), &[]).await?[0].get(0);
-            let eligible_sql = format!("SELECT COUNT(*) c FROM entries\n         WHERE {unchunked_sql}\n           AND {}", cycle1_row_due_sql("$1", ""));
-            let eligible: i64 = self.db.query(eligible_sql.as_str(), &[&now]).await?[0].get(0);
-            Ok::<_, MemoryError>((unchunked, eligible))
-        };
-        let Ok((unchunked, eligible)) = counted.await else { return 0 };
+        let (Some(unchunked), Some(eligible)) = (count_raw_unchunked_rows(&self.db).await, count_pending_rows(&self.db, now).await) else { return 0 };
         self.ledger.set_backlog(json!({"unchunked": unchunked, "unchunked_eligible": eligible, "at": now})).await;
         if unchunked > BACKLOG_WARN_PENDING {
             self.ledger.warn(&format!("backlog unchunked={unchunked} eligible={eligible}"));

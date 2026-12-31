@@ -1,22 +1,25 @@
-//! Background compaction: a summary written ahead of the trigger from a fork of the session's warm cached request, held
-//! unapplied, and swapped in at the trigger with the messages that came after it kept verbatim. The transcript is never
-//! rewritten early: the cache breaks once, at the swap. A summary still being written at the trigger is swapped in at the
-//! first request after it is done; only a session that has run as far past the trigger as it may waits for it.
+//! Background compaction: what stands for the rows that will leave (recaps and the running summary, [`Part::History`]) and
+//! the work note, a fork of the session's warm cached request ([`Part::Note`]), written ahead of the trigger, held unapplied, and
+//! swapped in at the trigger with the messages that came after them kept. The transcript is never rewritten early: the cache
+//! breaks once, at the swap. A part still being written at the trigger is swapped in at the first request after it is done;
+//! only a session that has run as far past the trigger as it may waits for it. What a compaction left to be merged is written
+//! right after it was stored ([`SummaryPrep::stored`]), and held the same way.
 
 use std::collections::VecDeque;
 use std::hash::Hasher;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use futures::future::BoxFuture;
 use mixdog_core_api::domain::provider::{Role, Usage};
 
-use crate::compact::compactor::Handoff;
-use crate::env::{CompactError, SummaryRouteUsed, SummarySpend, SummarySpendLog};
+use super::compactor::Handoff;
+use super::dropped::Redactor;
+use super::history::HeldHistory;
+use super::lanes::{CALLS_AT_ONCE, Lanes};
+use super::sizes::RESULTS_IN_TURN;
+use super::summary_run::spent_together;
+use crate::env::{CompactError, Compactor, SummaryRouteUsed, SummarySpend, SummarySpendLog};
 use crate::message::AgentMessage;
 
-/// The share of the verbatim messages' allowance a summary starts ahead of the trigger: the rest is for the step that
-/// passes it. At a 500,000 limit that is 6,750 tokens, and three requests' growth where that is more.
-pub const PREP_LEAD_SHARE: f64 = 0.75;
 /// What a session may grow by while its summary is written, in the provider's tokens: it runs past the trigger by what of
 /// this its limits allow, and starts the summary ahead by the rest. Writing one took 39 s at the median and 55 s at the 95th
 /// percentile (163 live ones, to 12-28); in 50 s of work a session grew by 7,700 at the median, 21,000 at the 90th
@@ -31,70 +34,71 @@ pub const DEFAULT_LEAD_GROWTH_TOKENS: u64 = 3_000;
 pub const DEFAULT_AGENT_GROWTH_TOKENS: u64 = 4_000;
 /// Growth samples the moving average holds.
 const GROWTH_SAMPLES: usize = 8;
-/// The share of the compaction target the verbatim messages after a held summary may take, and the share of the trigger
-/// that bounds it where the target is large beside the trigger (a limit set far below the window, many tools).
-pub const PREP_TAIL_SHARE: f64 = 0.8;
-pub const PREP_TAIL_TRIGGER_SHARE: f64 = 0.15;
-/// The share of the compaction target they may take whatever the trigger.
-pub const PREP_TAIL_LEAST_SHARE: f64 = 0.4;
-/// How many times what a compaction keeps word for word they may take, within their share of the trigger: a summary written
-/// costs more than their room does.
-pub const PREP_TAIL_VERBATIM_TIMES: f64 = 3.0;
+/// The most of the trigger a part starts ahead of it.
+const PREP_LEAD_SHARE: f64 = 0.25;
+/// What a round of recaps reads: [`CALLS_AT_ONCE`] stretches of the usual length.
+const ROUND_TOKENS: u64 = CALLS_AT_ONCE as u64 * 2_000;
+/// What a session may grow by while a round of recaps is written, a fifth of what it does while a note is.
+const ROUND_GROWTH_TOKENS: u64 = 5_000;
+/// How much more has to leave before a history written ahead is brought up to it: one stretch.
+const HISTORY_BEHIND_TOKENS: u64 = 1_500;
+/// The tool results after a note, which it cannot tell of and a compaction so keeps, that still go beside it.
+const MOST_RESULTS_AFTER_NOTE: usize = 2 * RESULTS_IN_TURN;
 /// Failed summaries after which the session prepares none.
 pub const PREP_MAX_FAILURES: u32 = 2;
 
-/// The session's sizes a summary ahead is timed by and its verbatim messages are held to.
+/// What is written ahead, each on its own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Part {
+    History,
+    Note,
+}
+
+const PARTS: [Part; 2] = [Part::History, Part::Note];
+
+impl Part {
+    fn name(self) -> &'static str {
+        match self {
+            Self::History => "history",
+            Self::Note => "note",
+        }
+    }
+}
+
+/// When the session compacts, in the provider's tokens.
 #[derive(Clone, Copy, Debug)]
 pub struct PrepLimits {
-    /// The compaction trigger, in the provider's tokens.
     pub trigger_tokens: u64,
-    /// The compaction target, in estimated tokens as the transcript is metered.
-    pub budget_tokens: u64,
-    /// What a compaction keeps word for word, in estimated tokens: the messages after a held summary are planned to take
-    /// their room there, and are held to [`PREP_TAIL_VERBATIM_TIMES`] of it.
-    pub verbatim_tokens: u64,
-    /// How far past the trigger requests may leave while the summary is written, in the provider's tokens.
+    /// How far past the trigger requests may leave while a part is written.
     pub overrun_tokens: u64,
-    /// The provider's tokens to one estimated token.
-    pub token_calibration: f64,
 }
 
 impl PrepLimits {
-    /// What the verbatim messages after a held summary are planned to take and the most they may, in the provider's tokens.
-    fn tail(&self) -> (f64, f64) {
-        let budget = self.budget_tokens as f64 * self.token_calibration;
-        let verbatim = self.verbatim_tokens as f64 * self.token_calibration;
-        let of_trigger = self.trigger_tokens as f64 * PREP_TAIL_TRIGGER_SHARE;
-        let planned = (budget * PREP_TAIL_SHARE).min(of_trigger).min(verbatim);
-        let most = (verbatim * PREP_TAIL_VERBATIM_TIMES).min(of_trigger).max(verbatim);
-        (planned, planned.max(budget * PREP_TAIL_LEAST_SHARE).min(most))
-    }
-
-    /// The most the verbatim messages after a held summary may take, in estimated tokens.
-    fn tail_tokens(&self) -> u64 {
-        (self.tail().1 / self.token_calibration) as u64
-    }
-
-    /// How far before the trigger a summary of a session that grows by `growth` a request starts, in the provider's tokens.
-    /// Only as many whole requests ahead as the verbatim messages may take, and at least one: the newest step stands outside
-    /// their room, so a summary followed by a single request fits whatever that request's size.
-    fn lead_tokens(&self, growth: u64) -> u64 {
-        let (planned, most) = self.tail();
-        let growth = growth.max(1);
-        let fitting = ((most / growth as f64) as u64).max(1) * growth;
-        let written_ahead = PREP_WRITING_TOKENS.saturating_sub(self.overrun_tokens);
-        ((planned * PREP_LEAD_SHARE) as u64).max(growth * PREP_LEAD_REQUESTS).max(written_ahead).min(fitting).min(PREP_MAX_LEAD_TOKENS)
+    /// How far before the trigger the note of a session that grows by `growth` a request starts, at least a request ahead; and
+    /// its history, by as much more as the recaps of `unwritten` tokens take.
+    fn lead_tokens(&self, growth: u64, unwritten: u64) -> u64 {
+        let rounds = unwritten.div_ceil(ROUND_TOKENS).saturating_sub(1) * ROUND_GROWTH_TOKENS;
+        let written_ahead = (PREP_WRITING_TOKENS + rounds).saturating_sub(self.overrun_tokens);
+        let most = ((self.trigger_tokens as f64 * PREP_LEAD_SHARE) as u64).min(PREP_MAX_LEAD_TOKENS);
+        (growth * PREP_LEAD_REQUESTS).max(written_ahead).min(most).max(growth)
     }
 }
 
-/// A held summary taken for the swap.
+/// A note written ahead.
 #[derive(Clone, Debug)]
-pub struct PreparedSummary {
+pub struct HeldNote {
     pub text: String,
-    pub summary_ms: f64,
-    pub route: Option<SummaryRouteUsed>,
-    /// Where the verbatim messages start: the request the summarized response answered ended just before it.
+    /// The first message it has not seen: the request the settled response answered ended just before it.
     pub anchor: usize,
+    pub route: Option<SummaryRouteUsed>,
+}
+
+/// What was written ahead, taken for the swap.
+#[derive(Clone, Debug, Default)]
+pub struct PreparedSummary {
+    pub history: Option<HeldHistory>,
+    pub note: Option<HeldNote>,
+    pub summary_ms: f64,
 }
 
 /// What a finished background summary spent, for the run to record as a compaction's own usage.
@@ -106,35 +110,26 @@ pub struct PrepBill {
     pub spends: Vec<SummarySpend>,
 }
 
-/// A settled response, as the decision to start a summary reads it.
-pub struct PrepPoint<'a> {
-    pub session: &'a str,
-    /// The transcript the response answered: everything a summary forked now covers.
-    pub messages: &'a [AgentMessage],
-    pub provider: &'a str,
-    pub model: &'a str,
-    /// The prompt the provider just measured.
-    pub prompt_tokens: u64,
-    pub limits: PrepLimits,
-    pub agent_owner: bool,
-    /// `Ok` when the fork reads a warm cache of the session's own route in a mode that forks; else the skip reason.
-    pub can_prepare: &'a (dyn Fn() -> Result<(), &'static str> + Sync),
-    pub tail_tokens: &'a (dyn Fn(&[AgentMessage]) -> u64 + Sync),
-}
-
-/// The request at the trigger, as the swap reads it; for [`SummaryPrep::idle`], the conversation at rest.
+/// The conversation at a settled response, at the trigger or at rest, and the compactor that reads and writes it.
 pub struct SwapPoint<'a> {
     pub session: &'a str,
     pub messages: &'a [AgentMessage],
     pub provider: &'a str,
     pub model: &'a str,
     pub limits: PrepLimits,
-    pub tail_tokens: &'a (dyn Fn(&[AgentMessage]) -> u64 + Sync),
+    pub by: &'a dyn Compactor,
 }
 
-/// What the summary covers: the conversation before the anchor (the leading system messages are rebuilt each turn and
-/// take no part), on the route that wrote the cache it read. Any rewrite of those messages, in the run or by an undo, a
-/// rewind or an edit outside it, changes the digest.
+/// What a preparation writes by: where its requests are entered as they are answered, and the lanes they take.
+#[derive(Default)]
+pub struct Preparation {
+    pub spent: SummarySpendLog,
+    pub lanes: Lanes,
+}
+
+/// What a part covers: the conversation before the anchor (the leading system messages are rebuilt each turn and take no
+/// part), on the session's route then. Any rewrite of those messages, in the run or by an undo, a rewind or an edit outside it,
+/// a mark that makes a value in them sensitive, and the memory's switch change the digest.
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct PrepKey {
     /// Conversation messages before the anchor.
@@ -150,8 +145,13 @@ fn leading_system(messages: &[AgentMessage]) -> usize {
 
 /// What the conversation says, as its stored rows give it back: each message's role, text, tool calls and the call it
 /// answers. Wire and bookkeeping fields (routing, ids, cache marks) are left out, so the messages a run holds and the same
-/// messages rebuilt from their rows at the next send digest alike.
-fn digest(messages: &[AgentMessage]) -> u64 {
+/// messages rebuilt from their rows at the next send digest alike. With `redactor`, as it shows them; `None` where a row it
+/// gives cannot be read back.
+pub fn digest(messages: &[AgentMessage], redactor: Option<&dyn Redactor>) -> Option<u64> {
+    if let Some(redactor) = redactor {
+        let shown = redactor.redact(messages.iter().map(crate::message_row::row_of).collect());
+        return digest(&shown.iter().map(crate::message_row::message_of).collect::<Result<Vec<_>, _>>().ok()?, None);
+    }
     let mut hasher = std::hash::DefaultHasher::new();
     let mut field = |text: &str| {
         hasher.write(text.as_bytes());
@@ -168,23 +168,29 @@ fn digest(messages: &[AgentMessage]) -> u64 {
         field(message.tool_call_id().unwrap_or(""));
         field("\u{1}");
     }
-    hasher.finish()
+    Some(hasher.finish())
 }
 
 impl PrepKey {
-    fn of(messages: &[AgentMessage], provider: &str, model: &str) -> Self {
-        let leading = leading_system(messages);
-        Self { covered: messages.len() - leading, digest: digest(&messages[leading..]), provider: provider.to_owned(), model: model.to_owned() }
+    /// `None` for a conversation that cannot be read: nothing written of it could be told to stand for it.
+    fn of(point: &SwapPoint<'_>) -> Option<Self> {
+        let leading = leading_system(point.messages);
+        Some(Self {
+            covered: point.messages.len() - leading,
+            digest: point.by.said_digest(&point.messages[leading..])?,
+            provider: point.provider.to_owned(),
+            model: point.model.to_owned(),
+        })
     }
 
-    /// The anchor in `messages`, when they still hold the covered conversation unchanged; else why not.
-    fn anchor_in(&self, messages: &[AgentMessage], provider: &str, model: &str) -> Result<usize, &'static str> {
-        if self.provider != provider || self.model != model {
+    /// The anchor in the conversation of `point`, when it still holds the covered part unchanged; else why not.
+    fn anchor_in(&self, point: &SwapPoint<'_>) -> Result<usize, &'static str> {
+        if self.provider != point.provider || self.model != point.model {
             return Err("swap_unsupported");
         }
-        let leading = leading_system(messages);
+        let leading = leading_system(point.messages);
         let anchor = leading + self.covered;
-        if anchor > messages.len() || digest(&messages[leading..anchor]) != self.digest {
+        if anchor > point.messages.len() || point.by.said_digest(&point.messages[leading..anchor]) != Some(self.digest) {
             return Err("prefix_changed");
         }
         Ok(anchor)
@@ -200,21 +206,11 @@ fn splits_tool_pair(messages: &[AgentMessage], anchor: usize) -> bool {
 
 type Outcome = Arc<Mutex<Option<Result<Handoff, CompactError>>>>;
 
-/// The background summary of `messages` by `writer`, the compactor pinned to the request settled when it was decided on
-/// ([`crate::env::Compactor::pin_summary`]). No writer, or no warm fork left to it, writes nothing and is no failure.
-pub async fn written_by(
-    writer: Option<Arc<dyn crate::env::Compactor>>,
-    messages: Vec<AgentMessage>,
-    budget_tokens: u64,
-    spent: Arc<SummarySpendLog>,
-) -> Result<Handoff, CompactError> {
-    let Some(writer) = writer else { return Err(CompactError::Aborted) };
-    writer.prepare_summary(&messages, budget_tokens, Some(&spent)).await.unwrap_or(Err(CompactError::Aborted))
-}
-
 struct Job {
     key: PrepKey,
-    /// Started again from a newer anchor because the messages after the first outgrew their share.
+    /// Of a history: what had to leave when it was started.
+    unwritten: u64,
+    /// Of a note: started again from a newer anchor because more results followed the first than go beside it.
     reprepared: bool,
     /// Written while the session sat idle, for its auto-clear.
     idle: bool,
@@ -224,16 +220,38 @@ struct Job {
     kept: bool,
     outcome: Outcome,
     done: tokio::sync::watch::Receiver<bool>,
+    /// Told once someone waits for it.
+    waited: tokio::sync::watch::Sender<bool>,
     task: tokio::task::AbortHandle,
     ready: Option<Handoff>,
 }
 
+impl Job {
+    /// Where the messages it has not seen start in the conversation of `point`, when it still goes with it.
+    fn anchor(&self, part: Part, point: &SwapPoint<'_>) -> Result<usize, &'static str> {
+        let anchor = self.key.anchor_in(point)?;
+        match part {
+            Part::Note if point.by.results_in(&point.messages[anchor..]) > MOST_RESULTS_AFTER_NOTE => Err("results_outgrown"),
+            Part::Note if splits_tool_pair(point.messages, anchor) => Err("splits_tool_pair"),
+            _ => Ok(anchor),
+        }
+    }
+}
+
 #[derive(Default)]
-struct State {
+struct Slot {
     job: Option<Job>,
     failures: u32,
+}
+
+#[derive(Default)]
+struct State {
+    history: Slot,
+    note: Slot,
     growth: VecDeque<u64>,
     last_prompt: Option<u64>,
+    /// Told as each job that was let go in flight has ended and billed.
+    ending: Vec<tokio::sync::watch::Receiver<bool>>,
 }
 
 /// Where a closed session's summary spend goes: the usage ledger, as its runs' summary spend does.
@@ -284,145 +302,222 @@ impl BillSink {
 
 type Bills = Arc<BillSink>;
 
-/// One session's background summary: at most one in flight or held, the session's prompt growth, and its failures.
+/// One session's background compaction: of each part at most one in flight or held, its failures, and the session's prompt
+/// growth.
 #[derive(Default)]
 pub struct SummaryPrep {
     state: Mutex<State>,
     bills: Bills,
+    lanes: Lanes,
 }
 
-fn trace(session: &str, event: &str, reason: &str) {
-    mixdog_rt::turn_trace!("[compact] prep session={} event={} reason={}", if session.is_empty() { "none" } else { session }, event, reason);
+fn held_history(handoff: Handoff) -> Option<HeldHistory> {
+    Some(HeldHistory { covers: handoff.covers?, kept: handoff.kept })
+}
+
+fn trace(session: &str, part: Part, event: &str, reason: &str) {
+    let session = if session.is_empty() { "none" } else { session };
+    mixdog_rt::turn_trace!("[compact] prep session={session} part={} event={event} reason={reason}", part.name());
 }
 
 fn bill_of(handoff: Option<&Handoff>, spent: &SummarySpendLog) -> PrepBill {
-    let mut spends = spent.take();
-    if spends.is_empty()
-        && let Some(handoff) = handoff
-        && let Some(usage) = &handoff.usage
-    {
-        spends.push(SummarySpend {
-            usage: usage.clone(),
-            input_excludes_cache: handoff.input_excludes_cache,
-            route: handoff.route.clone(),
-            fast: false,
-            effort: None,
-            response_model: None,
-            cache_strategy: None,
-            duration_ms: Some(handoff.summary_ms),
-        });
-    }
+    let spends = handoff.map_or_else(
+        || spent.take(),
+        |handoff| spent.take_or(handoff.usage.as_ref(), handoff.input_excludes_cache, handoff.route.as_ref(), Some(handoff.summary_ms)),
+    );
     // A summary that never came back still spent what its requests reported: those requests are the usage.
-    let reported = || spends.iter().fold(None, |total, spend| Some(crate::run::add_usage(total, &spend.usage)));
-    PrepBill {
-        usage: handoff.and_then(|h| h.usage.clone()).or_else(reported),
-        input_excludes_cache: handoff.map_or_else(|| spends.first().is_some_and(|spend| spend.input_excludes_cache), |h| h.input_excludes_cache),
-        summary_ms: handoff.map(|h| h.summary_ms),
-        spends,
-    }
+    let (usage, input_excludes_cache) = spent_together(&spends);
+    PrepBill { usage, input_excludes_cache, summary_ms: handoff.map(|h| h.summary_ms), spends }
 }
 
 /// Bills a job once its task has ended, however it ended (returned, or aborted and dropped): what the summary reported
-/// when it came back, else what its answered requests reported. A job that reported nothing bills nothing.
+/// when it came back, else what its answered requests reported. A job that reported nothing bills nothing. `done` is told after.
 struct BillOnEnd {
-    spent: Arc<SummarySpendLog>,
+    by: Arc<Preparation>,
     bills: Bills,
     written: Option<PrepBill>,
+    done: tokio::sync::watch::Sender<bool>,
 }
 
 impl Drop for BillOnEnd {
     fn drop(&mut self) {
-        let bill = self.written.take().unwrap_or_else(|| bill_of(None, &self.spent));
+        let bill = self.written.take().unwrap_or_else(|| bill_of(None, &self.by.spent));
         if bill.usage.is_some() || !bill.spends.is_empty() {
             self.bills.push(bill);
         }
+        self.done.send_replace(true);
     }
 }
 
+/// What a job is started for.
+struct Start {
+    part: Part,
+    /// The history it goes on from.
+    ahead: Option<HeldHistory>,
+    unwritten: u64,
+    reprepared: bool,
+    idle: bool,
+}
+
 impl State {
-    /// Takes in a finished job's outcome: a summary is held, a failure counted. A summary written clears the count: only
-    /// failures in a row stop the session's summaries.
+    fn slot(&mut self, part: Part) -> &mut Slot {
+        match part {
+            Part::History => &mut self.history,
+            Part::Note => &mut self.note,
+        }
+    }
+
+    fn jobs(&mut self) -> impl Iterator<Item = &mut Job> {
+        [&mut self.history, &mut self.note].into_iter().filter_map(|slot| slot.job.as_mut())
+    }
+
+    /// Takes in what finished jobs wrote: it is held, a failure counted, of a part of it too. A part written whole clears its
+    /// count: only failures in a row stop it.
     fn poll(&mut self, session: &str) {
-        let Some(job) = self.job.as_mut() else { return };
-        if job.ready.is_some() || !*job.done.borrow() {
-            return;
-        }
-        let outcome = job.outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
-        match outcome {
-            Some(Ok(handoff)) => {
-                self.failures = 0;
-                job.ready = Some(handoff);
+        for part in PARTS {
+            let slot = self.slot(part);
+            let Some(job) = slot.job.as_mut() else { continue };
+            if job.ready.is_some() || !*job.done.borrow() {
+                continue;
             }
-            Some(Err(CompactError::Aborted)) | None => self.job = None,
-            Some(Err(error)) => {
-                self.failures += 1;
-                trace(session, "failed", &format!("{error:?}"));
-                self.job = None;
+            let outcome = job.outcome.lock().unwrap_or_else(PoisonError::into_inner).take();
+            match outcome {
+                Some(Ok(handoff)) => {
+                    if handoff.failed {
+                        slot.failures += 1;
+                        trace(session, part, "failed", "in_part");
+                    } else {
+                        slot.failures = 0;
+                    }
+                    job.ready = Some(handoff);
+                }
+                Some(Err(CompactError::Aborted)) | None => slot.job = None,
+                Some(Err(error)) => {
+                    slot.failures += 1;
+                    trace(session, part, "failed", &format!("{error:?}"));
+                    slot.job = None;
+                }
             }
         }
     }
 
-    /// Lets the job go; one in flight is stopped, and bills what it spent once its task has ended.
-    fn discard(&mut self, session: &str, reason: &str) {
+    /// Lets a job go; one in flight is stopped, and bills what it spent once its task has ended.
+    fn discard(&mut self, session: &str, part: Part, reason: &str) {
         self.poll(session);
-        if let Some(job) = self.job.take() {
+        if let Some(job) = self.slot(part).job.take() {
             job.task.abort();
-            trace(session, "discarded", reason);
+            self.still_ending();
+            if !*job.done.borrow() {
+                self.ending.push(job.done);
+            }
+            trace(session, part, "discarded", reason);
         }
     }
 
-    /// Where the verbatim messages of `point` start under the job's summary, when it covers them and they fit beside it;
-    /// else the job is let go (or none is held) and `None`.
-    fn fitting(&mut self, point: &SwapPoint<'_>) -> Option<usize> {
-        let job = self.job.as_ref()?;
-        let refused = match job.key.anchor_in(point.messages, point.provider, point.model) {
-            Err(reason) => Err(reason),
-            Ok(anchor) if (point.tail_tokens)(&point.messages[anchor..]) > point.limits.tail_tokens() => Err("tail_outgrown"),
-            Ok(anchor) if splits_tool_pair(point.messages, anchor) => Err("splits_tool_pair"),
-            Ok(anchor) => Ok(anchor),
-        };
-        refused.map_err(|reason| self.discard(point.session, reason)).ok()
+    /// Whether a job that was let go has not ended yet.
+    fn still_ending(&mut self) -> bool {
+        self.ending.retain(|done| !*done.borrow());
+        !self.ending.is_empty()
     }
 
-    #[allow(clippy::too_many_arguments, reason = "the job's own facts and where it bills")]
-    fn start(
-        &mut self,
-        session: &str,
-        key: PrepKey,
-        reprepared: bool,
-        idle: bool,
-        bills: Bills,
-        start: impl FnOnce(Arc<SummarySpendLog>) -> BoxFuture<'static, Result<Handoff, CompactError>>,
-    ) {
+    fn discard_where(&mut self, session: &str, reason: &str, which: impl Fn(&Job) -> bool) {
+        self.poll(session);
+        for part in PARTS {
+            if self.slot(part).job.as_ref().is_some_and(&which) {
+                self.discard(session, part, reason);
+            }
+        }
+    }
+
+    /// Where what a part has not seen starts in the conversation of `point`; a job that no longer goes with it is let go.
+    fn fitting(&mut self, part: Part, point: &SwapPoint<'_>) -> Option<usize> {
+        let anchor = self.slot(part).job.as_ref()?.anchor(part, point);
+        anchor.map_err(|reason| self.discard(point.session, part, reason)).ok()
+    }
+
+    /// Starts a part by `point.by`, pinned to the request settled now, whatever the session sends before the job runs. `false`
+    /// where it writes nothing ahead.
+    fn start(&mut self, point: &SwapPoint<'_>, (bills, lanes): (&Bills, &Lanes), start: Start) -> bool {
+        let Start { part, ahead, unwritten, reprepared, idle } = start;
+        let (Some(writer), Some(key)) = (point.by.pin_summary(), PrepKey::of(point)) else {
+            trace(point.session, part, "skipped", "swap_unsupported");
+            return false;
+        };
         bills.reopen();
-        let spent = Arc::new(SummarySpendLog::default());
+        let messages = point.messages.to_vec();
+        let (waited, is_waited) = tokio::sync::watch::channel(false);
+        let by = Arc::new(Preparation { spent: SummarySpendLog::default(), lanes: lanes.preparing(is_waited) });
         let outcome: Outcome = Arc::default();
         let (done_tx, done) = tokio::sync::watch::channel(false);
-        let written = start(spent.clone());
         let held = outcome.clone();
         // Made before the task, so a task aborted before its first poll still bills when its future is dropped.
-        let ended = BillOnEnd { spent, bills, written: None };
+        let ended = BillOnEnd { by, bills: bills.clone(), written: None, done: done_tx };
         let task = tokio::spawn(async move {
             let mut ended = ended;
-            let result = written.await;
-            ended.written = Some(bill_of(result.as_ref().ok(), &ended.spent));
-            *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
-            drop(ended);
-            let _ = done_tx.send(true);
+            // No warm fork left to it is no failure.
+            let written = writer.prepare_summary(part, &messages, ahead.as_ref(), &ended.by).await.unwrap_or(Err(CompactError::Aborted));
+            ended.written = Some(bill_of(written.as_ref().ok(), &ended.by.spent));
+            *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(written);
         })
         .abort_handle();
-        self.job = Some(Job { key, reprepared, idle, resting: idle, kept: false, outcome, done, task, ready: None });
-        trace(
-            session,
-            "started",
-            if idle {
-                "idle_before_expiry"
-            } else if reprepared {
-                "tail_outgrown"
-            } else {
-                "lead"
-            },
-        );
+        self.slot(part).job = Some(Job { key, unwritten, reprepared, idle, resting: idle, kept: false, outcome, done, waited, task, ready: None });
+        let why = match (idle, reprepared) {
+            (true, _) => "idle_before_expiry",
+            (_, true) => "results_outgrown",
+            _ => "lead",
+        };
+        trace(point.session, part, "started", why);
+        true
+    }
+
+    /// The history is started once the room left to the trigger is within its lead, and brought up to what has to leave since,
+    /// not before that is due either; a conversation whose rows all stay needs none, unless recaps it holds have to be merged.
+    fn settle_history(&mut self, point: &SwapPoint<'_>, room: u64, growth: u64, with: (&Bills, &Lanes)) -> bool {
+        let part = Part::History;
+        let held = self.fitting(part, point).is_some();
+        if room > PREP_MAX_LEAD_TOKENS.max(growth) || self.history.failures >= PREP_MAX_FAILURES {
+            return false;
+        }
+        let unwritten = point.by.unwritten_tokens(point.messages);
+        let mut ahead = None;
+        if held {
+            let behind = |job: &mut Job| {
+                job.ready.is_some() && unwritten >= job.unwritten + HISTORY_BEHIND_TOKENS && room <= point.limits.lead_tokens(growth, unwritten - job.unwritten)
+            };
+            let Some(job) = self.history.job.take_if(behind) else { return false };
+            ahead = job.ready.and_then(held_history);
+        } else if (unwritten == 0 && !point.by.merge_due(point.messages)) || room == 0 || room > point.limits.lead_tokens(growth, unwritten) {
+            return false;
+        }
+        self.start(point, with, Start { part, ahead, unwritten, reprepared: false, idle: false })
+    }
+
+    /// The note is started once the room left to the trigger is within its lead. One held for the trigger that more results
+    /// followed than go beside it is written once more from this newer anchor; one written for a rest is only let go.
+    fn settle_note(&mut self, point: &SwapPoint<'_>, room: u64, growth: u64, with: (&Bills, &Lanes)) -> bool {
+        let part = Part::Note;
+        let mut reprepared = false;
+        if let Some(job) = &self.note.job {
+            match job.key.anchor_in(point) {
+                Err(reason) => self.discard(point.session, part, reason),
+                Ok(anchor) => {
+                    let outgrown = job.ready.is_some() && point.by.results_in(&point.messages[anchor..]) > RESULTS_IN_TURN;
+                    if !outgrown || job.reprepared {
+                        return false;
+                    }
+                    reprepared = !job.idle;
+                    self.discard(point.session, part, "results_outgrown");
+                }
+            }
+        }
+        if self.note.failures >= PREP_MAX_FAILURES || (!reprepared && (room == 0 || room > point.limits.lead_tokens(growth, 0))) {
+            return false;
+        }
+        if let Err(reason) = point.by.can_prepare_summary() {
+            trace(point.session, part, "skipped", reason);
+            return false;
+        }
+        self.start(point, with, Start { part, ahead: None, unwritten: 0, reprepared, idle: false })
     }
 
     fn growth_tokens(&self, agent_owner: bool) -> u64 {
@@ -454,124 +549,160 @@ impl SummaryPrep {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Right after a settled response: records the growth, takes in a finished summary, discards a held one the
-    /// conversation no longer matches, and starts one when the room left to the trigger is within the lead. A summary held for
-    /// the trigger whose verbatim messages outgrew their share is written once more from this newer anchor; one written for a
-    /// rest is only let go. `start` writes the summary of `point.messages` into the log it is given. `true` when a summary
-    /// started.
-    pub fn settled(&self, point: &PrepPoint<'_>, start: impl FnOnce(Arc<SummarySpendLog>) -> BoxFuture<'static, Result<Handoff, CompactError>>) -> bool {
+    /// Right after a settled response that measured `prompt_tokens`: records the growth, takes in what is finished, lets go
+    /// what the conversation no longer matches, and starts what is due. `true` when anything was.
+    pub fn settled(&self, point: &SwapPoint<'_>, prompt_tokens: u64, agent_owner: bool) -> bool {
         let mut state = self.state();
         state.poll(point.session);
-        state.observe(point.prompt_tokens);
-        let mut reprepared = false;
-        if let Some(job) = &state.job {
-            match job.key.anchor_in(point.messages, point.provider, point.model) {
-                Err(reason) => state.discard(point.session, reason),
-                Ok(anchor) => {
-                    let outgrown = job.ready.is_some() && (point.tail_tokens)(&point.messages[anchor..]) > point.limits.tail_tokens();
-                    if !outgrown || job.reprepared {
-                        return false;
-                    }
-                    reprepared = !job.idle;
-                    state.discard(point.session, "tail_outgrown");
-                }
-            }
-        }
-        if state.failures >= PREP_MAX_FAILURES {
-            return false;
-        }
-        let room = point.limits.trigger_tokens.saturating_sub(point.prompt_tokens);
-        let lead = point.limits.lead_tokens(state.growth_tokens(point.agent_owner));
-        if !reprepared && (room == 0 || room > lead) {
-            return false;
-        }
-        if let Err(reason) = (point.can_prepare)() {
-            trace(point.session, "skipped", reason);
-            return false;
-        }
-        let key = PrepKey::of(point.messages, point.provider, point.model);
-        state.start(point.session, key, reprepared, false, self.bills.clone(), start);
-        true
+        state.observe(prompt_tokens);
+        let growth = state.growth_tokens(agent_owner);
+        let room = point.limits.trigger_tokens.saturating_sub(prompt_tokens);
+        let with = (&self.bills, &self.lanes);
+        let history = state.settle_history(point, room, growth, with);
+        state.settle_note(point, room, growth, with) || history
     }
 
-    /// The session sits idle and its cache is about to expire: the summary of its whole conversation is written on the
-    /// still-warm cache and held for the idle auto-clear to swap in at the next send. One already written or held that still
-    /// fits there stands for it, and nothing starts; nor does it after the failure cap, or when `can_prepare` gives a skip
-    /// reason. `still_idle` is asked under the lock a turn start's [`Self::drop_idle`] takes: a turn that began first gets
-    /// no fork. `true` when a summary started.
-    pub fn idle(
-        &self,
-        point: &SwapPoint<'_>,
-        can_prepare: Result<(), &'static str>,
-        still_idle: &dyn Fn() -> bool,
-        start: impl FnOnce(Arc<SummarySpendLog>) -> BoxFuture<'static, Result<Handoff, CompactError>>,
-    ) -> bool {
+    /// A compaction was stored, and the session goes on with the conversation of `point`: the merge it left is started, however
+    /// far the trigger is. Only here, so once for a compaction: one that is stopped or lost waits for the lead. `true` when it was.
+    pub fn stored(&self, point: &SwapPoint<'_>) -> bool {
+        let mut state = self.state();
+        let part = Part::History;
+        if state.fitting(part, point).is_some() || state.history.failures >= PREP_MAX_FAILURES || !point.by.merge_due(point.messages) {
+            return false;
+        }
+        let unwritten = point.by.unwritten_tokens(point.messages);
+        state.start(point, (&self.bills, &self.lanes), Start { part, ahead: None, unwritten, reprepared: false, idle: false })
+    }
+
+    /// The session sits idle and its cache is about to expire: its whole conversation is written for the idle auto-clear to
+    /// swap in at the next send, the note on the still-warm cache. A part already written or held that still goes with it stands
+    /// for it, and is not started, but a history that much has to leave after since goes on from there; nor is it after the failure cap, or a note no fork can write. `still_idle` is asked under
+    /// the lock a turn start's [`Self::drop_idle`] takes: a turn that began first gets no request. `true` when a part started.
+    pub fn idle(&self, point: &SwapPoint<'_>, still_idle: &dyn Fn() -> bool) -> bool {
         let mut state = self.state();
         state.poll(point.session);
         if !still_idle() {
             return false;
         }
-        if state.fitting(point).is_some() {
-            if let Some(job) = state.job.as_mut() {
-                job.resting = true;
+        let unwritten = point.by.unwritten_tokens(point.messages);
+        let mut started = false;
+        for part in PARTS {
+            if state.fitting(part, point).is_some() {
+                let going = state.slot(part).failures < PREP_MAX_FAILURES;
+                let behind =
+                    |job: &mut Job| going && part == Part::History && !job.idle && job.ready.is_some() && unwritten >= job.unwritten + HISTORY_BEHIND_TOKENS;
+                if let Some(ahead) = state.slot(part).job.take_if(behind) {
+                    let ahead = ahead.ready.and_then(held_history);
+                    started |= state.start(point, (&self.bills, &self.lanes), Start { part, ahead, unwritten, reprepared: false, idle: false });
+                }
+                if let Some(job) = state.slot(part).job.as_mut() {
+                    job.resting = true;
+                }
+                continue;
             }
-            return false;
+            if state.slot(part).failures >= PREP_MAX_FAILURES || (part == Part::History && unwritten == 0 && !point.by.merge_due(point.messages)) {
+                continue;
+            }
+            if part == Part::Note
+                && let Err(reason) = point.by.can_prepare_summary()
+            {
+                trace(point.session, part, "skipped", reason);
+                continue;
+            }
+            started |= state.start(point, (&self.bills, &self.lanes), Start { part, ahead: None, unwritten, reprepared: false, idle: true });
         }
-        if state.failures >= PREP_MAX_FAILURES {
-            return false;
-        }
-        if let Err(reason) = can_prepare {
-            trace(point.session, "skipped", reason);
-            return false;
-        }
-        let key = PrepKey::of(point.messages, point.provider, point.model);
-        state.start(point.session, key, false, true, self.bills.clone(), start);
-        true
+        started
     }
 
-    /// The rest is over, or no summary is to be held for it any more: one written for the idle auto-clear is let go, as is
-    /// one an unload kept for it. Any other started for the trigger stays, and stands for no rest.
+    /// The rest is over, or no summary is to be held for it any more: what was written for the idle auto-clear is let go, as is
+    /// what an unload kept for it. Anything started for the trigger stays, and stands for no rest.
     pub fn drop_idle(&self, session: &str) {
         let mut state = self.state();
-        if state.job.as_ref().is_some_and(|job| job.idle || job.kept) {
-            state.discard(session, "returned");
-        } else if let Some(job) = state.job.as_mut() {
+        state.discard_where(session, "returned", |job| job.idle || job.kept);
+        for job in state.jobs() {
             job.resting = false;
         }
     }
 
-    /// Whether a request of `pressure` tokens may leave past the trigger: its summary is still being written, would be swapped
-    /// in as the conversation stands, and the session has room left to run on in.
+    /// Whether a request of `pressure` tokens may leave past the trigger: a part is still being written, would be swapped in as
+    /// the conversation stands, and the session has room left to run on in.
     pub fn runs_on(&self, point: &SwapPoint<'_>, pressure: u64) -> bool {
         if pressure >= point.limits.trigger_tokens.saturating_add(point.limits.overrun_tokens) {
             return false;
         }
         let mut state = self.state();
         state.poll(point.session);
-        state.fitting(point).is_some() && state.job.as_ref().is_some_and(|job| job.ready.is_none())
+        PARTS.into_iter().filter(|part| state.fitting(*part, point).is_some()).count() > 0 && state.jobs().any(|job| job.ready.is_none())
     }
 
-    /// The held summary for the request at the trigger, waiting for one still being written (it started before any the
-    /// blocking pass could start now) only when it would fit. `None`, with the summary discarded, when the conversation it
-    /// covers changed, the route is another, the verbatim messages outgrew their share or would split a tool call from its
-    /// result. A summary held while the cache expired is still taken: it needs no cache.
+    /// What is held for the request at the trigger, waiting for a part still being written (it started before any the
+    /// blocking pass could start now) only when it would go with the conversation. A part whose conversation changed, or that was
+    /// written on another route, is let go. What was held while the cache expired is still taken: it needs no cache.
     pub async fn take(&self, point: &SwapPoint<'_>) -> Option<PreparedSummary> {
-        let waiting = {
+        self.take_parts(&PARTS, point).await
+    }
+
+    /// [`Self::take`] of the history alone, for a compaction that has its note written anew.
+    pub async fn take_history(&self, point: &SwapPoint<'_>) -> Option<PreparedSummary> {
+        self.take_parts(&[Part::History], point).await
+    }
+
+    async fn take_parts(&self, parts: &[Part], point: &SwapPoint<'_>) -> Option<PreparedSummary> {
+        let waiting: Vec<_> = {
             let mut state = self.state();
             state.poll(point.session);
-            state.fitting(point)?;
-            let job = state.job.as_ref()?;
-            (job.ready.is_none()).then(|| job.done.clone())
+            let mut waiting = Vec::new();
+            for part in parts {
+                state.fitting(*part, point);
+                if let Some(job) = state.slot(*part).job.as_ref().filter(|job| job.ready.is_none()) {
+                    job.waited.send_replace(true);
+                    waiting.push(job.done.clone());
+                }
+            }
+            waiting
         };
-        if let Some(mut done) = waiting {
+        for mut done in waiting {
             let _ = done.wait_for(|done| *done).await;
         }
         let mut state = self.state();
         state.poll(point.session);
-        let anchor = state.fitting(point)?;
-        let handoff = state.job.take_if(|job| job.ready.is_some())?.ready?;
-        trace(point.session, "swapped", "trigger");
-        Some(PreparedSummary { text: handoff.text, summary_ms: handoff.summary_ms, route: handoff.route, anchor })
+        let mut taken = PreparedSummary::default();
+        for &part in parts {
+            let Some(anchor) = state.fitting(part, point) else { continue };
+            let Some(handoff) = state.slot(part).job.take_if(|job| job.ready.is_some()).and_then(|job| job.ready) else { continue };
+            trace(point.session, part, "swapped", "trigger");
+            // They were written side by side.
+            taken.summary_ms = taken.summary_ms.max(handoff.summary_ms);
+            match part {
+                Part::History => taken.history = held_history(handoff),
+                Part::Note => taken.note = Some(HeldNote { text: handoff.kept.note, anchor, route: handoff.route }),
+            }
+        }
+        (taken.history.is_some() || taken.note.is_some()).then_some(taken)
+    }
+
+    /// The lanes of the session's compactions, which its preparations take too.
+    pub fn lanes(&self) -> Lanes {
+        self.lanes.clone()
+    }
+
+    /// What is still being written is stopped, and gives its lanes back: a compaction that does not take it does not wait behind
+    /// it, and one that was stopped waits for it no more.
+    pub fn make_way(&self, session: &str, reason: &str) {
+        self.state().discard_where(session, reason, |job| job.ready.is_none());
+    }
+
+    /// The app ends: everything is let go, and has ended and billed what it spent when this returns, what was let go before
+    /// too.
+    pub async fn stop(&self, session: &str) {
+        let ending = {
+            let mut state = self.state();
+            state.discard_where(session, "closed", |_| true);
+            std::mem::take(&mut state.ending)
+        };
+        for mut done in ending {
+            let _ = done.wait_for(|done| *done).await;
+        }
     }
 
     /// What finished summaries spent since the last call.
@@ -580,52 +711,49 @@ impl SummaryPrep {
         self.bills.take()
     }
 
-    /// The session unloads while it rests: the summary that stands for its idle auto-clear, or is still being written,
-    /// outlives the unload for the next message to swap in; any other is stopped.
+    /// The session unloads while it rests: what stands for its idle auto-clear, or is still being written for it,
+    /// outlives the unload for the next message to swap in; anything else is stopped.
     pub fn unload(&self, session: &str) {
         let mut state = self.state();
-        state.poll(session);
-        match state.job.as_mut().filter(|job| job.resting) {
-            Some(job) => job.kept = true,
-            None => state.discard(session, "closed"),
+        state.discard_where(session, "closed", |job| !job.resting);
+        for job in state.jobs() {
+            job.kept = true;
         }
     }
 
-    /// The session closed or was deleted: its summary is stopped, and what its jobs spent, now or as a stopped one ends,
-    /// goes to `record` instead of waiting for a run that may never come. `true` when a summary [`Self::unload`] kept is
+    /// The session closed or was deleted: its writing is stopped, and what its jobs spent, now or as a stopped one ends,
+    /// goes to `record` instead of waiting for a run that may never come. `true` when something [`Self::unload`] kept is
     /// still held.
     pub fn close(&self, session: &str, record: SpendRecorder) -> bool {
         let kept = {
             let mut state = self.state();
-            state.poll(session);
-            let kept = state.job.as_ref().is_some_and(|job| job.kept);
-            if !kept {
-                state.discard(session, "closed");
-            }
-            kept
+            state.discard_where(session, "closed", |job| !job.kept);
+            state.jobs().next().is_some()
         };
         self.bills.close(record);
         kept
     }
 
-    /// The session closed, its transcript was rewritten (undo, rewind, compaction) or its route moved: any summary in
-    /// flight is stopped and any held one let go.
+    /// The session closed, its transcript was rewritten (undo, rewind, compaction) or its route moved: whatever is in
+    /// flight is stopped and whatever is held let go.
     pub fn cancel(&self, session: &str, reason: &str) {
-        self.state().discard(session, reason);
+        self.state().discard_where(session, reason, |_| true);
     }
 
-    /// Summaries ahead of the trigger are switched off: any held or being written is let go, except one that stands for the
+    /// Writing ahead of the trigger is switched off: whatever is held or being written is let go, except what stands for the
     /// session's rest, which has a switch of its own.
     pub fn cancel_for_trigger(&self, session: &str, reason: &str) {
-        let mut state = self.state();
-        if state.job.as_ref().is_some_and(|job| !job.resting) {
-            state.discard(session, reason);
-        }
+        self.state().discard_where(session, reason, |job| !job.resting);
     }
 
-    /// A summary is being written or held.
+    /// Something that was let go is still ending, its spend not billed yet.
+    pub fn ending(&self) -> bool {
+        self.state().still_ending()
+    }
+
+    /// Something is being written or held.
     pub fn holds(&self) -> bool {
-        self.state().job.is_some()
+        self.state().jobs().next().is_some()
     }
 
     /// The session closed and no summary started since: its spend goes to the recorder it closed with.
@@ -640,368 +768,4 @@ impl SummaryPrep {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn conversation(turns: usize) -> Vec<AgentMessage> {
-        use mixdog_core_api::domain::provider::{Content, Message};
-        let mut messages = vec![AgentMessage::new(Message::new(Role::System, Content::Text("rules".to_owned().into())))];
-        for i in 0..turns {
-            messages.push(AgentMessage::user(format!("q{i}")));
-            messages.push(AgentMessage::assistant(format!("a{i}"), Vec::new()));
-        }
-        messages
-    }
-
-    fn handoff(text: &str) -> Handoff {
-        Handoff {
-            text: text.into(),
-            usage: Some(Usage { input_tokens: 10, output_tokens: 5, ..Usage::default() }),
-            input_excludes_cache: false,
-            summary_ms: 7.0,
-            route: None,
-        }
-    }
-
-    const LIMITS: PrepLimits =
-        PrepLimits { trigger_tokens: 170_000, budget_tokens: 25_000, verbatim_tokens: 25_000, overrun_tokens: 10_000, token_calibration: 1.0 };
-
-    fn point<'a>(
-        messages: &'a [AgentMessage],
-        prompt: u64,
-        can: &'a (dyn Fn() -> Result<(), &'static str> + Sync),
-        tail: &'a (dyn Fn(&[AgentMessage]) -> u64 + Sync),
-    ) -> PrepPoint<'a> {
-        PrepPoint {
-            session: "s",
-            messages,
-            provider: "p",
-            model: "m",
-            prompt_tokens: prompt,
-            limits: LIMITS,
-            agent_owner: false,
-            can_prepare: can,
-            tail_tokens: tail,
-        }
-    }
-
-    fn swap<'a>(messages: &'a [AgentMessage], provider: &'a str, tail: &'a (dyn Fn(&[AgentMessage]) -> u64 + Sync)) -> SwapPoint<'a> {
-        SwapPoint { session: "s", messages, provider, model: "m", limits: LIMITS, tail_tokens: tail }
-    }
-
-    fn written(text: &'static str) -> impl FnOnce(Arc<SummarySpendLog>) -> BoxFuture<'static, Result<Handoff, CompactError>> {
-        move |_| Box::pin(async move { Ok(handoff(text)) })
-    }
-
-    const WARM: &(dyn Fn() -> Result<(), &'static str> + Sync) = &|| Ok(());
-    const SMALL: &(dyn Fn(&[AgentMessage]) -> u64 + Sync) = &|m: &[AgentMessage]| m.len() as u64 * 100;
-
-    /// Only a summary request that failed counts toward the cap, and a summary written clears the count: no fork left to
-    /// write one is no failure, and failures apart from each other never stop the session's summaries.
-    #[tokio::test]
-    async fn only_failures_in_a_row_stop_the_summaries() {
-        let messages = conversation(3);
-        let failing = || -> BoxFuture<'static, Result<Handoff, CompactError>> { Box::pin(async { Err(CompactError::Failed("no".into())) }) };
-        let prep = SummaryPrep::new();
-        for _ in 0..3 {
-            assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), |spent| Box::pin(written_by(None, Vec::new(), 1, spent))));
-            prep.take(&swap(&messages, "p", SMALL)).await;
-        }
-        for outcome in [false, true, false] {
-            let start = move |_: Arc<SummarySpendLog>| -> BoxFuture<'static, Result<Handoff, CompactError>> {
-                if outcome { Box::pin(async { Ok(handoff("ok")) }) } else { failing() }
-            };
-            assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), start));
-            prep.take(&swap(&messages, "p", SMALL)).await;
-        }
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("s")), "one failure since the last summary");
-    }
-
-    /// Whatever ends a summary, its spend reaches the bills with its usage: one finished but let go before anyone took it
-    /// in, and one stopped in flight for the requests it got answers to.
-    #[tokio::test]
-    async fn every_summary_spend_is_billed_however_it_ends() {
-        let messages = conversation(3);
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("held")));
-        while !prep.state().job.as_ref().is_some_and(|job| *job.done.borrow()) {
-            tokio::task::yield_now().await;
-        }
-        prep.cancel("s", "closed");
-        let finished = prep.bills("s");
-        assert_eq!(finished.len(), 1);
-        assert_eq!(finished[0].usage.as_ref().map(|usage| usage.output_tokens), Some(5), "the finished summary's usage");
-
-        let answered = Usage { input_tokens: 40, output_tokens: 3, ..Usage::default() };
-        let spend = SummarySpend {
-            usage: answered.clone(),
-            input_excludes_cache: false,
-            route: None,
-            fast: false,
-            effort: None,
-            response_model: None,
-            cache_strategy: None,
-            duration_ms: None,
-        };
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), move |spent| {
-            spent.push(spend);
-            Box::pin(futures::future::pending())
-        }));
-        prep.cancel("s", "closed");
-        // Billed once the stopped task has ended, not read while it may still be writing.
-        while !prep.unbilled() {
-            tokio::task::yield_now().await;
-        }
-        let stopped = prep.bills("s");
-        assert_eq!(stopped.len(), 1);
-        assert_eq!(stopped[0].usage, Some(answered), "what the answered request reported");
-        assert!(!prep.unbilled());
-    }
-
-    /// A closed session's spend is recorded at the close, and a summary stopped there is recorded once its task ends: none
-    /// waits for a next run.
-    #[tokio::test]
-    async fn a_closed_sessions_summary_spend_is_recorded_at_the_close() {
-        let messages = conversation(3);
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("held")));
-        while !prep.unbilled() {
-            tokio::task::yield_now().await;
-        }
-        let answered = Usage { input_tokens: 40, output_tokens: 3, ..Usage::default() };
-        let spend = SummarySpend {
-            usage: answered.clone(),
-            input_excludes_cache: false,
-            route: None,
-            fast: false,
-            effort: None,
-            response_model: None,
-            cache_strategy: None,
-            duration_ms: None,
-        };
-        prep.take(&swap(&messages, "p", SMALL)).await.expect("held");
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), move |spent| {
-            spent.push(spend);
-            Box::pin(futures::future::pending())
-        }));
-        let recorded: Arc<Mutex<Vec<Usage>>> = Arc::default();
-        let into = recorded.clone();
-        prep.close("s", Box::new(move |spends| into.lock().unwrap().extend(spends.into_iter().map(|spend| spend.usage))));
-        assert_eq!(recorded.lock().unwrap().len(), 1, "the written summary's spend, at the close");
-        while recorded.lock().unwrap().len() < 2 {
-            tokio::task::yield_now().await;
-        }
-        assert_eq!(recorded.lock().unwrap()[1], answered, "the stopped summary's, once its task ended");
-        assert!(!prep.unbilled() && prep.bills("s").is_empty(), "nothing left for a next run");
-    }
-
-    /// A summary written over the messages a run holds is swapped in over the same messages rebuilt from their stored rows,
-    /// as the auto-clear at the next send reads them.
-    #[tokio::test]
-    async fn a_summary_written_in_a_run_swaps_in_over_the_rows_rebuilt_at_the_next_send() {
-        use crate::message::ToolKind;
-        use crate::message_row::{message_of, row_of};
-        use mixdog_core_api::domain::provider::ToolCall;
-        let call = ToolCall { id: "c1".into(), name: "read".into(), arguments: serde_json::json!({ "path": "a.rs", "lines": 20 }), native_type: None };
-        let mut held = conversation(2);
-        held.push(AgentMessage::user("read it"));
-        held.push(AgentMessage::assistant("reading", vec![call]));
-        held.push(AgentMessage::tool_text("c1", "fn main() {}", ToolKind::Normal));
-        held.push(AgentMessage::assistant("done", Vec::new()));
-        let rebuilt: Vec<AgentMessage> = held.iter().map(|message| message_of(&row_of(message)).expect("a stored row")).collect();
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&held, 165_000, WARM, SMALL), written("in the run")));
-        let taken = prep.take(&swap(&rebuilt, "p", SMALL)).await.expect("the rebuilt conversation is the one summarized");
-        assert_eq!(taken.anchor, rebuilt.len());
-    }
-
-    /// A rest's summary held over later turns that outgrow it is let go, and nothing is written in its place until the trigger
-    /// is near: only a summary started for the trigger is written once more from a newer anchor.
-    #[tokio::test]
-    async fn an_outgrown_rest_summary_is_not_written_again_far_from_the_trigger() {
-        let messages = conversation(3);
-        let later = conversation(8);
-        let big: &(dyn Fn(&[AgentMessage]) -> u64 + Sync) = &|m: &[AgentMessage]| m.len() as u64 * 6_000;
-        for (prompt, starts) in [(50_000, false), (165_000, true)] {
-            let prep = SummaryPrep::new();
-            assert!(prep.idle(&swap(&messages, "p", big), Ok(()), &|| true, written("idle")));
-            while !prep.unbilled() {
-                tokio::task::yield_now().await;
-            }
-            assert!(!prep.settled(&point(&messages, prompt, WARM, big), written("none")), "it still fits");
-            assert_eq!(prep.settled(&point(&later, prompt, WARM, big), written("trigger")), starts, "at {prompt}");
-            assert_eq!(prep.holds(), starts, "at {prompt}");
-        }
-    }
-
-    /// The limits of a session on a `window` of a model of `model` tokens, compacted at `limit` when it set one.
-    fn limits(window: u64, model: u64, limit: Option<u64>, request_reserve_tokens: u64, token_calibration: f64) -> PrepLimits {
-        crate::boundary::CompactPolicy::resolve(&crate::boundary::CompactSettings {
-            auto: true,
-            context_window: Some(window),
-            model_window: Some(model),
-            auto_limit: limit,
-            request_reserve_tokens,
-            token_calibration,
-            ..Default::default()
-        })
-        .expect("a window")
-        .prep_limits()
-    }
-
-    /// Whatever the limit, the calibration and the growth: a summary that starts still fits when the session goes on growing
-    /// as it did, one starts at least a request ahead, and none starts later than three requests ahead where one started there still fitted 40% of the target and the
-    /// allowance.
-    #[test]
-    fn a_steadily_growing_session_keeps_its_summary_at_every_limit() {
-        let sizes = [
-            (32_000, 32_000, None),
-            (64_000, 64_000, None),
-            (128_000, 128_000, None),
-            (200_000, 200_000, None),
-            (500_000, 1_000_000, None),
-            (1_000_000, 1_000_000, None),
-            (1_000_000, 1_000_000, Some(100_000)),
-            (1_000_000, 1_000_000, Some(200_000)),
-        ];
-        for (window, model, limit) in sizes {
-            for calibration in [1.0, 1.15, 1.4] {
-                for reserve in [0, 8_000] {
-                    let limits = limits(window, model, limit, reserve, calibration);
-                    for growth in (500..=60_000).step_by(500) {
-                        let at = format!("{window} {limit:?} x{calibration} reserve {reserve} growth {growth}");
-                        let kept = |lead: u64| (lead.div_ceil(growth) * growth) as f64 / calibration;
-                        let lead = limits.lead_tokens(growth);
-                        assert!(lead <= growth || kept(lead) <= limits.tail_tokens() as f64 + 1.0, "{at}: {lead} is thrown away");
-                        assert!(lead >= growth, "{at}: {lead} starts none");
-                        let three = (growth * 3).min(60_000);
-                        if kept(three) <= (limits.budget_tokens as f64 * 0.4).min(limits.verbatim_tokens as f64) {
-                            assert!(lead >= three, "{at}: {lead} is later than {three}");
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// What a session grows by while its summary is written is made room for past the trigger, by a tenth of it at most and
-    /// never in the last 30,000 tokens of the model; the summary starts earlier by what is missing there.
-    #[test]
-    fn the_room_to_write_in_lies_past_the_trigger_where_the_model_has_it() {
-        for (window, model, limit, overrun, lead) in [
-            (500_000, 1_000_000, None, 25_000, 9_000),
-            (1_000_000, 1_000_000, None, 20_000, 9_000),
-            (1_000_000, 1_000_000, Some(100_000), 10_000, 15_000),
-            (200_000, 200_000, None, 0, 12_000),
-            (32_000, 32_000, None, 0, 3_000),
-        ] {
-            let limits = limits(window, model, limit, 0, 1.0);
-            assert_eq!((limits.overrun_tokens, limits.lead_tokens(3_000)), (overrun, lead), "{window} of {model}, limit {limit:?}");
-        }
-    }
-
-    /// Past what a compaction keeps word for word, the messages after a summary take no more than their share of the trigger:
-    /// a compacted session with a low limit stays well below its next compaction.
-    #[test]
-    fn the_messages_after_a_summary_stay_a_small_part_of_a_low_limit() {
-        for (window, model, limit, reserve) in
-            [(1_000_000, 1_000_000, Some(60_000), 10_000), (400_000, 400_000, Some(50_000), 0), (64_000, 64_000, None, 12_000), (500_000, 1_000_000, None, 0)]
-        {
-            let limits = limits(window, model, limit, reserve, 1.0);
-            let share = (limits.trigger_tokens as f64 * PREP_TAIL_TRIGGER_SHARE) as u64;
-            assert!(limits.tail_tokens() <= share.max(limits.verbatim_tokens), "{window} limit {limit:?}: {}", limits.tail_tokens());
-        }
-    }
-
-    /// A request leaves past the trigger only while a summary that fits the conversation is being written and the session
-    /// has room to run on in; what came meanwhile is kept behind the summary.
-    #[tokio::test]
-    async fn a_session_runs_on_only_while_its_summary_is_being_written() {
-        let messages = conversation(3);
-        let mut later = messages.clone();
-        later.push(AgentMessage::assistant("reply", Vec::new()));
-        let at = LIMITS.trigger_tokens;
-        let most = at + LIMITS.overrun_tokens;
-        let prep = SummaryPrep::new();
-        assert!(!prep.runs_on(&swap(&later, "p", SMALL), at), "none is being written");
-        let (finish, finished) = tokio::sync::oneshot::channel::<Result<Handoff, CompactError>>();
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), |_| Box::pin(async move { finished.await.expect("sent") })));
-        assert!(prep.runs_on(&swap(&later, "p", SMALL), most - 1));
-        assert!(!prep.runs_on(&swap(&later, "p", SMALL), most), "no room left");
-        let none = PrepLimits { overrun_tokens: 0, ..LIMITS };
-        assert!(!prep.runs_on(&SwapPoint { limits: none, ..swap(&later, "p", SMALL) }, at), "no room at all");
-        assert!(prep.holds(), "it is waited for instead");
-        assert!(finish.send(Ok(handoff("held"))).is_ok(), "still written");
-        while !prep.unbilled() {
-            tokio::task::yield_now().await;
-        }
-        let taken = prep.take(&swap(&later, "p", SMALL)).await.expect("held");
-        assert_eq!((taken.text.as_str(), taken.anchor), ("held", messages.len()));
-
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), |_| Box::pin(async { Err(CompactError::Failed("no".into())) })));
-        assert!(prep.take(&swap(&later, "p", SMALL)).await.is_none());
-        assert!(!prep.runs_on(&swap(&later, "p", SMALL), at), "a failed one lets no request go on");
-    }
-
-    /// A cold cache (or a mode that does not fork) starts nothing; two failures stop the session's summaries.
-    #[tokio::test]
-    async fn a_cold_cache_skips_and_failures_cap() {
-        let messages = conversation(3);
-        assert!(!SummaryPrep::new().settled(&point(&messages, 165_000, &|| Err("cold_cache"), SMALL), written("s")));
-        let prep = SummaryPrep::new();
-        for _ in 0..PREP_MAX_FAILURES {
-            assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), |_| Box::pin(async { Err(CompactError::Failed("no".into())) })));
-            prep.take(&swap(&messages, "p", SMALL)).await;
-        }
-        assert!(!prep.settled(&point(&messages, 165_000, WARM, SMALL), written("s")), "stopped after two failures");
-        assert!(prep.bills("s").is_empty(), "failures that reported no usage bill nothing");
-        assert!(!prep.unbilled(), "so a closed session's entry is let go");
-    }
-
-    /// The held summary is taken with the messages since its anchor; a rewrite of what it covers or another route
-    /// discards it.
-    #[tokio::test]
-    async fn the_swap_takes_the_held_summary_and_a_changed_prefix_or_route_discards_it() {
-        let messages = conversation(3);
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("held")));
-        let mut later = messages.clone();
-        later.push(AgentMessage::assistant("reply", Vec::new()));
-        later.push(AgentMessage::user("next"));
-        let taken = prep.take(&swap(&later, "p", SMALL)).await.expect("held");
-        assert_eq!((taken.text.as_str(), taken.anchor), ("held", messages.len()));
-        assert!(!prep.holds(), "taken once");
-        assert_eq!(prep.bills("s").len(), 1, "billed when written");
-
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("held")));
-        let mut edited = later.clone();
-        edited[1] = AgentMessage::user("edited");
-        assert!(prep.take(&swap(&edited, "p", SMALL)).await.is_none(), "prefix_changed");
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("held")));
-        assert!(prep.take(&swap(&later, "other", SMALL)).await.is_none(), "swap_unsupported");
-        assert!(!prep.holds());
-    }
-
-    /// A tool result after the anchor whose call came before it cannot be split from it.
-    #[test]
-    fn a_split_tool_pair_is_found() {
-        use crate::message::ToolKind;
-        use mixdog_core_api::domain::provider::ToolCall;
-        let call = ToolCall { id: "c1".into(), name: "read".into(), arguments: serde_json::json!({}), native_type: None };
-        let messages = vec![AgentMessage::user("go"), AgentMessage::assistant("", vec![call]), AgentMessage::tool_text("c1", "ok", ToolKind::Normal)];
-        assert!(splits_tool_pair(&messages, 2));
-        assert!(!splits_tool_pair(&messages, 1));
-        assert!(!splits_tool_pair(&messages, 3));
-    }
-
-    /// A close stops the summary being written.
-    #[tokio::test]
-    async fn a_close_cancels_the_summary_in_flight() {
-        let messages = conversation(3);
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), |_| Box::pin(futures::future::pending())));
-        prep.cancel("s", "closed");
-        assert!(!prep.holds());
-        assert!(prep.take(&swap(&messages, "p", SMALL)).await.is_none());
-    }
-}
+mod tests;

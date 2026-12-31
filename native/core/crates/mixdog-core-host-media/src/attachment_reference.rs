@@ -560,6 +560,14 @@ impl AttachmentSeam for ReferencedMedia {
         }
     }
 
+    async fn stored_path(&self, part: &ContentPart) -> Option<String> {
+        let ContentPart::File { source: BinarySource::AttachmentRef(reference), filename, mime_type, text: Some(_), .. } = part else { return None };
+        match self.files.named_file(reference, filename.as_deref().unwrap_or(""), mime_type, None).await {
+            Ok(path) => Some(path),
+            Err(()) => self.files.blob_path(reference).ok(),
+        }
+    }
+
     /// `referenceMessageMedia`: a user message with every referencable media part of its own
     /// content replaced by its reference text (other roles and tool results stay as they are).
     async fn reference_media(&self, message: &AgentMessage) -> AgentMessage {

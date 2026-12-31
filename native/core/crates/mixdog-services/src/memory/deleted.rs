@@ -28,14 +28,18 @@ pub fn record<P: WriteProof>(lane: &P, data_dir: &Path, id: &str, transcripts: &
     Ok(())
 }
 
+/// The names in the folder `dir`: none where there is no such folder.
+pub(crate) fn names_in<P: ReadProof>(lane: &P, dir: &Path) -> io::Result<Vec<String>> {
+    match mixdog_statefile::list_dir(lane, dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        names => names,
+    }
+}
+
 /// The conversations recorded and not settled. A record that does not read back names its conversation alone.
 pub(crate) fn outstanding<P: ReadProof>(lane: &P, data_dir: &Path) -> io::Result<Vec<Deleted>> {
     let dir = data_dir.join(DIR);
-    let names = match mixdog_statefile::list_dir(lane, &dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        names => names?,
-    };
-    Ok(names
+    Ok(names_in(lane, &dir)?
         .iter()
         .filter_map(|name| name.strip_suffix(".json"))
         .map(|id| {
@@ -49,10 +53,7 @@ pub(crate) fn outstanding<P: ReadProof>(lane: &P, data_dir: &Path) -> io::Result
 
 /// Where a transcript of conversation `id` may lie: in each project folder.
 pub(crate) fn transcripts_in<P: ReadProof>(lane: &P, projects: &Path, id: &str) -> io::Result<Vec<PathBuf>> {
-    let names = match mixdog_statefile::list_dir(lane, projects) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        names => names?,
-    };
+    let names = names_in(lane, projects)?;
     let folders = names.iter().map(|name| projects.join(name)).filter(|path| mixdog_statefile::metadata(lane, path).is_ok_and(|meta| meta.is_dir()));
     Ok(folders.map(|folder| folder.join(format!("{id}.jsonl"))).collect())
 }

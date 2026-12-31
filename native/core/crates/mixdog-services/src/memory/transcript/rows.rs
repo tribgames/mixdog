@@ -9,7 +9,7 @@ use mixdog_rt::{CancellationToken, LaneToken, MaintenanceIo};
 use mixdog_statefile::{metadata, read_range};
 use serde_json::Value;
 
-use crate::memory::ingest_shape::{session_message_content_for_ingest, should_exclude_ingest_message};
+use crate::memory::ingest_shape::{item_id, session_message_content_for_ingest, should_exclude_ingest_message};
 
 /// A transcript timestamp (seconds, ms or ISO string) in ms, and whether the file recorded it
 /// (`recorded`) or it was made up at collection (`collected`).
@@ -21,11 +21,6 @@ pub fn parse_ts_with_source(value: Option<&Value>, fallback_ms: f64) -> (f64, &'
     }
     let parsed = date_parse(&value.map_or_else(|| "undefined".to_owned(), value_to_string));
     if parsed.is_finite() { (parsed, "recorded") } else { (fallback_ms, "collected") }
-}
-
-/// `parseTsToMs`.
-pub fn parse_ts_to_ms(value: Option<&Value>, now_ms: f64) -> f64 {
-    parse_ts_with_source(value, now_ms).0
 }
 
 /// The session cwd Mixdog embeds as a top-level `cwd` on every message row, read from the first
@@ -63,6 +58,8 @@ pub struct TranscriptRow {
     pub content: String,
     pub ts_ms: f64,
     pub time_source: &'static str,
+    /// The stored item the line was written from; none in a line of 1.5.10.
+    pub item_id: Option<String>,
 }
 
 /// The row a parsed line contributes, or none when it is not a pure conversation row. The role is
@@ -97,5 +94,5 @@ pub fn transcript_row_from_line(parsed: &Value, now_ms: f64) -> Option<Transcrip
     }
     let stamp = parsed.get("timestamp").filter(|v| !v.is_null()).or_else(|| parsed.get("ts"));
     let (ts_ms, time_source) = parse_ts_with_source(stamp, now_ms);
-    Some(TranscriptRow { role, content, ts_ms, time_source })
+    Some(TranscriptRow { role, content, ts_ms, time_source, item_id: item_id(parsed).map(str::to_owned) })
 }

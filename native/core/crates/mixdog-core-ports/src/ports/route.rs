@@ -13,7 +13,7 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
-use mixdog_agent::compact::fresh::SUMMARY_PREFIX;
+use mixdog_agent::project::SUMMARY_PREFIX_ANCHOR;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::orch::util::PortError;
@@ -152,7 +152,7 @@ pub fn header_names_session(header: &Header) -> bool {
 pub fn is_summary_anchor(message: &Value) -> bool {
     mixdog_store::user_message_kind::is_summary_message(message)
         || (message.get("role").and_then(Value::as_str) == Some("user")
-            && message.get("content").and_then(Value::as_str).is_some_and(|c| c.starts_with(SUMMARY_PREFIX)))
+            && message.get("content").and_then(Value::as_str).is_some_and(|c| c.starts_with(SUMMARY_PREFIX_ANCHOR)))
 }
 
 /// The effort a route is on, as clients read it (the runtime facade's `effort` getter, `runtime-facade.mjs:74`): the effective

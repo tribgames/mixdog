@@ -446,7 +446,6 @@ fn run_agent_boxed(run: Run) -> Pin<Box<dyn Future<Output = Result<mixdog_agent:
 
 struct DriveContext {
     turn_context: String,
-    turn_transcript: Option<mixdog_core_session::session::transcript_writer::TurnTranscript>,
     injected: bool,
     request: String,
     generation: u64,
@@ -578,7 +577,6 @@ impl DriveContext {
             injected: self.injected,
             goal_reminder,
             notice,
-            transcript: self.turn_transcript.clone(),
             turn_context: self.turn_context.clone(),
             unattended: self.unattended,
             generation: self.generation,
@@ -787,9 +785,9 @@ async fn prepare_drive(
         }
         header.insert(key.to_owned(), Value::from(recorded));
     }
-    let turn_transcript = transcripts.as_ref().and_then(|files| files.turn(thread.as_str(), &header, &prior));
-    if let Some(transcript) = &turn_transcript {
-        transcript.prompt(&input_body);
+    // The replies reach it from the session as their rows are stored.
+    if let Some(transcript) = transcripts.as_ref().and_then(|files| files.turn(thread.as_str(), &header, &prior, &stored_ids)) {
+        transcript.row(mixdog_services::memory::ingest_shape::with_item_id(input_body.clone(), input_item.as_str()));
     }
     // `dispatchPromptSubmit` (`turn-prepare.mjs:185-208`), after the prompt row and before the model is asked: a handler's
     // block refuses the turn (`prompt blocked by hook: <reason>`), a hook failure decides nothing, and the context the
@@ -882,7 +880,6 @@ async fn prepare_drive(
         generation,
         request,
         injected,
-        turn_transcript,
         turn_context,
         _live,
     };
@@ -1123,7 +1120,6 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         compaction_guard,
         on_tool_result,
         injected,
-        turn_transcript,
         turn_context,
         ..
     } = ctx;
@@ -1331,7 +1327,6 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         task_waits: Mutex::default(),
         context: context.clone(),
         sink: sink.clone(),
-        transcript: turn_transcript.clone(),
         agent_route,
         holds_thinking: notice_turn.is_some(),
     });
@@ -1533,10 +1528,6 @@ impl RunEnd {
             input_excludes_cache: output.input_excludes_cache,
         };
         let _ = self.end_port.settled(settled).await;
-        // `transcript.appendFinalAssistant(result)` (`turn-settle.mjs:44`): `historyContent ?? content`.
-        if let Some(turn_transcript) = &ctx.turn_transcript {
-            turn_transcript.final_text(output.response.history_content.as_deref().unwrap_or(&output.response.content));
-        }
         // The `Stop` hook is not asked here: the agent loop asks it when the model ends its turn, so a block can
         // continue the turn (owner-approved difference from Node's `completeTurn`).
         sink.live.clear();

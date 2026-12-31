@@ -290,7 +290,6 @@ fn register_queued_job(followup: &QueuedFollowup, started_at_ms: i64) -> Option<
             cancel: None,
             block_task_cancel: false,
             started_at_ms: Some(started_at_ms),
-            cwd: None,
             render: None,
         })
         .ok()?;

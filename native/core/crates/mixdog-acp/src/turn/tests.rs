@@ -225,7 +225,6 @@ fn test_context(cancel: CancellationToken) -> TurnContext {
         selected_window: crate::runs::AcpWindow::Automatic,
         attachments: None,
         pictures: None,
-        transcript: None,
         output_produced: None,
         mid_turn_compaction: None,
         compaction_guard: mixdog_agent::limits::CompactionGuard::default(),

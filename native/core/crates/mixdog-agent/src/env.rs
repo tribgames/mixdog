@@ -857,6 +857,41 @@ impl SummarySpendLog {
     pub fn take(&self) -> Vec<SummarySpend> {
         std::mem::take(&mut *self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
     }
+
+    /// The billed summary requests of a pass, whether it succeeded, failed or was dropped on the cancel.
+    pub fn billed(&self, output: Option<&CompactOutput>) -> Vec<SummarySpend> {
+        output.map_or_else(
+            || self.take(),
+            |output| self.take_or(output.usage.as_ref(), output.input_excludes_cache, output.summary_route.as_ref(), output.summary_ms),
+        )
+    }
+
+    /// What was entered; a summary source that enters no request has the usage it reported counted as one request on the
+    /// route it names.
+    pub fn take_or(
+        &self,
+        reported: Option<&Usage>,
+        input_excludes_cache: bool,
+        route: Option<&SummaryRouteUsed>,
+        duration_ms: Option<f64>,
+    ) -> Vec<SummarySpend> {
+        let mut spends = self.take();
+        if spends.is_empty()
+            && let Some(usage) = reported
+        {
+            spends.push(SummarySpend {
+                usage: usage.clone(),
+                input_excludes_cache,
+                route: route.cloned(),
+                fast: false,
+                effort: None,
+                response_model: None,
+                cache_strategy: None,
+                duration_ms,
+            });
+        }
+        spends
+    }
 }
 
 impl CompactOutput {
@@ -950,9 +985,28 @@ pub trait Compactor: Send + Sync {
         Ok(self.reduces(request).await)
     }
 
-    /// The least the messages after a held summary take, in estimated tokens, once [`Self::compact_prepared`] cut them.
-    fn held_tokens(&self, messages: &[AgentMessage]) -> u64 {
-        self.estimate_tokens(messages)
+    /// How many tool results `messages` hold.
+    fn results_in(&self, messages: &[AgentMessage]) -> usize {
+        messages.iter().filter(|message| message.tool_call_id().is_some()).count()
+    }
+
+    /// The tokens of the conversation a compaction now would have to write recaps for.
+    fn unwritten_tokens(&self, messages: &[AgentMessage]) -> u64 {
+        let _ = messages;
+        0
+    }
+
+    /// Whether the last compaction of `messages` left more recaps, or a longer running summary, than their shares, to be merged in
+    /// the background.
+    fn merge_due(&self, messages: &[AgentMessage]) -> bool {
+        let _ = messages;
+        false
+    }
+
+    /// What `messages` say as a compaction would read them now: an edit, a mark that makes a value sensitive, or the memory
+    /// switched on or off changes it. `None` where a message cannot be read, which so equals nothing.
+    fn said_digest(&self, messages: &[AgentMessage]) -> Option<u64> {
+        crate::compact::prep::digest(messages, None)
     }
 
     /// Cancel-safe: dropping the future abandons the pass.
@@ -997,31 +1051,31 @@ pub trait Compactor: Send + Sync {
         None
     }
 
-    /// `Ok` when a summary written now would fork the session's warm cached request; else the skip reason.
+    /// `Ok` when a work note written now would fork the session's warm cached request; else the skip reason.
     fn can_prepare_summary(&self) -> Result<(), &'static str> {
         Err(SWAP_UNSUPPORTED)
     }
 
-    /// A compactor whose summary forks the request settled now, for a background summary written later; `None` when it
-    /// writes none.
+    /// A compactor whose note forks the request settled now, for writing in the background later; `None` when it writes
+    /// nothing ahead.
     fn pin_summary(&self) -> Option<Arc<dyn Compactor>> {
         None
     }
 
-    /// The summary of `messages` written by a fork of the session's warm cached request only; `None` when no fork can
-    /// write it. Cancel-safe.
+    /// One part of what a compaction of `messages` would write: the history, going on from `ahead` where that still stands for
+    /// its rows, or the note by a fork of the session's warm cached request; `None` when no fork can write it. Cancel-safe.
     async fn prepare_summary(
         &self,
+        part: crate::compact::prep::Part,
         messages: &[AgentMessage],
-        budget_tokens: u64,
-        spent: Option<&SummarySpendLog>,
+        ahead: Option<&crate::compact::history::HeldHistory>,
+        by: &crate::compact::prep::Preparation,
     ) -> Option<Result<crate::compact::compactor::Handoff, CompactError>> {
-        let _ = (messages, budget_tokens, spent);
+        let _ = (part, messages, ahead, by);
         None
     }
 
-    /// [`Self::compact`] with a held summary of the conversation before `prepared.anchor`, the messages from there kept
-    /// verbatim. A compactor that cannot swap one in fails with [`SWAP_UNSUPPORTED`], and the pass writes its own.
+    /// [`Self::compact`] with what was written ahead, as far as it still stands for its messages. A compactor that cannot swap one in fails with [`SWAP_UNSUPPORTED`], and the pass writes its own.
     async fn compact_prepared(&self, request: CompactRequest<'_>, prepared: &crate::compact::prep::PreparedSummary) -> Result<CompactOutput, CompactError> {
         let _ = (request, prepared);
         Err(CompactError::Failed(SWAP_UNSUPPORTED.to_owned()))

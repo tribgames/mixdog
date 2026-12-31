@@ -76,8 +76,20 @@ impl Compactor for GoalReminderCompactor {
         self.inner.estimate_tokens(messages)
     }
 
-    fn held_tokens(&self, messages: &[AgentMessage]) -> u64 {
-        self.inner.held_tokens(messages)
+    fn results_in(&self, messages: &[AgentMessage]) -> usize {
+        self.inner.results_in(messages)
+    }
+
+    fn unwritten_tokens(&self, messages: &[AgentMessage]) -> u64 {
+        self.inner.unwritten_tokens(messages)
+    }
+
+    fn merge_due(&self, messages: &[AgentMessage]) -> bool {
+        self.inner.merge_due(messages)
+    }
+
+    fn said_digest(&self, messages: &[AgentMessage]) -> Option<u64> {
+        self.inner.said_digest(messages)
     }
 
     async fn prepare(&self, messages: &[AgentMessage]) {
@@ -125,11 +137,12 @@ impl Compactor for GoalReminderCompactor {
 
     async fn prepare_summary(
         &self,
+        part: mixdog_agent::compact::prep::Part,
         messages: &[AgentMessage],
-        budget_tokens: u64,
-        spent: Option<&mixdog_agent::env::SummarySpendLog>,
+        ahead: Option<&mixdog_agent::compact::history::HeldHistory>,
+        by: &mixdog_agent::compact::prep::Preparation,
     ) -> Option<Result<mixdog_agent::compact::compactor::Handoff, CompactError>> {
-        self.inner.prepare_summary(messages, budget_tokens, spent).await
+        self.inner.prepare_summary(part, messages, ahead, by).await
     }
 
     async fn adopted(&self, messages: &[AgentMessage]) {

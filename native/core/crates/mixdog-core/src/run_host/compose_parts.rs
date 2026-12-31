@@ -415,6 +415,9 @@ impl ThreadMessages for LateThreads {
     async fn messages(&self, thread: &ThreadId) -> Result<Vec<Value>, PortError> {
         self.threads()?.messages(thread).await
     }
+    async fn stored_messages(&self, thread: &ThreadId) -> Result<Vec<Value>, PortError> {
+        self.threads()?.stored_messages(thread).await
+    }
     async fn messages_until(&self, thread: &ThreadId, wanted: &(dyn for<'v> Fn(&'v Value) -> bool + Sync)) -> Result<Vec<Value>, PortError> {
         self.threads()?.messages_until(thread, wanted).await
     }

@@ -10,6 +10,9 @@ use super::super::run::SteerFinishReply;
 use super::super::run::SteerIntentReply;
 use super::super::run::SteerPermit;
 use super::super::run::SteerReserveReply;
+use mixdog_services::memory::ingest_shape::conversation_row;
+use mixdog_services::memory::ingest_shape::with_item_id;
+
 use super::*;
 
 mod steer;
@@ -129,15 +132,19 @@ fn steer_row_body(input: &SteerInput, stage: DrainStage, now_ms: i64) -> Option<
     Some(row)
 }
 
-/// What storing `record` owes the watched transcript: a message taken into a turn under way has no other way to reach
-/// it (the turn writes only its own prompt and the replies). Whether memory keeps it is read off its line, as a turn's
-/// prompt is.
+/// What storing `record` owes the watched transcript: a reply, and a message taken into a turn under way (the turn writes
+/// only its own prompt). Whether memory keeps it is read off its line, as a turn's prompt is.
 pub(super) fn transcribed(record: &Record) -> Vec<Effect> {
-    let Record::Item(ItemRecord { body: Slot::Inline(body), .. }) = record else { return Vec::new() };
-    if mixdog_protocol::message_class::meta_source(body) != Some("steering") {
+    let Record::Item(ItemRecord { iid, role, model, body: Slot::Inline(body), .. }) = record else { return Vec::new() };
+    let row = if mixdog_protocol::message_class::meta_source(body) == Some("steering") {
+        body.clone()
+    } else if *model && role.as_ref().is_some_and(|role| role.as_str() == "assistant") {
+        let Some(said) = conversation_row(body) else { return Vec::new() };
+        said
+    } else {
         return Vec::new();
-    }
-    vec![Effect::Transcribe { row: body.clone() }]
+    };
+    vec![Effect::Transcribe { row: with_item_id(row, iid.as_str()) }]
 }
 
 fn cut_gone_card(body: &mut Value, card: Option<String>, exists: impl FnOnce(&str) -> bool) {

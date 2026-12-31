@@ -233,6 +233,8 @@ pub(super) struct Compactor100 {
     pub(super) skip: bool,
     /// The pass fails.
     pub(super) fail: bool,
+    /// What the user types while the pass is running.
+    pub(super) typed: Option<(Arc<Steer>, &'static str)>,
     /// The clock this pass moves, and by how much.
     pub(super) takes: Option<(Arc<FixedClock>, i64)>,
     /// The attachment preflight rewrites a user message reading "attached" to "referenced".
@@ -258,6 +260,12 @@ pub(super) struct Compactor100 {
     pub(super) keeps_system: bool,
     /// The session's background summaries, swapped in as the held summary followed by the messages from its anchor.
     pub(super) prep: Option<Arc<mixdog_agent::compact::prep::SummaryPrep>>,
+    /// Its passes leave recaps to be merged in the background.
+    pub(super) merge_due: bool,
+    /// What is written in the background waits for this.
+    pub(super) held: Option<Arc<tokio::sync::Notify>>,
+    /// The swap spends this and fails.
+    pub(super) swap_spends: Option<mixdog_agent::env::SummarySpend>,
 }
 
 #[async_trait]
@@ -265,8 +273,39 @@ impl Compactor for Compactor100 {
     fn estimate_tokens(&self, messages: &[AgentMessage]) -> u64 {
         messages.len() as u64 * 100
     }
-    fn held_tokens(&self, _: &[AgentMessage]) -> u64 {
+    fn results_in(&self, _: &[AgentMessage]) -> usize {
         0
+    }
+    fn can_prepare_summary(&self) -> Result<(), &'static str> {
+        Ok(())
+    }
+    fn merge_due(&self, _: &[AgentMessage]) -> bool {
+        self.merge_due
+    }
+    /// Writes `HELD NOTE` once `held` lets it.
+    fn pin_summary(&self) -> Option<Arc<dyn Compactor>> {
+        Some(Arc::new(Self { held: self.held.clone(), ..Self::default() }))
+    }
+    async fn prepare_summary(
+        &self,
+        _: mixdog_agent::compact::prep::Part,
+        _: &[AgentMessage],
+        _: Option<&mixdog_agent::compact::history::HeldHistory>,
+        _: &mixdog_agent::compact::prep::Preparation,
+    ) -> Option<Result<mixdog_agent::compact::compactor::Handoff, CompactError>> {
+        if let Some(held) = &self.held {
+            held.notified().await;
+        }
+        let kept = mixdog_agent::compact::kept::Kept { note: "HELD NOTE".into(), ..Default::default() };
+        Some(Ok(mixdog_agent::compact::compactor::Handoff {
+            kept,
+            failed: false,
+            covers: None,
+            usage: None,
+            input_excludes_cache: false,
+            summary_ms: 1.0,
+            route: None,
+        }))
     }
     async fn session_pressure(&self, _: &[AgentMessage], _: &[mixdog_core_api::domain::provider::ToolDefinition]) -> SessionPressure {
         SessionPressure {
@@ -297,6 +336,9 @@ impl Compactor for Compactor100 {
     }
     async fn compact(&self, request: CompactRequest<'_>) -> Result<CompactOutput, CompactError> {
         self.requests.lock().unwrap().push((request.messages.len(), request.trigger.clone()));
+        if let Some((steer, text)) = &self.typed {
+            steer.push(DrainStage::PreSend, text);
+        }
         if let Some((clock, ms)) = &self.takes {
             clock.0.fetch_add(*ms, Ordering::Relaxed);
         }
@@ -327,13 +369,18 @@ impl Compactor for Compactor100 {
         request: CompactRequest<'_>,
         prepared: &mixdog_agent::compact::prep::PreparedSummary,
     ) -> Result<CompactOutput, CompactError> {
-        let mut messages = vec![AgentMessage::user(prepared.text.clone())];
-        messages.extend(request.messages[prepared.anchor..].iter().cloned());
+        if let Some(spend) = &self.swap_spends {
+            request.spent.expect("a log").push(spend.clone());
+            return Err(CompactError::Failed("boom".into()));
+        }
+        let note = prepared.note.as_ref().expect("a note");
+        let mut messages = vec![AgentMessage::user(note.text.clone())];
+        messages.extend(request.messages[note.anchor..].iter().cloned());
         Ok(CompactOutput {
             messages,
             usage: None,
             input_excludes_cache: false,
-            dropped_count: prepared.anchor as u64,
+            dropped_count: note.anchor as u64,
             dropped: None,
             skipped: false,
             pipeline_ms: 0.0,

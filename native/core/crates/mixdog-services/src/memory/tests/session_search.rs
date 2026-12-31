@@ -30,7 +30,8 @@ fn rows_keep_conversation_prose_and_drop_synthetic_tool_and_reminder_text() {
     );
     assert_eq!(rows.len(), 2);
     assert_eq!((rows[0].ordinal, rows[0].role, rows[0].content.as_str()), (0, "user", "Fix the login bug"));
-    assert_eq!(rows[0].ts, Some(10));
+    assert_eq!((rows[0].ts, rows[1].ts), (Some(10), None));
+    assert!(rows.iter().all(|row| row.session_id == "s1"));
     assert_eq!((rows[1].ordinal, rows[1].role, rows[1].content.as_str()), (3, "assistant", "Patched login."));
     assert_eq!(rows[0].source_ref, "item:s1:m0");
 }

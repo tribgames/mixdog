@@ -1119,6 +1119,20 @@ impl Run {
         {
             self.pending_skill_prompts.insert(0, (input.message.content.clone(), true, input.clone(), None));
         }
+        self.prepare_skill_prompts().await?;
+        self.reconsider_route().await?;
+        // What was typed while the conversation was compacted goes with the request that follows it.
+        while self.prepare_request_boundary().await? && self.drain_steering(DrainStage::PreSend, Priority::Next).await? {
+            self.prepare_skill_prompts().await?;
+        }
+        self.apply_step_effort().await?;
+        self.options_for_next_request();
+        self.model_notice_injected_this_iteration |= self.inject_compaction_limit_model_notice().await?;
+        Ok(())
+    }
+
+    /// The skills the prompts taken since the last request select, and once a turn the notices of the updated ones.
+    async fn prepare_skill_prompts(&mut self) -> Result<(), AgentError> {
         if let Some(skills) = self.env.skills.clone() {
             for (content, initial, message, ticket) in std::mem::take(&mut self.pending_skill_prompts) {
                 let before = self.messages.len();
@@ -1145,11 +1159,6 @@ impl Run {
         } else {
             self.pending_skill_prompts.clear();
         }
-        self.reconsider_route().await?;
-        self.prepare_request_boundary().await?;
-        self.apply_step_effort().await?;
-        self.options_for_next_request();
-        self.model_notice_injected_this_iteration |= self.inject_compaction_limit_model_notice().await?;
         Ok(())
     }
 

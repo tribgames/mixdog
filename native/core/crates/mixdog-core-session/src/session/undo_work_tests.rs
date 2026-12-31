@@ -900,7 +900,6 @@ async fn late_completion_after_stop_is_durably_suppressed_while_unrelated_wake_i
             cancel: None,
             block_task_cancel: false,
             started_at_ms: None,
-            cwd: None,
             render: None,
         })
         .unwrap();
@@ -1060,7 +1059,6 @@ async fn unknown_legacy_ownership_reports_blocker_without_killing_legacy_work() 
             cancel: None,
             block_task_cancel: false,
             started_at_ms: None,
-            cwd: None,
             render: None,
         })
         .unwrap();

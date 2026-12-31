@@ -1,5 +1,7 @@
 //! Actor lifecycle: delete, idle eviction, unload and the busy/quiet predicates they use.
 
+use mixdog_services::memory::ingest_shape::with_item_id;
+
 use super::*;
 
 impl SessionActor {
@@ -671,7 +673,7 @@ impl SessionActor {
             let Ok(rows) = context.read().await else {
                 return;
             };
-            let messages: Vec<Value> = rows.into_iter().map(|(_, body)| body).collect();
+            let messages: Vec<Value> = rows.into_iter().map(|(iid, body)| with_item_id(body, iid.as_str())).collect();
             let messages = context.sensitive.redacted(&context.thread, &messages);
             submit(messages).await;
         })

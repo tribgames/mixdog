@@ -101,6 +101,7 @@ pub struct SensitiveStore {
     inner: Mutex<Inner>,
     carried: std::sync::OnceLock<CarriedListener>,
     journal: std::sync::OnceLock<Arc<dyn MarkJournal>>,
+    gained: std::sync::OnceLock<CarriedListener>,
 }
 
 /// Stops its listener when dropped.
@@ -192,6 +193,15 @@ fn marker_spans(text: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+/// What the markers left of `text`, in order; `None` for one without a marker.
+pub(crate) fn marker_parts(text: &str) -> Option<Vec<&str>> {
+    let spans = marker_spans(text);
+    let mut from = 0;
+    let mut parts: Vec<&str> = spans.iter().map(|(start, end)| &text[std::mem::replace(&mut from, *end)..*start]).collect();
+    parts.push(&text[from..]);
+    (!spans.is_empty()).then_some(parts)
+}
+
 fn next_boundary(text: &str, at: usize) -> usize {
     at + text[at..].chars().next().map_or(1, char::len_utf8)
 }
@@ -249,6 +259,13 @@ fn redact_text(text: &str, spellings: &[String], marks: &mut [usize]) -> String 
             return out;
         }
     }
+}
+
+/// `text` with each of `values` replaced by the marker.
+pub(crate) fn mask(text: &str, values: &[String]) -> String {
+    let mut longest_first = values.to_vec();
+    longest_first.sort_by_key(|value| std::cmp::Reverse(value.len()));
+    redact_text(text, &longest_first, &mut [])
 }
 
 /// Where the longest tail of `text` that is a proper prefix of one of `strings` starts.
@@ -542,6 +559,17 @@ impl SensitiveStore {
         self.carried.set(Arc::new(listener)).is_ok()
     }
 
+    /// The one listener told the id of every session that gains a value, its own or carried (memory, which masks what it
+    /// stored before). A second one is refused.
+    pub fn on_gained(&self, listener: impl Fn(&str) + Send + Sync + 'static) -> bool {
+        self.gained.set(Arc::new(listener)).is_ok()
+    }
+
+    /// The sessions a value is known of.
+    pub(crate) fn marked_sessions(&self) -> Vec<String> {
+        self.lock().by_session.iter().filter(|(_, known)| !known.values.is_empty()).map(|(session, _)| session.clone()).collect()
+    }
+
     /// The one journal the marks are written to (bound by the thread store); a second one is refused.
     pub fn journal_with(&self, journal: Arc<dyn MarkJournal>) -> bool {
         self.journal.set(journal).is_ok()
@@ -634,6 +662,9 @@ impl SensitiveStore {
 
     fn notify_gained(&self, origin: &str, gained: &[(String, u64, Vec<Listener>)]) {
         for (session, version, listeners) in gained {
+            if let Some(listener) = self.gained.get() {
+                listener(session);
+            }
             for listener in listeners {
                 listener(*version);
             }
@@ -661,7 +692,7 @@ impl SensitiveStore {
         self.lock().by_session.get(session).map_or(0, |k| k.version)
     }
 
-    fn spellings(&self, session: &str) -> Vec<String> {
+    pub(crate) fn spellings(&self, session: &str) -> Vec<String> {
         self.lock().by_session.get(session).map(|k| k.spellings.clone()).unwrap_or_default()
     }
 
@@ -771,7 +802,8 @@ impl SensitiveStore {
     }
 
     /// A message's meta with the values redacted in what it shows beyond the text: a completion's card and its facts, a
-    /// reply's shown text and thoughts. A reply's segments (`segments[].len`) keep cutting the text they cut.
+    /// reply's shown text and thoughts, and what a compaction's summary holds of the user's messages no merge has read yet. A
+    /// reply's segments (`segments[].len`) keep cutting the text they cut.
     fn redact_shown_meta(&self, session: &str, message: &Value) -> Option<Value> {
         let meta = message.get("meta").filter(|meta| meta.is_object())?;
         let mut next = meta.clone();
@@ -794,7 +826,13 @@ impl SensitiveStore {
         let cards = ["/taskCard".to_owned(), "/execution/card".to_owned()].into_iter().chain((0..batch).map(|at| format!("/transcript/completions/{at}/card")));
         let segments = meta.pointer("/segments").and_then(Value::as_array).map_or(0, Vec::len);
         let thoughts = (0..segments).map(|at| format!("/segments/{at}/thought/content"));
-        for shown in cards.chain(thoughts) {
+        let recaps = meta.pointer("/compactState/recaps").and_then(Value::as_array).into_iter().flatten().enumerate();
+        let recaps = recaps.flat_map(|(at, recap)| {
+            let unread = recap.get("unread").and_then(Value::as_array).map_or(0, Vec::len);
+            let words = (0..unread).map(move |row| format!("/compactState/recaps/{at}/unread/{row}/text"));
+            words.chain([format!("/compactState/recaps/{at}/element")])
+        });
+        for shown in cards.chain(thoughts).chain(recaps) {
             if let Some(shown) = next.pointer_mut(&shown) {
                 *shown = redact_json_value(self, session, shown);
             }

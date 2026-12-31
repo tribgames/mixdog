@@ -25,6 +25,15 @@ const ADOPT_SESSION_ROW_SQL: &str = "UPDATE entries SET source_ref = $1
      WHERE id = (SELECT id FROM entries WHERE session_id = $2 AND role = $3 AND content = $4 AND source_ref LIKE 'session:%' ORDER BY id LIMIT 1)
        AND NOT EXISTS (SELECT 1 FROM entries WHERE source_ref = $1)";
 
+/// The row of the line's own item, stored before: one the session's own ingest stored takes the line's reference.
+const ADOPT_ITEM_ROW_SQL: &str = "UPDATE entries SET source_ref = $1
+     WHERE session_id = $2 AND item_id = $3 AND source_ref LIKE 'session:%'
+       AND NOT EXISTS (SELECT 1 FROM entries WHERE source_ref = $1)";
+
+/// Rows stored without an item's id that say the same as the line at its own time: at any other, it may be another message.
+const UNNAMED_ROWS_SQL: &str = "SELECT id FROM entries
+     WHERE session_id = $1 AND role = $2 AND content = $3 AND item_id IS NULL AND ts = $4 LIMIT 2";
+
 struct TailStart {
     handle: Option<mixdog_fsio::File>,
     chunk: Vec<u8>,
@@ -227,20 +236,36 @@ async fn project_of(ingest: &TranscriptIngest, path: &Path, cwd: Option<&Path>) 
 /// A line the session's own ingest stored first (a `session:` row of the same message) is that row: it takes the line's
 /// reference instead of a second copy coming back from recall. Otherwise the row is inserted; the count is the rows added.
 async fn store_row(ingest: &TranscriptIngest, row: &TranscriptRow, reference: &str, uuid: &str, turn: i32, project_id: Option<&str>) -> Result<u64> {
-    let adopted = ingest.db.execute(ADOPT_SESSION_ROW_SQL, &[&reference, &uuid, &row.role, &row.content]).await?;
-    if adopted > 0 {
+    let ts = row.ts_ms as i64;
+    let held = match &row.item_id {
+        Some(item) => holds_item(ingest, row, item, reference, uuid, ts).await?,
+        None => ingest.db.execute(ADOPT_SESSION_ROW_SQL, &[&reference, &uuid, &row.role, &row.content]).await? > 0,
+    };
+    if held {
         return Ok(0);
     }
-    let ts = row.ts_ms as i64;
     ingest
         .db
         .execute(
-            "INSERT INTO entries(ts, role, content, source_ref, session_id, source_turn, project_id, time_source)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            "INSERT INTO entries(ts, role, content, source_ref, session_id, source_turn, project_id, time_source, item_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            ON CONFLICT DO NOTHING",
-            &[&ts, &row.role, &row.content, &reference, &uuid, &turn, &project_id, &row.time_source],
+            &[&ts, &row.role, &row.content, &reference, &uuid, &turn, &project_id, &row.time_source, &row.item_id],
         )
         .await
+}
+
+/// Whether the row of the line's `item` is stored: under its id, or without one, by the only row that can be it, which is
+/// given the id.
+async fn holds_item(ingest: &TranscriptIngest, row: &TranscriptRow, item: &str, reference: &str, uuid: &str, ts: i64) -> Result<bool> {
+    let db = &ingest.db;
+    if db.query_opt("SELECT 1 FROM entries WHERE session_id = $1 AND item_id = $2", &[&uuid, &item]).await?.is_none() {
+        let unnamed = db.query(UNNAMED_ROWS_SQL, &[&uuid, &row.role, &row.content, &ts]).await?;
+        let [same] = unnamed.as_slice() else { return Ok(false) };
+        db.execute("UPDATE entries SET item_id = $1 WHERE id = $2", &[&item, &same.get::<_, i64>(0)]).await?;
+    }
+    db.execute(ADOPT_ITEM_ROW_SQL, &[&reference, &uuid, &item]).await?;
+    Ok(true)
 }
 
 struct TailState<'a> {

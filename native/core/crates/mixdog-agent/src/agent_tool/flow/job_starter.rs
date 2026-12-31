@@ -301,7 +301,6 @@ impl JobStarter {
                     cancel: Some(cancel),
                     block_task_cancel: false,
                     started_at_ms: None,
-                    cwd: None,
                     render: None,
                 },
                 move |id| {

@@ -44,16 +44,16 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use mixdog_agent::boundary::CompactSettings;
-    use mixdog_agent::compact::compactor::{CompactorConfig, FreshCompactor, FreshParts, Handoff, HandoffSource};
-    use mixdog_agent::compact::summary_schema::minimum_valid_schema_summary;
-    use mixdog_agent::env::{Compactor, SummarySpendLog};
+    use mixdog_agent::compact::compactor::{CompactorConfig, FreshCompactor, FreshParts, Handoff, HandoffSource, Work};
+    use mixdog_agent::compact::kept::Kept;
+    use mixdog_agent::env::Compactor;
     use mixdog_agent::message::Source;
     use mixdog_agent::project::project_for_wire;
     use mixdog_ai::providers::antigravity_cli::PROVIDER_ID as ACP_ANTIGRAVITY;
     use mixdog_ai::providers::antigravity_cli::host::{PROMPT_TEXT_LIMIT, fresh_prompt_text_bytes};
     use mixdog_protocol::ProviderId;
 
-    const CONCISE_SUMMARY: &str = "## Goal\n- OK599\n## Constraints\n- b\n## User Messages\n- c\n## Progress\n- d\n## Key Decisions\n- e\n## Next Steps\n- f\n## Critical Context\n- g\n## Relevant Files\n- h";
+    const CONCISE_NOTE: &str = "OK599";
 
     struct NoMedia;
     impl mixdog_agent::compact::estimate::MediaMeter for NoMedia {
@@ -178,6 +178,7 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
         header: Header,
         rows: Mutex<Vec<(ItemId, Value)>>,
         commits: AtomicUsize,
+        booked: Mutex<Header>,
     }
     #[async_trait]
     impl PassTranscript for Transcript {
@@ -192,7 +193,7 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
             header: CompactionHeader,
             _: &Cancel,
         ) -> Result<CompactionCommit, CoreError> {
-            let _ = header(&self.header, &[]);
+            *self.booked.lock().unwrap() = header(&self.header, &[]).set;
             *self.rows.lock().unwrap() = compaction.replacement;
             self.commits.fetch_add(1, Ordering::SeqCst);
             Ok(CompactionCommit::Applied)
@@ -205,14 +206,11 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
         calls: Arc<AtomicUsize>,
         failed_room: Arc<Mutex<Option<usize>>>,
         prep: Arc<mixdog_agent::compact::prep::SummaryPrep>,
-        /// Summaries written ahead on the warm fork.
+        /// Notes written ahead on the warm fork.
         prepared: Arc<AtomicUsize>,
     }
     #[async_trait]
     impl HandoffSource for TrackedHandoff {
-        fn minimum_handoff_text(&self) -> Option<String> {
-            Some(minimum_valid_schema_summary())
-        }
         fn acp_handoff_room_floor(&self) -> Option<usize> {
             self.failed_room.lock().unwrap().map(|room| room.saturating_add(1))
         }
@@ -226,10 +224,34 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
         fn triggered(&self, _: u64) -> bool {
             self.triggered
         }
-        async fn handoff(&self, _: &[AgentMessage], _: u64, _: Option<&SummarySpendLog>) -> Result<Handoff, CompactError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let text = self.replies.lock().unwrap().pop_front().expect("scripted handoff reply");
-            Ok(Handoff { text, usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None })
+        async fn write(&self, work: Work<'_>) -> Result<Handoff, CompactError> {
+            let mut kept = work.previous.clone();
+            let recaps: u64 = kept.recaps.iter().map(|held| mixdog_js::token_estimate::estimate_tokens(&held.recap.text)).sum();
+            if recaps > work.shares.recaps_most(0) {
+                kept.recaps.clear();
+                kept.running.history = "merged".into();
+            }
+            if work.note {
+                if work.forked_only { &self.prepared } else { &self.calls }.fetch_add(1, Ordering::SeqCst);
+                kept.note = self.replies.lock().unwrap().pop_front().expect("scripted note");
+            }
+            // By a route whose input counts its cache.
+            if work.note
+                && work.forked_only
+                && let Some(spent) = work.spent
+            {
+                spent.push(SummarySpend {
+                    usage: mixdog_core_api::domain::provider::Usage { input_tokens: 100, output_tokens: 7, cache_read_tokens: 60, ..Default::default() },
+                    input_excludes_cache: false,
+                    route: None,
+                    fast: false,
+                    effort: None,
+                    response_model: None,
+                    cache_strategy: None,
+                    duration_ms: None,
+                });
+            }
+            Ok(Handoff { kept, failed: false, covers: None, usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None })
         }
         fn summary_prep(&self) -> Option<Arc<mixdog_agent::compact::prep::SummaryPrep>> {
             Some(self.prep.clone())
@@ -246,11 +268,6 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
                 prep: self.prep.clone(),
                 prepared: self.prepared.clone(),
             }))
-        }
-        async fn prepared_handoff(&self, _: &[AgentMessage], _: u64, _: Option<&SummarySpendLog>) -> Option<Result<Handoff, CompactError>> {
-            self.prepared.fetch_add(1, Ordering::SeqCst);
-            let text = self.replies.lock().unwrap().pop_front().expect("scripted prepared reply");
-            Some(Ok(Handoff { text, usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None }))
         }
     }
 
@@ -278,6 +295,8 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
                     blobs: input.blobs,
                     skills: None,
                     file_restore: None,
+                    recaps: None,
+                    ids: None,
                 }),
                 triggers: None,
                 summary: Some(Arc::new(TrackedHandoff {
@@ -299,6 +318,7 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
     let calls = Arc::new(AtomicUsize::new(0));
     let failed_room = Arc::new(Mutex::new(None));
     let prepared = Arc::new(AtomicUsize::new(0));
+    let prep: Arc<mixdog_agent::compact::prep::SummaryPrep> = Arc::default();
     let hook_triggers = Arc::new(Mutex::new(Vec::new()));
     let late = Arc::new(super::super::compose_parts::LateDirectory::default());
     let host = HostManualCompaction::new(ManualParts {
@@ -309,7 +329,7 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
             replies: replies.clone(),
             calls: calls.clone(),
             failed_room: failed_room.clone(),
-            prep: Arc::default(),
+            prep: prep.clone(),
             prepared: prepared.clone(),
         }),
         directory: late,
@@ -325,7 +345,7 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
 
     let thread = ThreadId::from("sess_pre_switch");
     let cancel = Cancel::default();
-    let older_user = format!("이전 대화: {}", "기록".repeat(2_000));
+    let older_user = format!("이전 대화: {}", "기록".repeat(10_000));
     let older_assistant = format!("이전 응답: {}", "완료".repeat(2_000));
     let base_latest = "요청: ".to_owned();
     let make_header = |provider: &str, force_threshold: bool| -> Header {
@@ -370,25 +390,26 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
 
     let probe_header = make_header(ACP_ANTIGRAVITY, false);
     let probe_rows = make_rows(&base_latest);
-    let probe_tx = Transcript { header: probe_header.clone(), rows: Mutex::new(probe_rows.clone()), commits: AtomicUsize::new(0) };
-    replies.lock().unwrap().push_back(CONCISE_SUMMARY.to_owned());
+    let probe_tx = Transcript { header: probe_header.clone(), rows: Mutex::new(probe_rows.clone()), commits: AtomicUsize::new(0), booked: Mutex::default() };
+    replies.lock().unwrap().push_back(CONCISE_NOTE.to_owned());
     let probe_res = host.pass(&thread, "manual", false, true, make_snapshot(probe_header, &probe_rows), &probe_tx, &cancel).await.unwrap().unwrap();
     assert_eq!(probe_res["changed"], json!(true));
     let probe_msgs: Vec<_> = probe_tx.rows.lock().unwrap().iter().map(|(_, r)| message_of(r).unwrap()).collect();
-    let base_header_bytes = fresh_prompt_text_bytes(&project_for_wire(&probe_msgs)) - (2 + CONCISE_SUMMARY.len());
+    let base_header_bytes =
+        fresh_prompt_text_bytes(&project_for_wire(&probe_msgs)) - (2 + Kept { note: CONCISE_NOTE.to_owned(), ..Kept::default() }.render().len());
     calls.store(0, Ordering::SeqCst);
     hook_triggers.lock().unwrap().clear();
 
     let tight_prompt = format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - 180 - base_header_bytes));
-    let overflowing_summary = format!("{CONCISE_SUMMARY}\n- {}", "y".repeat(300));
+    let overflowing_note = format!("{CONCISE_NOTE}\n- {}", "y".repeat(300));
     let tight_rows = make_rows(&tight_prompt);
 
     // Scheduled pre-switch pass (trigger = "manual", require_reduction = false, summarize = false) on old ACP route
     // respects the armed 180B room floor with zero summary calls while keeping hook name "manual".
     *failed_room.lock().unwrap() = Some(180);
-    replies.lock().unwrap().push_back(overflowing_summary);
+    replies.lock().unwrap().push_back(overflowing_note);
     let acp_header = make_header(ACP_ANTIGRAVITY, false);
-    let pre_switch_tx = Transcript { header: acp_header.clone(), rows: Mutex::new(tight_rows.clone()), commits: AtomicUsize::new(0) };
+    let pre_switch_tx = Transcript { header: acp_header.clone(), rows: Mutex::new(tight_rows.clone()), commits: AtomicUsize::new(0), booked: Mutex::default() };
     let pre_switch_res =
         host.pass(&thread, "manual", false, false, make_snapshot(acp_header.clone(), &tight_rows), &pre_switch_tx, &cancel).await.unwrap().unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 0, "scheduled pre-switch pass must respect ACP failed-room guard");
@@ -399,7 +420,8 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
 
     // Non-ACP route with the same scheduled pass (summarize = false) and armed room floor is unaffected.
     let non_acp_header = make_header("anthropic", true);
-    let non_acp_tx = Transcript { header: non_acp_header.clone(), rows: Mutex::new(tight_rows.clone()), commits: AtomicUsize::new(0) };
+    let non_acp_tx =
+        Transcript { header: non_acp_header.clone(), rows: Mutex::new(tight_rows.clone()), commits: AtomicUsize::new(0), booked: Mutex::default() };
     let non_acp_res = host.pass(&thread, "manual", false, false, make_snapshot(non_acp_header, &tight_rows), &non_acp_tx, &cancel).await.unwrap().unwrap();
     assert_eq!(non_acp_res["changed"], json!(true));
     assert_eq!(non_acp_tx.commits.load(Ordering::SeqCst), 1);
@@ -408,8 +430,8 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
     // Explicit manual /compact (trigger = "manual", summarize = true) stays allowed on the same tight ACP thread,
     // emits no active-turn continuation, commits under 150k bytes, and clears the marker.
     *failed_room.lock().unwrap() = Some(180);
-    replies.lock().unwrap().push_back(CONCISE_SUMMARY.to_owned());
-    let manual_tx = Transcript { header: acp_header.clone(), rows: Mutex::new(tight_rows.clone()), commits: AtomicUsize::new(0) };
+    replies.lock().unwrap().push_back(CONCISE_NOTE.to_owned());
+    let manual_tx = Transcript { header: acp_header.clone(), rows: Mutex::new(tight_rows.clone()), commits: AtomicUsize::new(0), booked: Mutex::default() };
     let manual_res = host.pass(&thread, "manual", false, true, make_snapshot(acp_header, &tight_rows), &manual_tx, &cancel).await.unwrap().unwrap();
     assert_eq!(manual_res["changed"], json!(true), "explicit manual /compact must stay allowed: {manual_res}");
     assert_eq!(manual_res["freshContext"], json!(true));
@@ -425,11 +447,9 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
     // it in, with no summary request of its own, and its result says a held summary was used. Off by default: on here.
     let mut idle_header = make_header("anthropic", true);
     idle_header.insert("compaction".into(), json!({ "conversationThresholdTokens": 1, "idlePrecompute": true }));
-    let mut idle_rows = make_rows(&base_latest);
-    // What the summary stands for: the user's own words stay.
-    idle_rows[1].1["content"] = json!("완료".repeat(6_000));
-    let idle_tx = Transcript { header: idle_header.clone(), rows: Mutex::new(idle_rows.clone()), commits: AtomicUsize::new(0) };
-    replies.lock().unwrap().push_back(CONCISE_SUMMARY.replace("OK599", "IDLE42"));
+    let idle_rows = make_rows(&base_latest);
+    let idle_tx = Transcript { header: idle_header.clone(), rows: Mutex::new(idle_rows.clone()), commits: AtomicUsize::new(0), booked: Mutex::default() };
+    replies.lock().unwrap().push_back("IDLE42".to_owned());
     host.prepare_idle_on(&thread, make_snapshot(idle_header.clone(), &idle_rows), &idle_tx, &|| false).await;
     assert_eq!(prepared.load(Ordering::SeqCst), 0, "a turn began while it was built: no fork is sent");
     host.prepare_idle_on(&thread, make_snapshot(idle_header.clone(), &idle_rows), &idle_tx, &|| true).await;
@@ -439,6 +459,71 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
     assert_eq!((idle_res["changed"].clone(), idle_res["preparedSummary"].clone()), (json!(true), json!(true)), "{idle_res}");
     assert_eq!(prepared.load(Ordering::SeqCst), 1);
     assert_eq!(calls.load(Ordering::SeqCst), summaries, "the swap sends no summary request");
+    let booked = idle_tx.booked.lock().unwrap().clone();
+    let total = |key: &str| booked.get(key).and_then(Value::as_f64);
+    assert_eq!(
+        ["totalInputTokens", "totalCachedReadTokens", "totalUncachedInputTokens", "totalOutputTokens"].map(total),
+        [Some(40.0), Some(60.0), Some(40.0), Some(7.0)],
+        "what the idle preparation cost, as the conversation's provider counts"
+    );
     let swapped: Vec<_> = idle_tx.rows.lock().unwrap().iter().map(|(_, r)| message_of(r).unwrap()).collect();
     assert!(swapped.iter().any(|m| m.text().contains("IDLE42")), "the held summary is the compaction's");
+
+    // Parts of the size a larger window gave them are merged down, on the user's command and before a switch of the model; what
+    // cannot fit even then is refused with no request sent.
+    use mixdog_agent::compact::kept::Held;
+    use mixdog_agent::compact::recap::Recap;
+    use mixdog_agent::compact::running::RunningSummary;
+    let recap =
+        |n: usize| Recap { first: format!("f{n}"), last: format!("l{n}"), element: "k".into(), category: "fact".into(), text: "it was done ".repeat(660) };
+    let full = Kept {
+        running: RunningSummary { rules: Vec::new(), history: "what was merged ".repeat(1_300) },
+        recaps: (0..10).map(|n| Held { recap: recap(n), unread: Vec::new(), unmade: Vec::new() }).collect(),
+        note: "found out ".repeat(600),
+        apart: 0,
+    };
+    let summary = mixdog_agent::message_row::row_of(&full.message("A previous model worked on this.\nmessages=9 sha256=ab roles=user:9"));
+    let rows_with = |latest: String| {
+        let mut rows = make_rows(&latest);
+        rows[0].1 = summary.clone();
+        rows
+    };
+    // In a window with room for them they stand, and their merge is started once the compaction is stored; not on a route the
+    // session is about to leave.
+    for (pick, merges) in [
+        (None, true),
+        (Some(json!({ "provider": "anthropic", "model": "m", "effort": "high" })), true),
+        (Some(json!({ "provider": "openai", "model": "m" })), false),
+        (Some(json!({ "provider": "anthropic", "model": "m", "account": "other" })), false),
+    ] {
+        let mut large_header = make_header("anthropic", true);
+        large_header.extend(pick.clone().map(|pick| ("pendingRoute".to_owned(), pick)));
+        let rows = rows_with("and this".to_owned());
+        let snapshot = make_snapshot(large_header.clone(), &rows);
+        let tx = Transcript { header: large_header, rows: Mutex::new(rows), commits: AtomicUsize::new(0), booked: Mutex::default() };
+        replies.lock().unwrap().push_back("LARGE".to_owned());
+        assert!(!prep.holds());
+        let result = host.pass(&thread, "manual", false, true, snapshot, &tx, &cancel).await.unwrap().unwrap();
+        assert_eq!((result["changed"].clone(), prep.holds()), (json!(true), merges), "{pick:?}: {result}");
+        let stood = tx.rows.lock().unwrap().iter().map(|(_, row)| message_of(row).unwrap()).any(|m| Kept::of(&m).recaps.len() == 10);
+        assert!(stood, "unmerged");
+        prep.cancel(thread.as_str(), "closed");
+    }
+
+    let mut small_header = make_header("anthropic", false);
+    small_header.insert("contextWindow".into(), json!(32_000));
+    for summarize in [true, false] {
+        for (latest, fits) in [("and this".to_owned(), true), ("word ".repeat(40_000), false)] {
+            let rows = rows_with(latest);
+            let mut snapshot = make_snapshot(small_header.clone(), &rows);
+            snapshot.context_window = json!(32_000);
+            let tx = Transcript { header: small_header.clone(), rows: Mutex::new(rows), commits: AtomicUsize::new(0), booked: Mutex::default() };
+            let sent = calls.load(Ordering::SeqCst);
+            replies.lock().unwrap().clear();
+            replies.lock().unwrap().push_back("SMALL".to_owned());
+            let result = host.pass(&thread, "manual", false, summarize, snapshot, &tx, &cancel).await.unwrap().unwrap();
+            assert_eq!(result["changed"], json!(fits), "summarize {summarize}: {result}");
+            assert_eq!((calls.load(Ordering::SeqCst) - sent, tx.commits.load(Ordering::SeqCst)), if fits { (1, 1) } else { (0, 0) });
+        }
+    }
 }

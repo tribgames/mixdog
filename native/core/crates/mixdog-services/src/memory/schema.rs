@@ -90,6 +90,9 @@ ALTER TABLE entries ADD COLUMN IF NOT EXISTS duplicate_of bigint REFERENCES entr
 ALTER TABLE entries ADD COLUMN IF NOT EXISTS time_source text;
 ALTER TABLE entries ADD COLUMN IF NOT EXISTS concept_id bigint;
 ALTER TABLE entries ADD COLUMN IF NOT EXISTS supersedes_id bigint;
+-- The stored conversation item of the row. 1.5.10 names the columns it writes, so its rows have none.
+ALTER TABLE entries ADD COLUMN IF NOT EXISTS item_id text;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_item ON entries(session_id, item_id) WHERE item_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS entry_concepts (
   entry_id       BIGINT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,

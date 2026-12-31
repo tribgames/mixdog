@@ -30,7 +30,7 @@ use crate::response::intermediate_message;
 use crate::response::tool_call_message;
 
 /// `FORK_TOOL_STUB`: each call of the reply only needs an answer so the request stays well-formed.
-pub const FORK_TOOL_STUB: &str = "Result omitted from this summary request; the call and its result are kept after the summary.";
+pub const FORK_TOOL_STUB: &str = "Result not visible here. Do not guess it.";
 
 /// `buildForkedRequest`: `saved` with `reply` (when its send settled) and `prompt` as the final user
 /// turn. The provider continuation state follows the reply when there is one; the shared prefix count

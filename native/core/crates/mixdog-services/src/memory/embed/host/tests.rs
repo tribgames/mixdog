@@ -260,29 +260,14 @@ async fn loading(f: &Fixture) {
 /// More chunks than the pool has connections.
 const CHUNKS: usize = 8;
 
-/// Answers each call with these chunks.
-struct Chunks(String);
-
-#[async_trait::async_trait]
-impl crate::memory::cycles::Cycle1Llm for Chunks {
-    async fn call(
-        &self,
-        _request: &crate::memory::cycles::Cycle1Request,
-        _cancel: &tokio_util::sync::CancellationToken,
-        _prompt: &str,
-    ) -> std::result::Result<String, String> {
-        Ok(self.0.clone())
-    }
-}
-
 /// Each committed chunk starts the embedding of its root. However long the model takes, those embeddings leave the pool to the chunks still to be
 /// committed, and the flush at the end of the cycle shares their vectors instead of making them again.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
 async fn cycle1_commits_every_chunk_while_the_model_is_still_loading() {
     use crate::memory::cycles::embeddings::FlushEmbeddings;
-    use crate::memory::cycles::rows::{PlanOptions, resolve_cycle1_plan, row_of};
-    use crate::memory::cycles::window::{WindowEnv, process_cycle1_window};
+    use crate::memory::cycles::rows::row_of;
+    use crate::memory::cycles::stretch::RecapWriter;
 
     if !crate::tool_state::onnx_runtime_supported() {
         return;
@@ -297,7 +282,7 @@ async fn cycle1_commits_every_chunk_while_the_model_is_still_loading() {
         let stored = db
             .query(
                 "INSERT INTO entries(ts, role, content, source_ref, session_id) VALUES ($1, 'user', $2, $3, 'busy')
-                 RETURNING id, ts, role, content, session_id",
+                 RETURNING id, ts, role, content, session_id, project_id",
                 &[&(n as i64), &content, &format!("busy#{n}")],
             )
             .await
@@ -307,14 +292,15 @@ async fn cycle1_commits_every_chunk_while_the_model_is_still_loading() {
     let cancel = tokio_util::sync::CancellationToken::new();
     // With nothing to embed yet, this only makes the vector cache's table.
     assert_eq!(flush.flush_roots(&cancel).await.unwrap().attempted, 0);
-    let chunks = Chunks((1..=CHUNKS).map(|n| format!("{n}|topic {n}|fact|short {n}\n")).collect());
-    let env = WindowEnv { db: db.clone(), llm: Arc::new(chunks), embeddings: Arc::new(FlushEmbeddings(flush.clone())), now: Arc::new(|| 0) };
-    let plan = resolve_cycle1_plan(&serde_json::json!({}), &PlanOptions::default(), None);
+    let conversations = Arc::new(crate::memory::conversation::Conversations::new(None, Arc::default()));
+    let writer = RecapWriter { db: db.clone(), embeddings: Arc::new(FlushEmbeddings(flush.clone())), conversations, now: Arc::new(|| 0) };
     // Keeps the one host up, so every inference is counted on it.
     let demand = f.provider.document_demand();
 
-    let window = process_cycle1_window(&env, &rows, 0, &plan, &cancel).await.unwrap();
-    assert_eq!((window.committed_chunks, window.failed_row_ids), (CHUNKS as i64, vec![]), "no commit waited for the model");
+    for (n, row) in rows.iter().enumerate() {
+        let text = mixdog_agent::compact::recap::RecapText { element: format!("topic {n}"), category: "fact".into(), text: format!("short {n}") };
+        assert!(writer.commit(std::slice::from_ref(row), &text, &cancel).await.unwrap(), "no commit waited for the model");
+    }
     let embedded = || async { db.query("SELECT count(*) FROM entries WHERE is_root = 1 AND embedding IS NOT NULL", &[]).await.unwrap()[0].get::<_, i64>(0) };
     assert_eq!(embedded().await, 0, "the model has not answered yet");
 

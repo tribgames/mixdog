@@ -114,20 +114,27 @@ async fn a_completion_on_an_idle_thread_wakes_it_with_the_completion_as_the_turn
     assert!(prompt_list(&handle).is_empty(), "a completion is no prompt");
 }
 
-/// What the session search reads of a thread past the place `after`: each row's place and prose.
-async fn searched(store: &Arc<super::super::StoreThreads>, id: &ThreadId, after: Option<u64>) -> Vec<(u64, String)> {
-    use mixdog_services::memory::session_search::db::search_rows;
+/// What the session search reads of a thread past the place `after`, once the thread's log is not being written.
+async fn read_stored(
+    store: &Arc<super::super::StoreThreads>,
+    id: &ThreadId,
+    after: Option<u64>,
+) -> mixdog_services::memory::session_search::ingest::IngestSession {
     use mixdog_services::memory::session_search::ingest::StoredSessions;
     let stored = super::super::search_backfill::StoredSearchSessions::new(store.clone(), Rig::new().deps().lanes);
     loop {
-        // Not read while the thread's log is being written.
         if let Some(read) = stored.read(id.as_str(), after).await {
-            let rows = search_rows(id.as_str(), &read.messages);
-            assert!(rows.iter().all(|row| row.source_ref.starts_with(&format!("item:{}:", id.as_str()))), "{rows:?}");
-            return rows.into_iter().map(|row| (u64::try_from(row.ordinal).expect("a place"), row.content)).collect();
+            return read;
         }
         mixdog_rt::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+/// [`read_stored`], each row's place and prose.
+async fn searched(store: &Arc<super::super::StoreThreads>, id: &ThreadId, after: Option<u64>) -> Vec<(u64, String)> {
+    let rows = mixdog_services::memory::session_search::db::search_rows(id.as_str(), &read_stored(store, id, after).await.messages);
+    assert!(rows.iter().all(|row| row.source_ref.starts_with(&format!("item:{}:", id.as_str()))), "{rows:?}");
+    rows.into_iter().map(|row| (u64::try_from(row.ordinal).expect("a place"), row.content)).collect()
 }
 
 fn in_log_order(rows: &[(u64, String)]) -> Vec<&str> {
@@ -200,11 +207,27 @@ async fn the_search_reads_every_stored_message_once_and_in_order() {
     assert_eq!(in_log_order(&searched(&store, &fork.id, None).await), said);
 }
 
+/// A message kept out of line in the log (over 256 KiB) is read with the rest: memory compares its own copy with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_stored_out_of_line_is_read_whole() {
+    let data = tempfile::tempdir().expect("data dir");
+    let store = thread_store_over(data.path()).await;
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let directory = SessionDirectory::new(rig.deps_on(store.clone()));
+    let source = start_thread(&directory).await;
+    let long = format!("{}the end is [redacted]", "a long line of a log\n".repeat(20_000));
+    turn(&source, &long, "op-long").await;
+    eventually_on!(&[&source.cell.stepped], || settled_idle(&source).then_some(())).await;
+    let read = read_stored(&store, &source.id, None).await;
+    let whole = read.messages.iter().filter(|held| held.message["role"] == "user" && held.message["content"] == long.as_str()).count();
+    assert_eq!(whole, 1, "{} messages", read.messages.len());
+}
+
 /// A turn a crash left open is held back from the search; the reopen's recovery asks for the session to be indexed, and
 /// the turn is read then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crashed_turn_is_indexed_as_soon_as_it_is_recovered() {
-    use mixdog_services::memory::session_search::ingest::StoredSessions;
     let data = tempfile::tempdir().expect("data dir");
     let store = thread_store_over(data.path()).await;
     let dying = super::super::testing::CallCounted::paging(store.clone());
@@ -226,22 +249,14 @@ async fn a_crashed_turn_is_indexed_as_soon_as_it_is_recovered() {
     let source = start_thread(&directory).await;
     turn(&source, "before the crash", "op-1").await;
     answered.notified().await;
-    let stored = super::super::search_backfill::StoredSearchSessions::new(store.clone(), Rig::new().deps().lanes);
-    let read = async || loop {
-        // Not read while the thread's log is being written.
-        if let Some(read) = stored.read(source.id.as_str(), None).await {
-            break read;
-        }
-        mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-    };
-    let open = read().await;
+    let open = read_stored(&store, &source.id, None).await;
     assert!(open.held && open.messages.is_empty(), "{open:?}");
     dying.end_writes();
 
     let resumed = SessionDirectory::new(rig.deps_on(store.clone()));
     let reopened = resumed.open_handle(&source.id, &CallContext::internal("test")).await.expect("reopens");
     eventually_on!(&[&rig.ingests.1], || lock(&rig.ingests.0).contains(&reopened.id).then_some(())).await;
-    let recovered = read().await;
+    let recovered = read_stored(&store, &source.id, None).await;
     let prose: Vec<&str> = recovered.messages.iter().filter_map(|held| held.message["content"].as_str()).collect();
     assert!(!recovered.held && prose.starts_with(&["before the crash", "half done"]), "{recovered:?}");
 }
@@ -629,6 +644,51 @@ async fn a_fork_through_a_turn_leaves_out_the_compactions_after_it() {
     let during = contents_told(&source).await;
     let fork = fork_of(&directory, &source, "op-during", through).await;
     assert_eq!((contents_told(&fork).await, compaction_rows(&fork).len()), (during, 2), "a compaction during the turn");
+}
+
+/// What a compaction holds is of the summary row it stored: an undo across a later compaction, a fork at either and a restart
+/// give back the row of the compaction they go back to, its state with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undo_and_a_fork_across_compactions_give_back_the_state_of_the_one_they_go_back_to() {
+    let data = tempfile::tempdir().expect("data dir");
+    let store = real_store(data.path()).await;
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps_on(store.clone()));
+    let source = start_thread(&directory).await;
+    rig.set_script(answers());
+    let summary = |n: u32| {
+        let meta = json!({ "source": "compact-summary", "compactState": { "version": 2, "recaps": [{ "first": format!("a{n}"), "bytes": n }] } });
+        json!({ "role": "user", "content": format!("summary {n}"), "meta": meta })
+    };
+    let compact = async |n: u32| {
+        let snapshot = source.history_context().read().await.expect("context").into_iter().map(|(iid, _)| iid).collect();
+        let replacement = vec![(ItemId::from(format!("sum{n}")), summary(n))];
+        let compaction = super::super::run::Compaction { replacement, at: 5, dropped_count: 2, dropped: None };
+        directory.commit_compaction(&source.id, snapshot, compaction, None).await.expect("compacted");
+    };
+    let held = async |handle: &SessionHandle| told_to(handle).await.into_iter().find(|row| row["meta"]["source"] == "compact-summary");
+    echoed(&source, "one").await;
+    compact(1).await;
+    echoed(&source, "two").await;
+    let first = through_last(&source).await;
+    compact(2).await;
+    echoed(&source, "three").await;
+    assert_eq!(held(&source).await, Some(summary(2)));
+
+    let early = fork_of(&directory, &source, "op-first", first).await;
+    let late = fork_of(&directory, &source, "op-second", through_last(&source).await).await;
+    assert_eq!((held(&early).await, held(&late).await), (Some(summary(1)), Some(summary(2))));
+
+    let prompts: Vec<_> = source.view_items().iter().filter(|item| matches!(***item, ThreadItem::UserMessage { .. })).map(|item| item.id().clone()).collect();
+    let undo = |item: &ItemId, op: &str| request("thread/rewind", json!({ "threadId": source.id, "opId": op, "itemId": item }), op);
+    source.request(undo(&prompts[2], "op-r1")).await.expect("undo of the last turn");
+    assert_eq!(held(&source).await, Some(summary(2)), "the compaction before the turn stays");
+    source.request(undo(&prompts[1], "op-r2")).await.expect("undo across the compaction");
+    assert_eq!(held(&source).await, Some(summary(1)));
+
+    let second = SessionDirectory::new(rig.deps_on(store));
+    let reopened = second.open_handle(&source.id, &CallContext::internal("test")).await.expect("reopens");
+    assert_eq!(held(&reopened).await, Some(summary(1)));
 }
 
 /// The user's invocation of a skill reserved for them stays with a fork only when the fork holds the turn that made it.

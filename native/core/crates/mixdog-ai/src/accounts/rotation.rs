@@ -290,9 +290,16 @@ impl From<AccountError> for PoolError {
     }
 }
 
+/// The quota refusals of an account in a row, and when the pause of the last one ends.
+#[derive(Default)]
+struct Strikes {
+    count: usize,
+    until: i64,
+}
+
 #[derive(Default)]
 struct State {
-    quota_strikes: HashMap<String, usize>,
+    quota_strikes: HashMap<String, Strikes>,
     last_probe: HashMap<String, i64>,
     measured: HashSet<String>,
     sessions: HashMap<String, String>,
@@ -383,16 +390,22 @@ impl AccountRotation {
 
     // refusal judgement
 
-    fn policy_cooldown_ms(&self, policy: &CooldownPolicy, strike_key: &str, reason: &str) -> i64 {
+    /// `began`: when the refused call did. One sent before the pause of the last strike was over met the same limit: it shares
+    /// that pause and counts none.
+    fn policy_cooldown_ms(&self, policy: &CooldownPolicy, strike_key: &str, reason: &str, began: i64) -> i64 {
         if reason == "rate_limited" {
             return clamp_ms(policy.rate_limited_ms, INFERRED_COOLDOWN_MS);
         }
         if reason == "quota" && !policy.quota_steps_ms.is_empty() {
+            let now = self.now();
             let mut state = self.state();
-            let strikes = state.quota_strikes.entry(strike_key.to_owned()).or_insert(0);
-            let step = policy.quota_steps_ms[(*strikes).min(policy.quota_steps_ms.len() - 1)];
-            *strikes += 1;
-            return clamp_ms(Some(step), INFERRED_COOLDOWN_MS);
+            let strikes = state.quota_strikes.entry(strike_key.to_owned()).or_default();
+            if strikes.count == 0 || began >= strikes.until {
+                let step = policy.quota_steps_ms[strikes.count.min(policy.quota_steps_ms.len() - 1)];
+                strikes.count += 1;
+                strikes.until = now + clamp_ms(Some(step), INFERRED_COOLDOWN_MS);
+            }
+            return (strikes.until - now).max(0);
         }
         clamp_ms(policy.unknown_ms, INFERRED_COOLDOWN_MS)
     }
@@ -427,6 +440,7 @@ impl AccountRotation {
         row: &Account,
         model: &str,
         failed: &Failed,
+        began: i64,
         policy: Option<&CooldownPolicy>,
         plan_meters_apply: bool,
         uses_credits: bool,
@@ -446,7 +460,7 @@ impl AccountRotation {
             }
             match policy {
                 Some(p) => {
-                    let ms = self.policy_cooldown_ms(p, &format!("{provider}:{}", row.id), reason);
+                    let ms = self.policy_cooldown_ms(p, &format!("{provider}:{}", row.id), reason, began);
                     (now + ms.max(floor), false, false)
                 }
                 None => (now + INFERRED_COOLDOWN_MS, false, false),
@@ -559,7 +573,7 @@ impl AccountRotation {
         };
         let mut failed = failed.clone();
         crate::retry::classify::state_scope(&mut failed.error);
-        let verdict = self.judge(provider, row, model, &failed, cooldown, plan_meters_apply, pool.uses_credits(), pool.policy()).await?;
+        let verdict = self.judge(provider, row, model, &failed, self.now(), cooldown, plan_meters_apply, pool.uses_credits(), pool.policy()).await?;
         if !verdict.exhausted {
             return Ok(false);
         }
@@ -1027,7 +1041,7 @@ impl AccountRotation {
                 return Err(PoolError::of(Cause::Provider(failed.error)));
             }
             let cooldown = sender.cooldown_policy(&row.id);
-            let verdict = self.judge(provider, &row, model, &failed, cooldown.as_ref(), ctx.plan_meters_apply, pool.uses_credits(), policy_now).await?;
+            let verdict = self.judge(provider, &row, model, &failed, began, cooldown.as_ref(), ctx.plan_meters_apply, pool.uses_credits(), policy_now).await?;
             if !verdict.exhausted {
                 return Err(PoolError::of(Cause::Provider(failed.error)));
             }

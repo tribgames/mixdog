@@ -63,7 +63,7 @@ fn source_of(name: &str) -> Option<Source> {
     SOURCES.iter().find(|(n, _)| *n == name).map(|(_, s)| *s)
 }
 
-fn source_name(source: Source) -> &'static str {
+pub(crate) fn source_name(source: Source) -> &'static str {
     SOURCES.iter().find(|(_, s)| *s == source).map_or("", |(n, _)| n)
 }
 

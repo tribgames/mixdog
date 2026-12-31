@@ -43,7 +43,6 @@ use super::status::strip_system_reminder;
 use super::truthy;
 use crate::compact::estimate::PER_MESSAGE_TOKENS;
 use crate::compact::estimate::is_reasoning_block;
-use crate::compact::fresh::SUMMARY_PREFIX;
 use crate::compact::tool_schema::RequestTools;
 use crate::compact::tool_schema::ToolAnnotations;
 use crate::compact::tool_schema::estimate_request_reserve_tokens;
@@ -52,6 +51,7 @@ use crate::compact::tool_schema::sha256_hex;
 use crate::compact::tool_schema::tool_schema_signature;
 use crate::message::AgentMessage;
 use crate::message_row::role_name;
+use crate::project::SUMMARY_PREFIX_ANCHOR;
 use crate::project::classify_synthetic_user;
 use crate::project::is_summary_message;
 use crate::project::parse_task_notification;
@@ -836,7 +836,7 @@ fn message_drafts(messages: &[AgentMessage], input: &StatusInput<'_>, counter: O
             drafts.push(reasoning_draft(index, reasoning));
         }
         let role = message.role();
-        let summary = role == Role::User && (is_summary_message(message) || text.starts_with(SUMMARY_PREFIX));
+        let summary = role == Role::User && (is_summary_message(message) || text.starts_with(SUMMARY_PREFIX_ANCHOR));
         let reminder = role == Role::User && !summary && runtime_authored(message, &text);
         let sections = frame_sections(role, &text, reminder);
         if !sections.is_empty() {

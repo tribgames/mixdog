@@ -25,9 +25,11 @@ use mixdog_agent::compact::compactor::FreshCompactor;
 use mixdog_agent::compact::compactor::FreshParts;
 use mixdog_agent::compact::compactor::Handoff;
 use mixdog_agent::compact::compactor::HandoffSource;
+use mixdog_agent::compact::compactor::Work;
 use mixdog_agent::compact::estimate::MessageMeter;
 use mixdog_agent::compact::execution_tail::TailContext;
 use mixdog_agent::compact::fresh::AttachmentSeam;
+use mixdog_agent::compact::fresh::Beside;
 use mixdog_agent::compact::fresh::FreshContext;
 use mixdog_agent::compact::fresh::FreshError;
 use mixdog_agent::compact::fresh::FreshOptions;
@@ -40,6 +42,7 @@ use mixdog_agent::compact::image::ImageCodec;
 use mixdog_agent::compact::image::ImageSize;
 use mixdog_agent::compact::image::ToolImageCompactor;
 use mixdog_agent::compact::image::superseding_metadata_text;
+use mixdog_agent::compact::kept::Kept;
 use mixdog_agent::compact::pressure::Archived;
 use mixdog_agent::compact::pressure::Books;
 use mixdog_agent::compact::pressure::CommitInput;
@@ -55,17 +58,11 @@ use mixdog_agent::compact::pressure::restore_turn_checkpoint_context_state;
 use mixdog_agent::compact::pressure::send_pressure;
 use mixdog_agent::compact::pressure::usage_change;
 use mixdog_agent::compact::pressure::usage_totals;
-use mixdog_agent::compact::summary::COMPACTION_SYSTEM_PROMPT;
-use mixdog_agent::compact::summary::build_compaction_prompt;
-use mixdog_agent::compact::summary::build_compaction_prompt_with_budget;
 use mixdog_agent::compact::summary_run;
-use mixdog_agent::compact::summary_run::HandoffInput;
 use mixdog_agent::compact::summary_run::SummaryCall;
 use mixdog_agent::compact::summary_run::SummaryFailure;
 use mixdog_agent::compact::summary_run::SummaryResponse;
 use mixdog_agent::compact::summary_run::SummarySender;
-use mixdog_agent::compact::summary_run::generate_fresh_handoff_summary;
-use mixdog_agent::compact::summary_schema::summary_is_schema_valid;
 use mixdog_agent::compact::tool_schema::RequestTools;
 use mixdog_agent::env::CompactError;
 use mixdog_agent::env::CompactRequest;
@@ -122,8 +119,15 @@ fn ran(id: &str, result: &str) -> [AgentMessage; 2] {
     ]
 }
 
-fn options(handoff: &str) -> FreshOptions {
-    FreshOptions { force: true, context_window: 100_000, handoff_text: handoff.to_owned(), ..FreshOptions::default() }
+/// What a pass writes: the note `text` over a conversation whose text all stays.
+fn noted(text: &str) -> Kept {
+    Kept { note: text.to_owned(), ..Kept::default() }
+}
+
+/// A pass by rules, or beside a note alone.
+fn options(note: &str) -> FreshOptions {
+    let beside = (!note.is_empty()).then(|| Beside { kept: noted(note), results: 10, ..Beside::default() });
+    FreshOptions { force: true, context_window: 100_000, beside, ..FreshOptions::default() }
 }
 
 fn call_ids(messages: &[AgentMessage]) -> Vec<String> {
@@ -148,12 +152,6 @@ fn texts(messages: &[AgentMessage]) -> Vec<String> {
     messages.iter().map(AgentMessage::text).collect()
 }
 
-fn valid_summary(tag: &str) -> String {
-    format!(
-        "## Goal\n- {tag}\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- (none)\n\n## Progress\n### Done\n- parsed {tag}\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- (none)\n\n## Relevant Files\n- (none)"
-    )
-}
-
 fn conversation() -> Vec<AgentMessage> {
     let mut messages = vec![
         system("system rules"),
@@ -173,11 +171,10 @@ mod chain;
 mod commit;
 mod compactor;
 mod images;
-mod isolated_summary;
 mod kept_and_dropped;
 mod pressure;
 mod restore;
-mod summary_calls;
+mod written;
 
 /// A message whose text mentions ATTACHMENT carries a stored attachment worth 7,000 tokens; carried by
 /// reference it is one short line.
@@ -203,254 +200,6 @@ impl AttachmentSeam for Stored {
     }
 }
 
-struct Scripted {
-    responses: Vec<String>,
-    sent: Mutex<Vec<(String, String, String, Option<u64>)>>,
-    stop: Option<StopReason>,
-    tool_call: bool,
-}
-
-impl Scripted {
-    fn answering(responses: Vec<String>) -> Self {
-        Self { responses, sent: Mutex::new(Vec::new()), stop: Some(StopReason::EndTurn), tool_call: false }
-    }
-    fn prompts(&self) -> Vec<String> {
-        self.sent.lock().unwrap().iter().map(|s| s.1.clone()).collect()
-    }
-}
-
-#[async_trait]
-impl SummarySender for Scripted {
-    async fn send(&self, system: &str, prompt: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-        let mut sent = self.sent.lock().unwrap();
-        let index = sent.len();
-        sent.push((system.to_owned(), prompt.to_owned(), call.model.clone(), call.max_output_tokens));
-        let text = self.responses.get(index).or(self.responses.last()).cloned().unwrap_or_default();
-        Ok(SummaryResponse {
-            text,
-            tool_call: self.tool_call,
-            stop: self.stop.clone(),
-            usage: Some(Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 1, cache_write_tokens: 2, ..Usage::default() }),
-            input_excludes_cache: false,
-            model: None,
-        })
-    }
-}
-
-struct Cancelled;
-
-#[async_trait]
-impl SummarySender for Cancelled {
-    async fn send(&self, _: &str, _: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-        Err(SummaryFailure::Aborted)
-    }
-}
-
-fn input<'a>(sender: &'a dyn SummarySender, input_budget_tokens: u64) -> HandoffInput<'a> {
-    HandoffInput {
-        sender,
-        model: "opus",
-        provider_name: Some("anthropic"),
-        budget_tokens: 100_000,
-        reserve_tokens: 0,
-        input_budget_tokens,
-        max_output_tokens: Some(4_096),
-        summary_tokens: 6_000,
-        fast: false,
-        active_request: None,
-        call_timeout: None,
-    }
-}
-
-fn dialogue() -> Vec<AgentMessage> {
-    vec![AgentMessage::user("fix the parser in src/lib.rs"), AgentMessage::assistant("working on it", Vec::new()), AgentMessage::user("now run the tests")]
-}
-
-/// The summary call answered on the openai-chat wire with `sse`, decoded and folded as a real send does.
-struct ChatWire(String);
-
-#[async_trait]
-impl SummarySender for ChatWire {
-    async fn send(&self, _: &str, _: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-        use mixdog_agent::repair::ToolCallIds;
-        use mixdog_agent::response::ResponseBuilder;
-        use mixdog_ai::providers::compat::profile::CredentialKind;
-        use mixdog_ai::providers::compat::{CompatChatCodec, CompatConfig, CompatProfile};
-        use mixdog_core_api::domain::provider::{ModelRequest, RequestOptions, WireCodec};
-        let profile = CompatProfile::plain("custom-test", "https://llm.example.test/v1", CredentialKind::StaticKey { reauth_on_401: false });
-        let codec = CompatChatCodec::new(profile, CompatConfig::default());
-        let request = ModelRequest { model: "m".into(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
-        let mut decoder = codec.decoder(&request);
-        let mut events = decoder.feed(self.0.as_bytes()).expect("feeds");
-        events.extend(decoder.finish().expect("finishes"));
-        let mut builder = ResponseBuilder::new("m", ToolCallIds::new(&[]));
-        events.into_iter().for_each(|event| builder.push(event));
-        let response = builder.finish();
-        Ok(SummaryResponse {
-            text: response.content,
-            tool_call: !response.tool_calls.is_empty(),
-            stop: response.stop,
-            usage: None,
-            input_excludes_cache: false,
-            model: None,
-        })
-    }
-}
-
-fn chat_sse(delta: Value, finish_reason: &str) -> String {
-    let chunk = |delta: Value, finish: Value| format!("data: {}\n\n", json!({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}));
-    format!("{}{}data: [DONE]\n\n", chunk(delta, Value::Null), chunk(json!({}), json!(finish_reason)))
-}
-
-/// A warm session whose fork answers `stop` with `text`.
-struct WarmFork {
-    text: String,
-    stop: StopReason,
-}
-
-#[async_trait]
-impl summary_run::ForkSource for WarmFork {
-    fn warm(&self) -> bool {
-        true
-    }
-    fn request(&self) -> Option<summary_run::ForkRequest> {
-        Some(summary_run::ForkRequest { provider_name: "p".into(), model: "m".into(), prompt_tokens: 10, shared_prefix_messages: 1, cache_strategy: None })
-    }
-    async fn send(&self, _: &summary_run::SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
-        Ok(SummaryResponse {
-            text: self.text.clone(),
-            tool_call: false,
-            stop: Some(self.stop.clone()),
-            usage: Some(Usage { input_tokens: 100, output_tokens: 7, ..Usage::default() }),
-            input_excludes_cache: false,
-            model: None,
-        })
-    }
-}
-
-struct OwnRoute(Arc<Scripted>);
-
-#[async_trait]
-impl summary_run::RouteResolver for OwnRoute {
-    async fn resolve(&self, step: summary_run::RouteStep) -> Result<Option<summary_run::SummaryRoute>, SummaryFailure> {
-        Ok(Some(summary_run::SummaryRoute {
-            step,
-            provider_name: "p".into(),
-            model: "m".into(),
-            context_window: 200_000,
-            model_window: 200_000,
-            calibration: 1.0,
-            fast: false,
-            effort: None,
-            sender: self.0.clone(),
-        }))
-    }
-}
-
-async fn plan_with_fork(fork: WarmFork, isolated: Arc<Scripted>) -> Result<(summary_run::RouteStep, summary_run::Generated), CompactError> {
-    fresh!(_meter, ctx, &NoAttachments);
-    let messages = dialogue();
-    let resolver = OwnRoute(isolated);
-    let cx = summary_run::SummarizeContext {
-        fresh: &ctx,
-        fork: &fork,
-        resolver: &resolver,
-        reserve_tokens: 0,
-        compact_budget_tokens: 100_000,
-        hard_budget_tokens: 100_000,
-        context_window: 200_000,
-        summary_tokens: 6_000,
-        conversation_input: &messages,
-        active_request: None,
-        timeout_ms: None,
-        spent: None,
-    };
-    let plan = summary_run::plan(summary_run::SummaryMode::Session, true);
-    summary_run::summarize_on_plan(&cx, &plan).await
-}
-
-/// The conversation's own route and a lighter Maintainer, each with its own sender.
-struct TwoRoutes {
-    own: Arc<Scripted>,
-    maintainer: Arc<Scripted>,
-}
-
-#[async_trait]
-impl summary_run::RouteResolver for TwoRoutes {
-    async fn resolve(&self, step: summary_run::RouteStep) -> Result<Option<summary_run::SummaryRoute>, SummaryFailure> {
-        use mixdog_agent::compact::summary_run::RouteStep;
-        let (model, sender) = match step {
-            RouteStep::Session => ("m", self.own.clone()),
-            RouteStep::Maintainer => ("light", self.maintainer.clone()),
-            RouteStep::Lighter => return Ok(None),
-        };
-        Ok(Some(summary_run::SummaryRoute {
-            step,
-            provider_name: "p".into(),
-            model: model.into(),
-            context_window: 200_000,
-            model_window: 200_000,
-            calibration: 1.0,
-            fast: false,
-            effort: None,
-            sender,
-        }))
-    }
-}
-
-/// A warm fork of a request sent under a one-hour message cache, answered with a tool call on an adapter whose input
-/// leaves the cache out: billed, with no summary.
-struct ToolCallingFork;
-
-#[async_trait]
-impl summary_run::ForkSource for ToolCallingFork {
-    fn warm(&self) -> bool {
-        true
-    }
-    fn request(&self) -> Option<summary_run::ForkRequest> {
-        Some(summary_run::ForkRequest {
-            provider_name: "p".into(),
-            model: "m".into(),
-            prompt_tokens: 10,
-            shared_prefix_messages: 1,
-            cache_strategy: Some(json!({ "messages": "1h" })),
-        })
-    }
-    async fn send(&self, _: &summary_run::SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
-        Ok(SummaryResponse {
-            text: String::new(),
-            tool_call: true,
-            stop: Some(StopReason::EndTurn),
-            usage: Some(Usage { input_tokens: 3, output_tokens: 20, cache_read_tokens: 900, ..Usage::default() }),
-            input_excludes_cache: true,
-            model: Some("m-0401".into()),
-        })
-    }
-}
-
-/// A warm fork on an adapter whose input leaves the cache out; it reads 900 cached tokens and writes no summary.
-struct CacheExcludingFork;
-
-#[async_trait]
-impl summary_run::ForkSource for CacheExcludingFork {
-    fn warm(&self) -> bool {
-        true
-    }
-    fn request(&self) -> Option<summary_run::ForkRequest> {
-        Some(summary_run::ForkRequest { provider_name: "p".into(), model: "m".into(), prompt_tokens: 10, shared_prefix_messages: 1, cache_strategy: None })
-    }
-    async fn send(&self, _: &summary_run::SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
-        Ok(SummaryResponse {
-            text: String::new(),
-            tool_call: false,
-            stop: Some(StopReason::EndTurn),
-            usage: Some(Usage { input_tokens: 100, output_tokens: 7, cache_read_tokens: 900, ..Usage::default() }),
-            input_excludes_cache: true,
-            model: None,
-        })
-    }
-}
-
 struct Writes {
     text: String,
     delay_ms: u64,
@@ -461,10 +210,10 @@ impl HandoffSource for Writes {
     fn triggered(&self, _: u64) -> bool {
         !self.text.is_empty()
     }
-    async fn handoff(&self, _: &[AgentMessage], _: u64, _: Option<&mixdog_agent::env::SummarySpendLog>) -> Result<Handoff, CompactError> {
+    async fn write(&self, _: Work<'_>) -> Result<Handoff, CompactError> {
         mixdog_rt::time::sleep(std::time::Duration::from_millis(self.delay_ms)).await;
         let usage = Usage { input_tokens: 10, output_tokens: 5, ..Usage::default() };
-        Ok(Handoff { text: self.text.clone(), usage: Some(usage), input_excludes_cache: false, summary_ms: 33.0, route: None })
+        Ok(Handoff { kept: noted(&self.text), failed: false, covers: None, usage: Some(usage), input_excludes_cache: false, summary_ms: 33.0, route: None })
     }
 }
 
@@ -480,6 +229,8 @@ fn compactor(summary: Option<Writes>) -> FreshCompactor {
             blobs: Arc::new(NoBlobs),
             skills: None,
             file_restore: None,
+            recaps: None,
+            ids: None,
         }),
         triggers: None,
         summary: summary.map(|s| Arc::new(s) as Arc<dyn HandoffSource>),
@@ -584,152 +335,6 @@ impl summary_run::ForkSource for ColdFork {
     }
 }
 
-struct RouteSpec {
-    step: summary_run::RouteStep,
-    provider: &'static str,
-    model: &'static str,
-    context_window: u64,
-    calibration: f64,
-    sender: Arc<dyn SummarySender>,
-}
-
-struct MapResolver(Vec<RouteSpec>);
-
-#[async_trait]
-impl summary_run::RouteResolver for MapResolver {
-    async fn resolve(&self, step: summary_run::RouteStep) -> Result<Option<summary_run::SummaryRoute>, SummaryFailure> {
-        Ok(self.0.iter().find(|r| r.step == step).map(|r| summary_run::SummaryRoute {
-            step: r.step,
-            provider_name: r.provider.into(),
-            model: r.model.into(),
-            context_window: r.context_window,
-            model_window: r.context_window,
-            calibration: r.calibration,
-            fast: false,
-            effort: None,
-            sender: r.sender.clone(),
-        }))
-    }
-}
-
-struct OutcomeSender {
-    outcomes: Mutex<Vec<Result<SummaryResponse, SummaryFailure>>>,
-    sent: Mutex<Vec<String>>,
-}
-
-impl OutcomeSender {
-    fn with_outcomes(outcomes: Vec<Result<SummaryResponse, SummaryFailure>>) -> Self {
-        Self { outcomes: Mutex::new(outcomes), sent: Mutex::new(Vec::new()) }
-    }
-}
-
-#[async_trait]
-impl SummarySender for OutcomeSender {
-    async fn send(&self, _: &str, prompt: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-        self.sent.lock().unwrap().push(prompt.to_owned());
-        let mut list = self.outcomes.lock().unwrap();
-        if list.len() > 1 {
-            list.remove(0)
-        } else {
-            match list.pop() {
-                Some(outcome) => outcome,
-                None => Ok(SummaryResponse {
-                    text: valid_summary("default"),
-                    tool_call: false,
-                    stop: Some(StopReason::EndTurn),
-                    usage: None,
-                    input_excludes_cache: false,
-                    model: None,
-                }),
-            }
-        }
-    }
-}
-
-fn planned_handoff(
-    mode: summary_run::SummaryMode,
-    context_window: u64,
-    threshold: u64,
-    resolver: Arc<dyn summary_run::RouteResolver>,
-) -> mixdog_agent::compact::compactor::PlannedHandoff {
-    use mixdog_agent::compact::compactor::PlannedHandoff;
-    use mixdog_agent::compact::compactor::SummaryConfig;
-    PlannedHandoff {
-        parts: Arc::new(FreshParts {
-            media: Arc::new(TextOnly),
-            replay_owner: replay_owner(),
-            rows: Arc::new(Rows),
-            archive: Arc::new(PreviewArchive { session: "s".into() }),
-            attachments: Arc::new(NoAttachments),
-            redactor: Arc::new(NoRedaction),
-            blobs: Arc::new(NoBlobs),
-            skills: None,
-            file_restore: None,
-        }),
-        fork: Arc::new(ColdFork),
-        resolver,
-        config: SummaryConfig {
-            mode,
-            reserve_tokens: 0,
-            context_window,
-            token_calibration: 1.0,
-            conversation_threshold_tokens: Some(threshold),
-            timeout_ms: None,
-            sizes: Default::default(),
-        },
-    }
-}
-
-fn planned_compactor(mode: summary_run::SummaryMode, context_window: u64, threshold: u64, resolver: Arc<dyn summary_run::RouteResolver>) -> FreshCompactor {
-    let handoff = planned_handoff(mode, context_window, threshold, resolver);
-    FreshCompactor {
-        parts: handoff.parts.clone(),
-        triggers: None,
-        summary: Some(Arc::new(handoff)),
-        config: CompactorConfig { context_window, max_budget_tokens: context_window, ..CompactorConfig::default() },
-    }
-}
-
-struct DelayedSender {
-    delays_ms: Vec<u64>,
-    responses: Mutex<std::collections::VecDeque<SummaryResponse>>,
-    sent: Mutex<Vec<String>>,
-}
-
-impl DelayedSender {
-    fn new(delays_ms: Vec<u64>, responses: Vec<SummaryResponse>) -> Self {
-        Self { delays_ms, responses: Mutex::new(responses.into()), sent: Mutex::new(Vec::new()) }
-    }
-
-    fn prompts(&self) -> Vec<String> {
-        self.sent.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl SummarySender for DelayedSender {
-    async fn send(&self, _: &str, prompt: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-        let idx = {
-            let mut sent = self.sent.lock().unwrap();
-            let i = sent.len();
-            sent.push(prompt.to_owned());
-            i
-        };
-        let delay = self.delays_ms.get(idx).copied().unwrap_or(0);
-        if delay > 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-        }
-        Ok(self.responses.lock().unwrap().pop_front().unwrap_or_else(|| SummaryResponse {
-            text: valid_summary("delayed"),
-            tool_call: false,
-            stop: Some(StopReason::EndTurn),
-            usage: Some(Usage { input_tokens: 20, output_tokens: 5, ..Usage::default() }),
-            input_excludes_cache: false,
-            model: None,
-        }))
-    }
-}
-
 fn acp_fresh_replay_bytes(messages: &[AgentMessage]) -> usize {
     let wire = mixdog_agent::project::project_for_wire(messages);
     mixdog_ai::providers::antigravity_cli::host::fresh_prompt_text_bytes(&wire)
@@ -767,47 +372,191 @@ impl mixdog_agent::offload::ArtifactStore for RecordingArchive {
     }
 }
 
-fn acp_planned_compactor(
-    owner: &str,
-    context_window: u64,
-    threshold: u64,
-    resolver: Arc<dyn summary_run::RouteResolver>,
-    archive: Arc<dyn mixdog_agent::offload::ArtifactStore>,
-    skills: Option<Arc<dyn mixdog_agent::compact::skills::CurrentSkills>>,
-) -> FreshCompactor {
-    use mixdog_agent::compact::compactor::{PlannedHandoff, SummaryConfig};
-    use mixdog_agent::compact::summary_run::SummaryMode;
-    use mixdog_protocol::ProviderId;
+/// What a model is asked to write in a compaction.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Piece {
+    Recap,
+    Merge,
+    Note,
+}
 
-    let parts = Arc::new(FreshParts {
-        media: Arc::new(TextOnly),
-        replay_owner: ProviderId::from(owner),
-        rows: Arc::new(Rows),
-        archive,
-        attachments: Arc::new(NoAttachments),
-        redactor: Arc::new(NoRedaction),
-        blobs: Arc::new(NoBlobs),
-        skills,
-        file_restore: None,
-    });
-    let handoff = PlannedHandoff {
-        parts: parts.clone(),
-        fork: Arc::new(ColdFork),
-        resolver,
-        config: SummaryConfig {
-            mode: SummaryMode::Maintainer,
-            reserve_tokens: 0,
-            context_window,
-            token_calibration: 1.0,
-            conversation_threshold_tokens: (threshold > 0).then_some(threshold),
-            timeout_ms: None,
-            sizes: Default::default(),
-        },
-    };
-    FreshCompactor {
-        parts,
-        triggers: None,
-        summary: Some(Arc::new(handoff)),
-        config: CompactorConfig { context_window, max_budget_tokens: context_window, ..CompactorConfig::default() },
+type Answer = Result<String, SummaryFailure>;
+type Answers = Box<dyn Fn(Piece, &str) -> Answer + Send + Sync>;
+
+/// The model behind every route: what it is sent, on which route's model, and what it answers after `ms`.
+struct Model {
+    answers: Answers,
+    ms: u64,
+    sent: Mutex<Vec<(Piece, String, String)>>,
+    /// The requests out now, and the most there were at once.
+    out: Mutex<(usize, usize)>,
+}
+
+/// The recap of a stretch as a good model writes one: its first words, a tenth of the rest, and the last.
+fn short_recap(prompt: &str) -> String {
+    let told = prompt.split_once("Messages:\n\n").map_or(prompt, |(_, rest)| rest);
+    let told = told.split_once("\n\n(End of the messages.").map_or(told, |(own, _)| own);
+    let words: Vec<&str> = told.split_whitespace().collect();
+    let kept: Vec<&str> = words.iter().take(3).chain(words.iter().skip(3).step_by(10)).chain(words.last()).copied().collect();
+    format!("key|fact\nrecap of {}", kept.join(" "))
+}
+
+fn merged(history: &str, changes: &[&str]) -> String {
+    format!("HISTORY:\n{history}\nRULES:\n{}\nEND", changes.join("\n"))
+}
+
+fn usual(piece: Piece, prompt: &str) -> Answer {
+    Ok(match piece {
+        Piece::Recap => short_recap(prompt),
+        Piece::Merge => merged("what was merged", &[]),
+        Piece::Note => "what was found out".to_owned(),
+    })
+}
+
+impl Model {
+    fn new(ms: u64, answers: impl Fn(Piece, &str) -> Answer + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self { answers: Box::new(answers), ms, sent: Mutex::default(), out: Mutex::default() })
     }
+
+    fn asked(&self, piece: Piece) -> Vec<String> {
+        self.sent.lock().unwrap().iter().filter(|(sent, ..)| *sent == piece).map(|(_, prompt, _)| prompt.clone()).collect()
+    }
+
+    async fn answer(&self, piece: Piece, prompt: &str, model: &str) -> Result<SummaryResponse, SummaryFailure> {
+        struct Out<'a>(&'a Mutex<(usize, usize)>);
+        impl Drop for Out<'_> {
+            fn drop(&mut self) {
+                self.0.lock().unwrap().0 -= 1;
+            }
+        }
+        self.sent.lock().unwrap().push((piece, prompt.to_owned(), model.to_owned()));
+        {
+            let mut out = self.out.lock().unwrap();
+            out.0 += 1;
+            out.1 = out.1.max(out.0);
+        }
+        let _out = Out(&self.out);
+        if self.ms > 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(self.ms)).await;
+        }
+        let text = (self.answers)(piece, prompt)?;
+        // A reply marked so was cut off by the output limit.
+        let (text, stop) = match text.strip_suffix("<cut>") {
+            Some(text) => (text.to_owned(), StopReason::MaxTokens),
+            None => (text, StopReason::EndTurn),
+        };
+        let usage = Some(Usage { input_tokens: 100, output_tokens: 10, ..Usage::default() });
+        Ok(SummaryResponse { text, tool_call: false, stop: Some(stop), usage, input_excludes_cache: false, model: None })
+    }
+}
+
+#[async_trait]
+impl SummarySender for Model {
+    async fn send(&self, system: &str, prompt: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+        let piece = match system {
+            _ if system.starts_with("# Role: cycle1-agent") => Piece::Recap,
+            _ if system.starts_with("You maintain the running summary") => Piece::Merge,
+            _ => Piece::Note,
+        };
+        self.answer(piece, prompt, &call.model).await
+    }
+}
+
+/// The session's saved request, warm or not, answered by the model of the routes.
+struct Fork(Arc<Model>, bool);
+
+#[async_trait]
+impl summary_run::ForkSource for Fork {
+    fn warm(&self) -> bool {
+        self.1
+    }
+    fn request(&self) -> Option<summary_run::ForkRequest> {
+        let request = || summary_run::ForkRequest {
+            provider_name: "p".into(),
+            model: "own".into(),
+            prompt_tokens: 10,
+            shared_prefix_messages: 1,
+            cache_strategy: Some(json!({ "messages": "1h" })),
+        };
+        self.1.then(request)
+    }
+    async fn send(&self, _: &summary_run::SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+        self.0.answer(Piece::Note, "forked", "fork").await
+    }
+}
+
+/// Every step a route of its own, of a model with `window` tokens.
+struct Routes(Arc<Model>, u64);
+
+#[async_trait]
+impl summary_run::RouteResolver for Routes {
+    async fn resolve(&self, step: summary_run::RouteStep) -> Result<Option<summary_run::SummaryRoute>, SummaryFailure> {
+        let model = match step {
+            summary_run::RouteStep::Session => "own",
+            summary_run::RouteStep::Maintainer => "maintainer",
+            summary_run::RouteStep::Lighter => "lighter",
+        };
+        Ok(Some(summary_run::SummaryRoute {
+            step,
+            provider_name: "p".into(),
+            model: model.into(),
+            context_window: self.1,
+            model_window: self.1,
+            calibration: 1.0,
+            fast: false,
+            effort: None,
+            sender: self.0.clone(),
+        }))
+    }
+}
+
+/// A session's compactor on a route of `owner` with a window of `window`, everything it has written by `model`.
+fn writing(model: &Arc<Model>, owner: &str, window: u64, warm: bool) -> FreshCompactor {
+    use mixdog_agent::boundary::CompactSettings;
+    use mixdog_agent::compact::compactor::{SessionCompactor, TriggerSeams};
+    struct NoToolMedia;
+    impl mixdog_agent::compact::triggers::ToolMediaMeter for NoToolMedia {
+        fn bytes(&self, _: &Content, _: bool) -> u64 {
+            0
+        }
+        fn count(&self, _: &Content, _: bool) -> u64 {
+            0
+        }
+    }
+    let session = SessionCompactor {
+        settings: CompactSettings { context_window: Some(window), token_calibration: 1.0, ..CompactSettings::default() },
+        parts: Arc::new(FreshParts {
+            media: Arc::new(TextOnly),
+            replay_owner: mixdog_protocol::ProviderId::from(owner),
+            rows: Arc::new(Rows),
+            archive: Arc::new(RecordingArchive::new()),
+            attachments: Arc::new(NoAttachments),
+            redactor: Arc::new(NoRedaction),
+            blobs: Arc::new(NoBlobs),
+            skills: None,
+            file_restore: None,
+            recaps: None,
+            ids: None,
+        }),
+        triggers: TriggerSeams { tool_media: Arc::new(NoToolMedia), native_pdf: false },
+        fork: Arc::new(Fork(model.clone(), warm)),
+        resolver: Arc::new(Routes(model.clone(), 200_000)),
+        summary_mode: summary_run::SummaryMode::Smart,
+        conversation_threshold_tokens: Some(1),
+    };
+    Arc::into_inner(FreshCompactor::for_session(session).expect("a window")).expect("not shared yet")
+}
+
+fn parts(compactor: &mut FreshCompactor) -> &mut FreshParts {
+    Arc::get_mut(&mut compactor.parts).expect("held by the compactor alone")
+}
+
+fn summary_of(messages: &[AgentMessage]) -> &AgentMessage {
+    messages.iter().find(|m| m.source == Some(Source::CompactSummary)).expect("a summary")
+}
+
+/// `messages` as the store gives them back.
+fn stored(messages: &[AgentMessage]) -> Vec<AgentMessage> {
+    use mixdog_agent::message_row::{message_of, row_of};
+    messages.iter().map(|m| message_of(&row_of(m)).expect("the row decodes")).collect()
 }

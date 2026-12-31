@@ -90,6 +90,7 @@ const KILLED_CORE_PROFILE: &str = "MIXDOG_TEST_KILLED_CORE_PROFILE";
 const OPENED: &str = "the killed core's database is open";
 
 mod deleted_conversations;
+mod marked_conversations;
 mod stop_target;
 
 /// A stack over `dir` whose runtime comes from `source`.

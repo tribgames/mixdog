@@ -27,6 +27,11 @@ const PROFILE_TITLE_MAX: usize = 64;
 pub trait ThreadMessages: Send + Sync {
     async fn messages(&self, thread: &ThreadId) -> Result<Vec<Value>, PortError>;
 
+    /// [`messages`](Self::messages), each naming its stored item (`ingest_shape::ITEM_ID`) where the source knows it.
+    async fn stored_messages(&self, thread: &ThreadId) -> Result<Vec<Value>, PortError> {
+        self.messages(thread).await
+    }
+
     /// The newest of the thread's messages, widened toward the oldest until one satisfies `wanted` or all are read: whether
     /// any message satisfies `wanted` is the same answer [`messages`](Self::messages) gives, read without the whole
     /// conversation when a recent message does.
@@ -74,7 +79,7 @@ impl SessionSource for SessionRecallSource {
     async fn session(&self, thread_id: Option<&str>) -> Option<SessionData> {
         let thread = ThreadId::from(thread_id.filter(|id| !id.is_empty())?);
         self.threads.header(&thread).await.ok()?;
-        let messages = self.messages.messages(&thread).await.ok()?;
+        let messages = self.messages.stored_messages(&thread).await.ok()?;
         Some(SessionData { id: thread.as_str().to_owned(), messages })
     }
 

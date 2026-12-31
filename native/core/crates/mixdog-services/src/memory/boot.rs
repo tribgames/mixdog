@@ -20,9 +20,12 @@ use mixdog_workspace::watcher::FolderWatcher;
 use serde_json::Value;
 
 use crate::bots::delivery::env::RetryTimer;
+use crate::memory::conversation::Conversations;
 use crate::memory::cycles::embeddings::FlushEmbeddings;
 use crate::memory::cycles::requests::wait;
+use crate::memory::cycles::rows::{Fetched, row_of};
 use crate::memory::cycles::scheduler::SchedulerDeps;
+use crate::memory::cycles::stretch::RecapWriter;
 use crate::memory::cycles::{Cycle1Llm, CycleConfig, CycleScheduler};
 use crate::memory::deleted;
 use crate::memory::embed::config::{self, DEFAULT_MODEL_ID};
@@ -31,11 +34,13 @@ use crate::memory::error::{MemoryError, OpeningPhase, Result};
 use crate::memory::ingest::embed_flush::{RawEmbedFlush, start_root_embed_sweep};
 use crate::memory::ingest::{SessionIngest, system_now};
 use crate::memory::lifecycle::{Owned, Scope};
+use crate::memory::marked;
 pub use crate::memory::pg::cluster::StopDispatch;
 use crate::memory::pg::cluster::{DEFAULT_PORT, PgCluster, PgRuntime, Start, StopRecord, Writer, read_writer_checked};
 use crate::memory::pg::db::{Db, POOL_IDLE, Schema};
 use crate::memory::recall::period::Clock;
 use crate::memory::recall::{QueryEmbedder, Recall, RecallDeps};
+use crate::memory::recaps::{ConversationRecaps, Recaps};
 use crate::memory::reindex::Reindex;
 use crate::memory::runtime::{MemoryRuntime, RuntimeFlags};
 use crate::memory::schema::ensure_memory_schema_with_dims;
@@ -48,6 +53,7 @@ use crate::memory::transcript::watcher::{TranscriptSink, TranscriptWatcher};
 use crate::memory::transcript::{TranscriptIngest, TranscriptIo};
 use crate::model_install::{ProgressSink, fsio};
 use crate::tidy::process::Processes;
+use mixdog_agent::compact::recap::RecapStore;
 use tokio_util::sync::CancellationToken;
 
 /// `pg_ctl stop -m fast -t` after a failed opening: `stopPg`'s default (`process.mjs:524`).
@@ -388,6 +394,9 @@ pub struct MemoryStack {
     reindex: Arc<Reindex>,
     transcripts: Arc<TranscriptIngest>,
     sessions: SessionIngest,
+    /// `None` without cycles: nobody makes recaps then.
+    recaps: Option<Arc<Recaps>>,
+    conversations: Arc<Conversations>,
     maintenance: MaintenanceIo,
     /// One pass over the deleted conversations at a time.
     forgetting: tokio::sync::Semaphore,
@@ -576,6 +585,7 @@ impl MemoryStack {
             // cycles out (`MIXDOG_MEMORY_DISABLE_CYCLES`); the tick itself re-reads `cycles_enabled`
             // (the recap switch), so recap can be turned on later.
             let cycle_config = cycles.as_ref().map(|cycles| cycles.config.clone());
+            let conversations = Arc::new(Conversations::new(backfill.as_ref().map(|backfill| backfill.stored.clone()), sensitive.clone()));
             let projects_root = watch.as_ref().map(|watch| watch.projects_root.clone());
             let cycles = match cycles {
                 Some(cycles) if !flags.secondary => Some(CycleScheduler::new(SchedulerDeps {
@@ -583,6 +593,7 @@ impl MemoryStack {
                     llm: cycles.llm,
                     embeddings: Arc::new(FlushEmbeddings(embed_flush.clone())),
                     config: cycles.config,
+                    conversations: conversations.clone(),
                     state_file: data_dir.join("memory-cycle-state.json"),
                     lane: maintenance,
                     now: system_now(),
@@ -590,6 +601,11 @@ impl MemoryStack {
                 })),
                 _ => None,
             };
+            let recaps = cycle_config.clone().map(|config| {
+                let embeddings = Arc::new(FlushEmbeddings(embed_flush.clone()));
+                let writer = RecapWriter { db: memory_db.clone(), embeddings, conversations: conversations.clone(), now: system_now() };
+                Arc::new(Recaps { writer, ingest: ingest.clone(), config })
+            });
             memory.attach_maintenance(crate::memory::service::maintenance::Maintenance::new(
                 cycles.clone().zip(cycle_config),
                 embed_flush.clone(),
@@ -627,6 +643,8 @@ impl MemoryStack {
                 reindex: Reindex::new(),
                 transcripts,
                 sessions: ingest,
+                recaps,
+                conversations,
                 maintenance,
                 forgetting: tokio::sync::Semaphore::new(1),
                 projects_root,
@@ -643,6 +661,12 @@ impl MemoryStack {
                 forced: tokio::sync::watch::channel(false).0,
                 #[cfg(any(test, feature = "test-support"))]
                 stop_seam: StopSeam::default(),
+            }
+        });
+        let marking = Arc::downgrade(&built);
+        built.sensitive.on_gained(move |session| {
+            if let Some(stack) = marking.upgrade() {
+                stack.mask_conversation(session);
             }
         });
         // Node's `recordTraceEvents` awaited the memory runtime's start, so no record was lost to it: with tracing on, the sink is in place from the start and
@@ -978,6 +1002,7 @@ impl MemoryStack {
         self.transcripts.load_transcript_offsets().await;
         if !self.flags.secondary {
             self.forget_deleted_conversations().await;
+            self.mask_marked_conversations().await;
         }
         let watch = self.watch.lock().expect("watch").take();
         if let Some(watch) = watch.filter(|_| !self.flags.secondary) {
@@ -1127,6 +1152,65 @@ impl MemoryStack {
         }
     }
 
+    /// Every conversation a value was marked in whose entries may still say it: those on record ([`marked`]) and those whose
+    /// marks the start restored. One that fails keeps its record for the next start.
+    pub(crate) async fn mask_marked_conversations(&self) {
+        let data_dir = self.data_dir.clone();
+        let mut sessions = crate::lane::io_in_lane(self.maintenance, move |lane| marked::outstanding(lane, &data_dir)).await.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the records of marked conversations could not be read");
+            Vec::new()
+        });
+        sessions.extend(self.sensitive.marked_sessions());
+        sessions.sort();
+        sessions.dedup();
+        for session in sessions {
+            let masked = async {
+                let sql = "SELECT id, ts, role, content, session_id, project_id, item_id FROM entries WHERE session_id = $1 ORDER BY ts, id";
+                let mut rows: Vec<Fetched> = self
+                    .memory_db
+                    .query(sql, &[&session])
+                    .await?
+                    .iter()
+                    .map(|row| Fetched { row: row_of(row), item: row.get("item_id"), due: false })
+                    .collect();
+                self.conversations.mask(&self.memory_db, &session, &mut rows).await
+            };
+            self.settle_marked(&session, masked.await).await;
+        }
+    }
+
+    /// A value was marked in `session`: its entries are masked, once that is on record.
+    fn mask_conversation(self: &Arc<Self>, session: &str) {
+        let (stack, session) = (self.clone(), session.to_owned());
+        let _masking = self.scope.spawn("services.memory.mask-marked", async move {
+            let (data_dir, id) = (stack.data_dir.clone(), session.clone());
+            if let Err(error) = crate::lane::io_in_lane(stack.maintenance, move |lane| marked::record(lane, &data_dir, &id)).await {
+                tracing::warn!(%session, %error, "a marked conversation could not be put on record");
+            }
+            let masked = async {
+                // A confirmed absent cluster holds no entries, and nothing is opened or installed for it.
+                if !fsio::exists_confirmed(stack.lane, &stack.data_dir.join("pgdata").join("PG_VERSION")).await? {
+                    return Ok(());
+                }
+                marked::mask_entries(&stack.memory_db, &session, &stack.sensitive.spellings(&session), &[]).await
+            };
+            stack.settle_marked(&session, masked.await).await;
+        });
+    }
+
+    async fn settle_marked(&self, session: &str, masked: Result<()>) {
+        let settled = match masked {
+            Ok(()) => {
+                let (data_dir, id) = (self.data_dir.clone(), session.to_owned());
+                crate::lane::io_in_lane(self.maintenance, move |lane| marked::settled(lane, &data_dir, &id)).await.map_err(MemoryError::from)
+            }
+            Err(error) => Err(error),
+        };
+        if let Err(error) = settled {
+            tracing::warn!(%session, error = %error.message(), "a marked conversation's entries stay for the next start");
+        }
+    }
+
     async fn forget_conversation(&self, record: &deleted::Deleted) -> Result<()> {
         self.sessions.mark_deleted(&record.id);
         let transcripts = match (&record.transcripts, &self.projects_root) {
@@ -1157,6 +1241,12 @@ impl MemoryStack {
 
     pub fn sensitive(&self) -> Arc<SensitiveStore> {
         self.sensitive.clone()
+    }
+
+    /// The recaps of the conversation `session`, which runs in `cwd`, for its compactions.
+    pub fn recap_store(&self, session: &str, cwd: &str) -> Option<Arc<dyn RecapStore>> {
+        let shared = self.recaps.clone()?;
+        Some(Arc::new(ConversationRecaps { shared, session: session.to_owned(), cwd: cwd.to_owned() }))
     }
 
     /// Embedding warm-up and install triggers; `None` without an embedder.

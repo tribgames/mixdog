@@ -36,6 +36,8 @@ struct Script {
     cooldown: Option<CooldownPolicy>,
     /// The clock and how far one attempt moves it.
     attempt: Option<(Arc<FakePace>, u64)>,
+    /// How many calls are out before any is answered.
+    together: Option<tokio::sync::Barrier>,
 }
 
 impl Script {
@@ -46,6 +48,7 @@ impl Script {
             stages: Mutex::default(),
             cooldown: None,
             attempt: None,
+            together: None,
         }
     }
 
@@ -62,6 +65,9 @@ impl AccountSender<String> for Script {
 
     async fn send(&self, account_id: &str, _scoped: bool) -> Result<String, Failed> {
         self.calls.lock().unwrap().push(account_id.to_owned());
+        if let Some(together) = &self.together {
+            together.wait().await;
+        }
         if let Some((pace, ms)) = &self.attempt {
             pace.now.fetch_add(*ms, std::sync::atomic::Ordering::SeqCst);
         }
@@ -125,6 +131,36 @@ async fn a_quota_refusal_blocks_the_account_rotates_and_commits_the_fallback() {
     let stages = script.stages.lock().unwrap();
     assert!(stages.iter().any(|s| matches!(s, Stage::AccountChanged { account_id, .. } if account_id == ID_B)));
     assert!(stages.iter().any(|s| matches!(s, Stage::Reconnecting { message, .. } if message.starts_with("Quota exhausted"))));
+}
+
+/// Calls under way together that meet one quota without a reset time are one strike, those refused as time goes on too; a call
+/// refused after the pause is the next.
+#[tokio::test]
+async fn calls_refused_together_count_one_strike() {
+    mixdog_rt::testing::tokens();
+    let dir = tempfile::tempdir().unwrap();
+    let s = store(&dir);
+    s.register(PROVIDER, ID_A, "A", false).await.unwrap();
+    let pace = clock();
+    let rotation = AccountRotation::new(s.clone(), Arc::new(NoProbe), pace.clone());
+    let refused = |count: usize| {
+        let mut script = Script::new(vec![(ID_A, (0..count).map(|_| Err(refusal(ErrorKind::QuotaExhausted, 429))).collect())]);
+        script.cooldown = Some(CooldownPolicy { quota_steps_ms: vec![60_000, 300_000, 1_800_000], ..CooldownPolicy::default() });
+        script.attempt = Some((pace.clone(), 500));
+        script.together = Some(tokio::sync::Barrier::new(count));
+        script
+    };
+    let blocked_until = async || s.pool(PROVIDER).await.unwrap().account(ID_A).unwrap().blocked_until.expect("blocked");
+    let began = pace.now_ms() as i64;
+    let (four, context) = (refused(4), ctx());
+    let sends = futures::future::join_all((0..4).map(|_| rotation.pool_send(PROVIDER, &context, &four))).await;
+    assert!(sends.iter().all(Result::is_err) && four.calls().len() == 4, "{:?}", four.calls());
+    let until = blocked_until().await;
+    assert!((60_500..=62_000).contains(&(until - began)), "{}", until - began);
+
+    pace.now.store(until as u64, std::sync::atomic::Ordering::SeqCst);
+    assert!(rotation.pool_send(PROVIDER, &context, &refused(1)).await.is_err());
+    assert_eq!(blocked_until().await, until + 500 + 300_000);
 }
 
 fn pinned(id: &str) -> SendContext {

@@ -1,37 +1,25 @@
-//! Older work beside a summary: quoted, every cut naming the archive line that holds the whole.
+//! Recent work beside a summary: quoted, every cut naming the archive line that holds the whole.
 
-use std::collections::HashMap;
-
-use mixdog_core_api::domain::provider::{Content, ContentPart, Role, ToolCall};
+use mixdog_core_api::domain::provider::{Content, ContentPart, Role};
 use mixdog_js::utf16_len;
 
 use super::without_replay;
-use crate::compact::conversation::{Quoted, asks_user, head_tail_bounded, quoted_arguments, quoted_result};
+use crate::compact::conversation::{asks_user, head_tail_bounded, quoted_arguments};
 use crate::compact::sizes::{QUOTE_HEAD_CHARS, QUOTE_MAX_CHARS, QUOTE_TAIL_CHARS};
-use crate::message::{AgentMessage, CompactStub};
+use crate::compact::text_utils::content_text;
+use crate::message::AgentMessage;
 
-/// Content no longer than what would stand for it stays.
-const FILE_CONTENT_LEAST_CHARS: usize = 240;
 const OMITTED: &str = " chars omitted]";
 const WHOLE_AT: &str = "; whole: line ";
-
-fn run_key(call: &ToolCall) -> String {
-    let (name, arguments) = crate::limits::unwrap_tool_call(&call.name, &call.arguments);
-    format!("{name} {}", mixdog_js::json_stringify(arguments))
-}
 
 pub(super) struct Quoter {
     /// The archive's name: the start of its hash, which is its file's name.
     archive: String,
-    /// The message that ran each call last.
-    last_run: HashMap<String, usize>,
 }
 
 impl Quoter {
-    pub(super) fn new(messages: &[AgentMessage], archive_sha256: &str) -> Self {
-        let archive = archive_sha256.chars().take(8).collect();
-        let last_run = messages.iter().enumerate().flat_map(|(at, m)| m.tool_calls().iter().map(move |call| (run_key(call), at))).collect();
-        Self { archive, last_run }
+    pub(super) fn new(archive_sha256: &str) -> Self {
+        Self { archive: archive_sha256.chars().take(8).collect() }
     }
 
     fn place(&self, index: usize) -> String {
@@ -83,27 +71,25 @@ impl Quoter {
         self.message(message, index, QUOTE_MAX_CHARS, QUOTE_HEAD_CHARS, QUOTE_TAIL_CHARS).unwrap_or_else(|| message.clone())
     }
 
-    /// A tool step (`rows`, which start at message `start`): its calls and results, each cut to a quote.
-    pub(super) fn step(&self, rows: &[AgentMessage], start: usize) -> Vec<AgentMessage> {
-        let calls: Vec<&ToolCall> = rows.iter().flat_map(|m| m.tool_calls()).collect();
+    /// A tool step (`rows`, which stand at `places`): its calls and results, each cut to a quote. What the user answered is
+    /// whole.
+    pub(super) fn step(&self, rows: &[(usize, AgentMessage)], newest: bool) -> Vec<AgentMessage> {
+        let answers: Vec<&str> = rows.iter().flat_map(|(_, m)| m.tool_calls()).filter(|call| asks_user(call)).map(|call| call.id.as_str()).collect();
         rows.iter()
-            .enumerate()
-            .map(|(offset, m)| {
-                let index = start + offset;
-                if m.role() != Role::Tool {
-                    return self.request(m, index);
-                }
-                match calls.iter().find(|call| Some(call.id.as_str()) == m.tool_call_id()) {
-                    Some(call) if m.compact_stub.is_none() => self.result(call, m, index, start),
-                    _ => m.clone(),
-                }
+            .map(|(index, m)| match m.role() {
+                Role::Tool if m.compact_stub.is_some() || m.tool_call_id().is_some_and(|id| answers.contains(&id)) => m.clone(),
+                Role::Tool => self.result(m, *index, newest),
+                _ => self.request(m, *index, newest),
             })
             .collect()
     }
 
-    fn request(&self, m: &AgentMessage, index: usize) -> AgentMessage {
-        let m = &without_replay(m);
-        let mut out = self.message(m, index, QUOTE_MAX_CHARS, QUOTE_HEAD_CHARS, QUOTE_TAIL_CHARS).unwrap_or_else(|| m.clone());
+    /// The message that made a step's calls: its text whole, long arguments cut.
+    fn request(&self, m: &AgentMessage, index: usize, newest: bool) -> AgentMessage {
+        if newest && m.tool_calls().iter().all(|call| asks_user(call) || quoted_arguments(&call.arguments).is_none()) {
+            return m.clone();
+        }
+        let mut out = without_replay(m);
         for call in &mut out.message.tool_calls {
             if asks_user(call) || call.arguments.get("archived").is_some() {
                 continue;
@@ -119,30 +105,12 @@ impl Quoter {
         out
     }
 
-    fn result(&self, call: &ToolCall, m: &AgentMessage, index: usize, step: usize) -> AgentMessage {
-        let text = m.text();
-        let left_out = |why: &str| {
-            let mut out = m.clone();
-            out.message.content = Content::Text(format!("[{why} It is {}.]", self.place(index)).into());
-            out.compact_stub = Some(CompactStub::ArchivedToolResult);
-            out
-        };
-        let long = utf16_len(&text) > FILE_CONTENT_LEAST_CHARS;
-        if long && !asks_user(call) && self.last_run.get(&run_key(call)).is_some_and(|last| *last > step) {
-            return left_out("Run again later; this earlier answer is left out.");
+    /// A result cut to a quote; a picture in it goes with the step the work stands in only.
+    fn result(&self, m: &AgentMessage, index: usize, newest: bool) -> AgentMessage {
+        let mut out = self.message(m, index, QUOTE_MAX_CHARS, QUOTE_HEAD_CHARS, QUOTE_TAIL_CHARS).unwrap_or_else(|| m.clone());
+        if !newest && matches!(&m.message.content, Content::Parts(parts) if parts.iter().any(|part| !matches!(part, ContentPart::Text(..)))) {
+            out.message.content = Content::Text(content_text(&out.message.content).into());
         }
-        match quoted_result(call, m) {
-            Quoted::FileContent if long => left_out("File content left out; read what you need of it that <restored-files> lacks, as it is now."),
-            Quoted::Cut(cut) if !text.contains(WHOLE_AT) => {
-                let mut out = m.clone();
-                let cut = self.placed(cut, index);
-                out.message.content = match &m.message.content {
-                    Content::Text(_) => Content::Text(cut.into()),
-                    Content::Parts(_) => Content::Parts(vec![ContentPart::Text(cut, None)]),
-                };
-                out
-            }
-            _ => m.clone(),
-        }
+        out
     }
 }

@@ -1,15 +1,11 @@
 //! Rules of the compaction helpers, each stated on a small transcript written in the test: what the meter
-//! prices, which ids a compaction reports as dropped, the shape every summary must have and how a broken one
-//! is repaired, which tool results a later observation replaces, and what is hidden from the summary's input.
+//! prices, which ids a compaction reports as dropped, which tool results a later observation replaces, and what is hidden
+//! from the summary's input.
 
 use mixdog_agent::compact::observation::stale_observations;
 use mixdog_agent::compact::observation::supersede_observation;
 use mixdog_agent::compact::redact::redact_tool_call_secrets;
-use mixdog_agent::compact::summary::enforce_compact_summary_schema;
-use mixdog_agent::compact::summary::enforce_compact_summary_update;
 use mixdog_agent::compact::summary_run::SummaryMode;
-use mixdog_agent::compact::summary_schema::minimal_schema_summary;
-use mixdog_agent::compact::summary_schema::summary_is_schema_valid;
 use mixdog_agent::message::AgentMessage;
 use mixdog_agent::message::Source;
 use mixdog_agent::message::ToolKind;
@@ -22,94 +18,6 @@ fn call(id: &str, name: &str, arguments: serde_json::Value) -> ToolCall {
 
 fn asks(calls: Vec<ToolCall>) -> AgentMessage {
     AgentMessage::assistant(String::new(), calls)
-}
-
-// ---- the summary's structure -------------------------------------------------------------------------------
-
-const SECTIONS: [&str; 7] =
-    ["## Goal", "## Constraints & Preferences", "## Progress", "## Key Decisions", "## Next Steps", "## Critical Context", "## Relevant Files"];
-
-fn heading_positions(text: &str) -> Vec<usize> {
-    SECTIONS.iter().map(|h| text.find(h).unwrap_or_else(|| panic!("{h} missing in:\n{text}"))).collect()
-}
-
-fn in_order(positions: &[usize]) -> bool {
-    positions.windows(2).all(|w| w[0] < w[1])
-}
-
-fn valid_summary() -> String {
-    SECTIONS
-        .iter()
-        .map(|h| {
-            if *h == "## Progress" {
-                format!("{h}\n### Done\n- parsed\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)")
-            } else {
-                format!("{h}\n- body of {h}")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n")
-}
-
-#[test]
-fn a_complete_summary_is_accepted_as_written_and_an_empty_one_is_left_empty() {
-    assert!(summary_is_schema_valid(&valid_summary()));
-    let padded = format!("\n  {}\n\n", valid_summary());
-    let kept = enforce_compact_summary_schema(&padded, &[], &[]);
-    assert_eq!((kept.summary.as_str(), kept.repaired), (valid_summary().as_str(), false), "only trimmed");
-    let empty = enforce_compact_summary_schema("  \n", &[], &[]);
-    assert_eq!((empty.summary.as_str(), empty.repaired), ("", false), "an empty answer is rejected by the caller, not repaired");
-}
-
-#[test]
-fn a_heading_only_counts_when_unindented_and_a_known_section() {
-    assert!(!summary_is_schema_valid(&valid_summary().replace("## Goal", "## Goalkeeper")), "a longer word is not the section");
-    assert!(!summary_is_schema_valid(&valid_summary().replace("## Goal", "  ## Goal")), "an indented heading does not start a section");
-    assert!(summary_is_schema_valid(&valid_summary().replace("## Goal", "## Goal: extra")), "a known title extended at a boundary is its section");
-    let fenced = valid_summary().replace("- body of ## Next Steps", "```\n## Not A Heading\n```");
-    assert!(summary_is_schema_valid(&fenced), "a heading inside a code fence is text");
-    assert!(summary_is_schema_valid(&minimal_schema_summary()));
-}
-
-#[test]
-fn a_broken_summary_is_repaired_by_keeping_what_the_model_wrote_and_scaffolding_the_rest() {
-    let head = vec![AgentMessage::user("Please fix src/lib.rs and then Cargo.toml"), AgentMessage::assistant("Looking at src/lib.rs again", Vec::new())];
-    let tail = vec![AgentMessage::user("now run the tests")];
-    let broken = "Stray preamble line\n## Goal\n- ship it\n## Progress\n### Done\n- parsed\n## Next Steps\n- release";
-    let fixed = enforce_compact_summary_schema(broken, &head, &tail);
-    assert!(fixed.repaired);
-    let text = &fixed.summary;
-    assert!(summary_is_schema_valid(text), "{text}");
-    assert!(in_order(&heading_positions(text)), "{text}");
-    // What the model wrote stays where it was written.
-    assert!(text.contains("## Goal\n- ship it"));
-    assert!(text.contains("### Done\n- parsed"));
-    assert!(text.contains("## Next Steps\n- release"));
-    // Missing sections are scaffolded; the user's words are carried beside the summary, not in it.
-    assert!(text.contains("## Constraints & Preferences\n- (none)"));
-    assert!(!text.contains("## User Messages"));
-    assert!(text.contains("## Key Decisions\n- (none)"));
-    let critical = &text[text.find("## Critical Context").unwrap()..text.find("## Relevant Files").unwrap()];
-    assert!(critical.contains("- Stray preamble line"), "preamble not in {critical}");
-    // Relevant files come from the history, each once, in order of appearance.
-    assert!(text.ends_with("## Relevant Files\n- src/lib.rs\n- Cargo.toml"), "{text}");
-}
-
-#[test]
-fn a_repaired_update_keeps_what_its_previous_summary_required_and_decided() {
-    let previous = valid_summary()
-        .replace("- body of ## Constraints & Preferences", "- user: \"never push without asking\"")
-        .replace("- body of ## Key Decisions", "- user: keep the routing as it is");
-    let cut_short = "## Goal\n- ship it\n\n## Progress\n### Done\n- parsed";
-    let updated = enforce_compact_summary_update(cut_short, Some(&previous), &[], &[]);
-    assert!(updated.repaired && summary_is_schema_valid(&updated.summary), "{}", updated.summary);
-    assert!(updated.summary.contains("## Constraints & Preferences\n- user: \"never push without asking\""), "{}", updated.summary);
-    assert!(updated.summary.contains("## Key Decisions\n- user: keep the routing as it is"), "{}", updated.summary);
-
-    // The user messages an earlier summary listed exist nowhere else.
-    let listed = previous.replace("## Progress", "## User Messages\n- Not like that\n\n## Progress");
-    let updated = enforce_compact_summary_update(cut_short, Some(&listed), &[], &[]);
-    assert!(updated.summary.contains("## User Messages\n- Not like that\n"), "{}", updated.summary);
 }
 
 // ---- observations a later one replaces --------------------------------------------------------------------

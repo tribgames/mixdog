@@ -1,6 +1,6 @@
 //! The memory maintenance cycles (`runtime/memory/lib/cycle-scheduler*`, `memory-cycle*`,
 //! `cycle1/`, `memory-chunk-quality.mjs`): the 60-second tick that re-reads the memory config,
-//! claims the scheduled cycle1 slot, runs the raw-row classifier and probes the backlog.
+//! claims the scheduled cycle1 slot, has the raw rows recapped stretch by stretch and probes the backlog.
 //!
 //! The seams the composition fills are [`CycleConfig`] (the memory section, the recap switch,
 //! the maintenance route), [`Cycle1Llm`] (the `cycle1-agent` dispatch) and [`CycleEmbeddings`]
@@ -15,7 +15,7 @@ pub mod rows;
 pub mod run;
 pub mod scheduler;
 pub mod signature;
-pub mod window;
+pub mod stretch;
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -33,7 +33,7 @@ pub trait CycleConfig: Send + Sync + 'static {
     fn maintenance_preset(&self) -> Option<Value>;
 }
 
-/// One classifier call: `callAgentDispatch(request, prompt)` for the `cycle1-agent`.
+/// One recap's call: `callAgentDispatch(request, prompt)` for the `cycle1-agent`.
 #[derive(Clone, Debug)]
 pub struct Cycle1Request {
     pub preset: Option<Value>,

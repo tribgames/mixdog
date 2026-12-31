@@ -20,10 +20,12 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use mixdog_core_api::ids::ItemId;
 use mixdog_protocol::message_class::user_text::Blobs;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
+use mixdog_services::memory::ingest_shape::ITEM_ID;
 use mixdog_services::memory::ingest_shape::all_text_content;
 use mixdog_services::memory::ingest_shape::conversation_row;
 use mixdog_services::memory::ingest_shape::row_time_ms;
@@ -140,6 +142,8 @@ fn redact_lines(sensitive: &SensitiveStore, session: &str, text: &str) -> String
 /// Rows of a conversation a queued backfill holds, counted while they live (a test's measure of what the queue holds).
 struct Rows {
     rows: Vec<Value>,
+    /// The rows' items, as far as they are known.
+    ids: Vec<ItemId>,
     #[cfg(test)]
     held: Arc<std::sync::atomic::AtomicUsize>,
 }
@@ -162,20 +166,20 @@ impl History {
     fn rows(&self) -> impl Iterator<Item = &Value> {
         self.stretches.iter().flat_map(|stretch| stretch.rows.iter())
     }
+
+    fn named_rows(&self) -> impl Iterator<Item = (&Value, Option<&str>)> {
+        self.stretches.iter().flat_map(|stretch| stretch.rows.iter().enumerate().map(|(at, row)| (row, stretch.ids.get(at).map(ItemId::as_str))))
+    }
 }
 
 /// What a session's writer task does next, in order.
 enum Op {
     /// `ensureSessionTranscriptWriter`'s backfill and empty-file creation over the conversation so far.
     Ensure(Arc<History>),
-    /// `appendUser` (empties the last appended assistant text) of a stored user row.
-    User(Value),
-    /// The user rows of them the transcript has no line of are appended.
+    /// The line of a stored user or assistant row.
+    Row(Value),
+    /// The rows of them the transcript has no line of are appended.
     Resume(Vec<Value>),
-    /// `appendAssistantText`.
-    Assistant(String),
-    /// `appendFinalAssistant`: written unless it is the last appended assistant text.
-    Final(String),
     /// A value was marked: the session's transcripts are rewritten redacted, after every line
     /// queued before (each later line is redacted as it is written).
     Redact(Option<oneshot::Sender<()>>),
@@ -197,8 +201,6 @@ struct Writer {
     size_checked: bool,
     last_known: u64,
     since_check: u64,
-    /// `rt._lastAppendedAssistant`.
-    last_assistant: String,
 }
 
 /// A turn's appends to its session's transcript.
@@ -206,24 +208,9 @@ struct Writer {
 pub struct TurnTranscript(mpsc::UnboundedSender<Op>);
 
 impl TurnTranscript {
-    /// `appendUser(prompt)` of the prompt's input row.
-    pub fn prompt(&self, row: &Value) {
-        let _ = self.0.send(Op::User(row.clone()));
-    }
-
-    /// [`Self::prompt`] of a row that is its `content` alone.
-    pub fn user(&self, content: &Value) {
-        self.prompt(&json!({ "role": "user", "content": content }));
-    }
-
-    /// `appendAssistantText(text)`: assistant text surfaced mid-turn.
-    pub fn assistant_text(&self, text: &str) {
-        let _ = self.0.send(Op::Assistant(text.to_owned()));
-    }
-
-    /// `appendFinalAssistant(result)`: the turn's terminal text (`historyContent ?? content`).
-    pub fn final_text(&self, text: &str) {
-        let _ = self.0.send(Op::Final(text.to_owned()));
+    /// The line of a stored row that names its item.
+    pub fn row(&self, row: Value) {
+        let _ = self.0.send(Op::Row(row));
     }
 
     /// Resolves once every append sent before it is on disk (or failed).
@@ -328,27 +315,12 @@ impl Writer {
                 self.backfill(lane, &history);
                 self.ensure_file(lane);
             }
-            Op::User(row) => {
-                self.last_assistant.clear();
+            Op::Row(row) => {
                 if let Some(entry) = self.row_entry(lane, &row, Some(self.clock.now_ms())) {
                     self.append_entry(lane, entry);
                 }
             }
             Op::Resume(rows) => self.resume(lane, &rows),
-            Op::Assistant(text) => {
-                if mixdog_js::js_trim(&text).is_empty() {
-                    return;
-                }
-                self.append_text(lane, "assistant", &text);
-                self.last_assistant = text;
-            }
-            Op::Final(text) => {
-                if mixdog_js::js_trim(&text).is_empty() || text == self.last_assistant {
-                    return;
-                }
-                self.append_text(lane, "assistant", &text);
-                self.last_assistant = text;
-            }
             Op::Redact(_) | Op::Flushed(_) => {}
         }
     }
@@ -386,10 +358,15 @@ impl Writer {
             return;
         }
         let lines: Vec<String> = history
-            .rows()
-            .filter(|message| mixdog_protocol::message_class::meta_source(message) != Some("hook"))
-            .filter_map(|message| self.row_entry(lane, message, None))
-            .map(|entry| mixdog_js::json_stringify(&Value::Object(entry)))
+            .named_rows()
+            .filter(|(message, _)| mixdog_protocol::message_class::meta_source(message) != Some("hook"))
+            .filter_map(|(message, id)| {
+                let mut entry = self.row_entry(lane, message, None)?;
+                if let Some(id) = id {
+                    entry.insert(ITEM_ID.into(), json!(id));
+                }
+                Some(mixdog_js::json_stringify(&Value::Object(entry)))
+            })
             .collect();
         if lines.is_empty() {
             return;
@@ -435,7 +412,7 @@ impl Writer {
         if shaped.pointer("/meta/transcript/typed") == Some(&Value::Bool(true)) {
             entry.insert("typed".into(), json!(true));
         }
-        for (key, at) in [("source", "/meta/source"), ("messageId", "/meta/transcript/messageId")] {
+        for (key, at) in [("source", "/meta/source"), ("messageId", "/meta/transcript/messageId"), (ITEM_ID, "/itemId")] {
             if let Some(value) = shaped.pointer(at) {
                 entry.insert(key.into(), value.clone());
             }
@@ -465,7 +442,8 @@ impl Writer {
     }
 
     /// A crash between a stored row and its line leaves the row without one: each row of `rows` that no line names is
-    /// appended. A row that has no id is matched by its text among the lines that name none.
+    /// appended. A reply, and a message without an id of its own, is also matched by its text among the lines that name none
+    /// (1.5.10 names a message only).
     fn resume(&mut self, lane: &InLane<DurabilityIo>, rows: &[Value]) {
         let mut named = Vec::new();
         let mut unnamed = Vec::new();
@@ -477,29 +455,22 @@ impl Writer {
             };
             for line in String::from_utf8_lossy(&bytes).lines() {
                 let Ok(mut line) = serde_json::from_str::<Value>(line) else { continue };
-                match line.get("messageId").and_then(Value::as_str) {
-                    Some(id) => named.push(id.to_owned()),
-                    None => unnamed.push((line["type"].take(), line["message"]["content"][0]["text"].take())),
+                let ids: Vec<String> = ["messageId", ITEM_ID].iter().filter_map(|key| line.get(*key)?.as_str()).map(str::to_owned).collect();
+                if ids.is_empty() {
+                    unnamed.push((line["type"].take(), line["message"]["content"][0]["text"].take()));
                 }
+                named.extend(ids);
             }
         }
         for row in rows {
             let Some(entry) = self.row_entry(lane, row, Some(self.clock.now_ms())) else { continue };
-            let held = match entry.get("messageId").and_then(Value::as_str) {
-                Some(id) => named.iter().any(|named| named == id),
-                None => unnamed.iter().any(|(kind, text)| *kind == entry["type"] && *text == entry["message"]["content"][0]["text"]),
-            };
+            let id = |key: &str| entry.get(key).and_then(Value::as_str);
+            let by_text = entry["type"] == "assistant" || id("messageId").is_none();
+            let held = ["messageId", ITEM_ID].iter().filter_map(|key| id(key)).any(|id| named.iter().any(|named| named == id))
+                || by_text && unnamed.iter().any(|(kind, text)| *kind == entry["type"] && *text == entry["message"]["content"][0]["text"]);
             if !held {
-                self.last_assistant.clear();
                 self.append_entry(lane, entry);
             }
-        }
-    }
-
-    /// `appendText`: the redacted text as one line, unless it is blank.
-    fn append_text(&mut self, lane: &InLane<DurabilityIo>, kind: &str, text: &str) {
-        if let Some(entry) = self.entry(kind, text, Some(self.clock.now_ms())) {
-            self.append_entry(lane, entry);
         }
     }
 
@@ -581,22 +552,23 @@ impl TranscriptFiles {
         })
     }
 
-    fn rows(&self, rows: Vec<Value>) -> Rows {
+    fn rows(&self, rows: Vec<Value>, ids: Vec<ItemId>) -> Rows {
         #[cfg(test)]
         self.history_held.fetch_add(rows.len(), Ordering::SeqCst);
         Rows {
             rows,
+            ids,
             #[cfg(test)]
             held: self.history_held.clone(),
         }
     }
 
     /// `prior` as a backfill's conversation, sharing the stretches it begins with when `queued`, a backfill still queued, holds them.
-    fn history(&self, prior: &[Value], queued: Option<Arc<History>>) -> History {
+    fn history(&self, prior: &[Value], ids: &[ItemId], queued: Option<Arc<History>>) -> History {
         let shared = queued.filter(|queued| queued.len <= prior.len() && queued.rows().eq(&prior[..queued.len]));
         let (mut stretches, from) = shared.map_or((Vec::new(), 0), |shared| (shared.stretches.clone(), shared.len));
         if prior.len() > from {
-            stretches.push(Arc::new(self.rows(prior[from..].to_vec())));
+            stretches.push(Arc::new(self.rows(prior[from..].to_vec(), ids.get(from..).unwrap_or_default().to_vec())));
         }
         History { stretches, len: prior.len() }
     }
@@ -677,7 +649,7 @@ impl TranscriptFiles {
     }
 
     /// Retires an unloaded session's writer entry and awaits its draining task so its channel,
-    /// file list, mark subscription and `last_assistant` buffer leave memory once queued writes
+    /// file list and mark subscription leave memory once queued writes
     /// finish. Unlike [`Self::purge`], the session is not marked purged, so a later reload opens
     /// a fresh writer serialized after any still-draining writer.
     pub async fn retire(&self, thread: &str) {
@@ -751,9 +723,9 @@ impl TranscriptFiles {
 
     /// `ensureSessionTranscriptWriter` at a turn's preparation: the writer of the session `header`
     /// describes in its current cwd (a new one when the cwd moved), seeded once from `prior`, the
-    /// conversation before the turn. `None` for a session whose memory is off: its conversation
+    /// conversation before the turn (its items `ids`). `None` for a session whose memory is off: its conversation
     /// never reaches memory (Node runs it in a pristine home that is removed afterwards).
-    pub fn turn(&self, thread: &str, header: &Header, prior: &[Value]) -> Option<TurnTranscript> {
+    pub fn turn(&self, thread: &str, header: &Header, prior: &[Value], ids: &[ItemId]) -> Option<TurnTranscript> {
         if super::session_options::memory_off(header) || thread.is_empty() || self.shared.is_purged(thread) {
             return None;
         }
@@ -789,14 +761,14 @@ impl TranscriptFiles {
         };
         drop(dropped_old);
         let mut last = lock(&queued);
-        let history = Arc::new(self.history(prior, last.upgrade()));
+        let history = Arc::new(self.history(prior, ids, last.upgrade()));
         *last = Arc::downgrade(&history);
         let _ = tx.send(Op::Ensure(history));
         drop(last);
         Some(TurnTranscript(tx))
     }
 
-    /// A user row that joined a turn already under way: the running turn's writer takes it, whichever folder it writes
+    /// A row stored in a turn under way: the running turn's writer takes it, whichever folder it writes
     /// in, so it stands in its place among that turn's lines. False when the session has no writer yet
     /// ([`Self::resume`]).
     pub fn append(&self, thread: &str, header: &Header, row: &Value) -> bool {
@@ -804,13 +776,13 @@ impl TranscriptFiles {
             return true;
         }
         let live = lock(&self.writers).iter().find(|entry| entry.session == thread && !entry.tx.is_closed()).map(|entry| entry.tx.clone());
-        live.is_some_and(|tx| tx.send(Op::User(row.clone())).is_ok())
+        live.is_some_and(|tx| tx.send(Op::Row(row.clone())).is_ok())
     }
 
     /// The session's writer seeded from `prior`, as a turn's preparation makes it, then given every row of `rows` it has
     /// no line of.
-    pub fn resume(&self, thread: &str, header: &Header, prior: &[Value], rows: Vec<Value>) {
-        if let Some(turn) = self.turn(thread, header, prior) {
+    pub fn resume(&self, thread: &str, header: &Header, prior: &[Value], ids: &[ItemId], rows: Vec<Value>) {
+        if let Some(turn) = self.turn(thread, header, prior, ids) {
             let _ = turn.0.send(Op::Resume(rows));
         }
     }
@@ -834,7 +806,6 @@ impl TranscriptFiles {
             size_checked: false,
             last_known: 0,
             since_check: 0,
-            last_assistant: String::new(),
         };
         let (tx, done) = writer.spawn(self.lane, id, self.draining.clone(), prev);
         let marked = tx.clone();
@@ -864,6 +835,10 @@ mod tests {
 
     fn mark(sensitive: &SensitiveStore, value: &str) {
         assert!(sensitive.remember(SESSION, &[json!({ "name": "browser", "arguments": { "action": "fill", "input": { "text": value, "sensitive": true } } })]));
+    }
+
+    fn said(role: &str, words: impl Into<Value>) -> Value {
+        json!({ "role": role, "content": words.into() })
     }
 
     /// The texts of the file's lines, in order.
@@ -922,12 +897,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_value_marked_in_the_same_turn_leaves_no_plain_copy() {
         let r = rig();
-        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        turn.user(&json!("the code is 471189"));
+        let turn = r.files.turn(SESSION, &r.header, &[], &[]).unwrap();
+        turn.row(said("user", "the code is 471189"));
         turn.flushed().await;
         assert_eq!(texts(&r.path), ["the code is 471189"]);
         mark(&r.sensitive, "471189");
-        turn.final_text("typed 471189");
+        turn.row(said("assistant", "typed 471189"));
         turn.flushed().await;
         assert_eq!(texts(&r.path), ["the code is [redacted]", "typed [redacted]"]);
     }
@@ -939,7 +914,7 @@ mod tests {
             json!({ "role": "user", "content": "<system-reminder>\n2 todo steps are open.\n</system-reminder>", "meta": "hook" }),
             json!({ "role": "assistant", "content": "done" }),
         ];
-        r.files.turn(SESSION, &r.header, &prior).unwrap().flushed().await;
+        r.files.turn(SESSION, &r.header, &prior, &[]).unwrap().flushed().await;
         assert_eq!(texts(&r.path), ["go", "done"]);
     }
     /// The rows memory takes from the lines of `path`.
@@ -959,7 +934,7 @@ mod tests {
         let suffix = "\n\n<system-reminder>\n# Current Time\n</system-reminder>";
         let prior = [json!({ "role": "user", "content": format!("run it{suffix}"),
             "meta": { "runtimeUserContext": { "prefix": "", "suffix": suffix }, "transcript": { "typed": true, "at": 1_772_000_000_000_i64 } } })];
-        r.files.turn(SESSION, &r.header, &prior).unwrap().flushed().await;
+        r.files.turn(SESSION, &r.header, &prior, &[]).unwrap().flushed().await;
         let ingested: Vec<(String, i64)> = project_session_messages_for_ingest(&json!(prior))
             .iter()
             .map(|row| (row["content"].as_str().unwrap().to_owned(), row_time_ms(row).unwrap()))
@@ -971,7 +946,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn memory_reads_what_a_person_typed_and_not_what_the_runtime_wrote() {
         let r = rig();
-        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
+        let turn = r.files.turn(SESSION, &r.header, &[], &[]).unwrap();
         let typed = [
             "<skill>\n<name>x</name>\n</skill> why is this here",
             "[mixdog-runtime] what is this line",
@@ -980,9 +955,9 @@ mod tests {
             "# Task\nrename the flag",
         ];
         for text in typed {
-            turn.prompt(&json!({ "role": "user", "content": text, "meta": { "transcript": { "typed": true } } }));
+            turn.row(json!({ "role": "user", "content": text, "meta": { "transcript": { "typed": true } } }));
         }
-        turn.prompt(&json!({ "role": "user", "content": "keep going", "meta": { "source": "steering", "transcript": { "goalEntry": "goal-continuation" } } }));
+        turn.row(json!({ "role": "user", "content": "keep going", "meta": { "source": "steering", "transcript": { "goalEntry": "goal-continuation" } } }));
         turn.flushed().await;
         assert_eq!(watched(&r.path).into_iter().map(|(text, _)| text).collect::<Vec<_>>(), typed);
     }
@@ -997,9 +972,9 @@ mod tests {
         #[allow(clippy::disallowed_methods, reason = "test setup: the blob is written directly")]
         std::fs::write(dir.join(&reference), b"pasted body").unwrap();
         r.files.attach_attachments(BlobStore::new(data.path()));
-        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
+        let turn = r.files.turn(SESSION, &r.header, &[], &[]).unwrap();
         let suffix = "\n\n<system-reminder>\n# Current Time\n</system-reminder>";
-        turn.prompt(&json!({ "role": "user", "content": [{ "type": "text", "textKind": "paste", "attachmentRef": reference, "sizeBytes": 11 },
+        turn.row(json!({ "role": "user", "content": [{ "type": "text", "textKind": "paste", "attachmentRef": reference, "sizeBytes": 11 },
             { "type": "text", "text": suffix }],
             "meta": { "runtimeUserContext": { "prefix": "", "suffix": suffix }, "transcript": { "typed": true } } }));
         turn.flushed().await;
@@ -1008,24 +983,39 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_recovered_message_is_not_taken_for_an_earlier_one_of_the_same_words() {
         let r = rig();
-        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        turn.user(&json!("ok"));
+        let turn = r.files.turn(SESSION, &r.header, &[], &[]).unwrap();
+        turn.row(said("user", "ok"));
         let row = json!({ "role": "user", "content": "ok", "meta": { "transcript": { "typed": true, "messageId": "m2" } } });
-        r.files.resume(SESSION, &r.header, &[], vec![row.clone()]);
-        r.files.resume(SESSION, &r.header, &[], vec![row]);
-        r.files.turn(SESSION, &r.header, &[]).unwrap().flushed().await;
+        r.files.resume(SESSION, &r.header, &[], &[], vec![row.clone()]);
+        r.files.resume(SESSION, &r.header, &[], &[], vec![row]);
+        r.files.turn(SESSION, &r.header, &[], &[]).unwrap().flushed().await;
         assert_eq!(texts(&r.path), ["ok", "ok"]);
+    }
+    /// The rows a transcript begins with name their items, so the ones a crash left without a line are told from those that have one.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_seeded_transcript_names_its_items_and_a_recovery_adds_only_what_it_lacks() {
+        use mixdog_services::memory::ingest_shape::with_item_id;
+        let r = rig();
+        let prior = [said("user", "go"), said("assistant", "ok")];
+        let ids = [ItemId::from("itm_1"), ItemId::from("itm_2")];
+        let owed = vec![with_item_id(said("assistant", "ok"), "itm_2"), with_item_id(said("assistant", "ok"), "itm_3")];
+        r.files.resume(SESSION, &r.header, &prior, &ids, owed.clone());
+        r.files.resume(SESSION, &r.header, &prior, &ids, owed);
+        r.files.turn(SESSION, &r.header, &[], &[]).unwrap().flushed().await;
+        let lines = std::fs::read_to_string(&r.path).unwrap();
+        let named: Vec<Value> = lines.lines().map(|line| serde_json::from_str::<Value>(line).unwrap()[ITEM_ID].clone()).collect();
+        assert_eq!(named, ["itm_1", "itm_2", "itm_3"]);
     }
     /// A value marked while an append is queued or running (the patched Node's "marked while an append is in flight" test): the
     /// append's line is redacted, the line after the mark is written redacted, and none is lost.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_value_marked_while_an_append_is_in_flight_is_redacted_in_that_line_and_none_is_lost() {
         let r = rig();
-        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        turn.user(&json!("first line"));
-        turn.user(&json!(format!("the pin is 471189 {}", "x".repeat(40_000))));
+        let turn = r.files.turn(SESSION, &r.header, &[], &[]).unwrap();
+        turn.row(said("user", "first line"));
+        turn.row(said("user", format!("the pin is 471189 {}", "x".repeat(40_000))));
         mark(&r.sensitive, "471189");
-        turn.user(&json!("and again 471189"));
+        turn.row(said("user", "and again 471189"));
         turn.flushed().await;
         let lines = texts(&r.path);
         assert_eq!(
@@ -1040,9 +1030,9 @@ mod tests {
     async fn a_value_marked_two_turns_later_is_redacted_in_the_earlier_lines() {
         let r = rig();
         for (prompt, answer) in [("my pin is 471189", "noted 471189"), ("what now", "wait"), ("fill it", "filling")] {
-            let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-            turn.user(&json!(prompt));
-            turn.final_text(answer);
+            let turn = r.files.turn(SESSION, &r.header, &[], &[]).unwrap();
+            turn.row(said("user", prompt));
+            turn.row(said("assistant", answer));
             turn.flushed().await;
         }
         mark(&r.sensitive, "471189");
@@ -1056,12 +1046,12 @@ mod tests {
         let r = rig();
         let held = Arc::new(HeldIngest(tokio::sync::Semaphore::new(0)));
         r.files.attach_ingest(held.clone());
-        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        turn.user(&json!("first a1b2c3"));
+        let turn = r.files.turn(SESSION, &r.header, &[], &[]).unwrap();
+        turn.row(said("user", "first a1b2c3"));
         turn.flushed().await;
         // The writer enters the rewrite of the first mark and waits there.
         mark(&r.sensitive, "a1b2c3");
-        turn.final_text("then z9y8x7");
+        turn.row(said("assistant", "then z9y8x7"));
         mark(&r.sensitive, "z9y8x7");
         held.0.add_permits(16);
         turn.flushed().await;
@@ -1075,11 +1065,11 @@ mod tests {
         let r = rig();
         let held = Arc::new(HeldIngest(tokio::sync::Semaphore::new(0)));
         r.files.attach_ingest(held.clone());
-        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        turn.user(&json!("one 4711"));
+        let turn = r.files.turn(SESSION, &r.header, &[], &[]).unwrap();
+        turn.row(said("user", "one 4711"));
         turn.flushed().await;
         mark(&r.sensitive, "4711");
-        turn.final_text("queued behind the held write");
+        turn.row(said("assistant", "queued behind the held write"));
         let purge = tokio::spawn({
             let files = r.files.clone();
             async move { files.purge(SESSION).await }
@@ -1090,9 +1080,9 @@ mod tests {
         let paths = purge.await.unwrap();
         assert_eq!(paths, [r.path.clone()]);
         std::fs::remove_file(&r.path).unwrap();
-        turn.user(&json!("an append after the delete"));
+        turn.row(said("user", "an append after the delete"));
         turn.flushed().await;
-        assert!(r.files.turn(SESSION, &r.header, &[]).is_none(), "no writer is made for a deleted session");
+        assert!(r.files.turn(SESSION, &r.header, &[], &[]).is_none(), "no writer is made for a deleted session");
         assert!(!r.path.exists(), "nothing recreated the transcript");
     }
     /// The delete finds the transcript of every folder the session wrote in from the folders its record names: no list of the
@@ -1114,8 +1104,8 @@ mod tests {
             if let Some(recorded) = r.files.cwds_to_record(&header) {
                 header.insert(TRANSCRIPT_CWDS.into(), json!(recorded));
             }
-            let turn = r.files.turn(SESSION, &header, &[]).unwrap();
-            turn.user(&json!("a line"));
+            let turn = r.files.turn(SESSION, &header, &[], &[]).unwrap();
+            turn.row(said("user", "a line"));
             turn.flushed().await;
         }
         assert_eq!(header[TRANSCRIPT_CWDS].as_array().map(Vec::len), Some(2), "each folder is recorded once");

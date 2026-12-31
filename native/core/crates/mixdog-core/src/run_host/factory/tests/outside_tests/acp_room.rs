@@ -12,7 +12,7 @@ async fn manual_compaction_enforces_acp_replay_byte_limit_on_oversized_multibyte
     use mixdog_ai::providers::antigravity_cli::PROVIDER_ID as ACP_ANTIGRAVITY;
     use mixdog_ai::providers::antigravity_cli::host::{PROMPT_TEXT_LIMIT, fresh_prompt_text_bytes};
 
-    const SUMMARY: &str = "## Goal\n- HANDOFF_SUMMARY_599\n\n## Constraints & Preferences\n- (none)\n\n## User Messages\n- (none)\n\n## Progress\n### Done\n- done\n\n### In Progress\n- (none)\n\n### Blocked\n- (none)\n\n## Key Decisions\n- (none)\n\n## Next Steps\n- (none)\n\n## Critical Context\n- (none)\n\n## Relevant Files\n- (none)";
+    const SUMMARY: &str = "HANDOFF_SUMMARY_599";
 
     fn done(text: &str) -> Vec<StreamEvent> {
         vec![StreamEvent::TextDelta(text.to_owned()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }]
@@ -162,7 +162,7 @@ async fn manual_compaction_enforces_acp_replay_byte_limit_on_oversized_multibyte
     }
 }
 
-const ACP_CONCISE_SUMMARY_599: &str = "## Goal\n- OK599\n## Constraints\n- b\n## User Messages\n- c\n## Progress\n- d\n## Key Decisions\n- e\n## Next Steps\n- f\n## Critical Context\n- g\n## Relevant Files\n- h";
+const ACP_CONCISE_SUMMARY_599: &str = "OK599";
 
 struct AcpIdleConfig(Value);
 
@@ -279,7 +279,7 @@ async fn setup_acp_armed_idle_overflow_fixture() -> AcpArmedIdleOverflowFixture 
         (world, provider, id, handle)
     }
 
-    let older_user = format!("이전 대화: {}", "기록".repeat(2_000));
+    let older_user = format!("이전 대화: {}", "기록".repeat(10_000));
     let base_latest = "요청: ".to_owned();
     let auto_clear = json!({ "enabled": true, "idleMs": 300_000, "minContextPercent": 0 });
 
@@ -297,11 +297,12 @@ async fn setup_acp_armed_idle_overflow_fixture() -> AcpArmedIdleOverflowFixture 
         assert_eq!(reply["changed"], json!(true), "probe compact must succeed: {reply}");
         let rows = world.directory.model_context(&id).read().await.expect("probe model context");
         let messages: Vec<_> = rows.iter().map(|(_, row)| message_of(row).expect("valid row")).collect();
-        fresh_prompt_text_bytes(&project_for_wire(&messages)) - (2 + ACP_CONCISE_SUMMARY_599.len())
+        let summary = messages.iter().find(|m| m.source == Some(mixdog_agent::message::Source::CompactSummary)).expect("a summary");
+        fresh_prompt_text_bytes(&project_for_wire(&messages)) - (2 + mixdog_agent::compact::kept::Kept::of(summary).render().len())
     };
 
-    let tight_prompt = format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - 180 - base_header_bytes));
-    let overflowing_summary = format!("{ACP_CONCISE_SUMMARY_599}\n- {}", "y".repeat(300));
+    let tight_prompt = format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - 400 - base_header_bytes));
+    let overflowing_summary = format!("{ACP_CONCISE_SUMMARY_599}\n- {}", "y".repeat(2_000));
     let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
     let (world, provider, id, handle) = setup_world(clock.clone(), vec![acp_text_done("ok"), acp_text_done("ok")], auto_clear).await;
     run_settled_turn(&world, &id, &handle, "op-1", &older_user, 1).await;
@@ -378,7 +379,7 @@ async fn acp_source_compacted_copy_to_non_acp_heir_allows_over_acp_byte_limit_wh
     use mixdog_ai::providers::antigravity_cli::PROVIDER_ID as ACP_ANTIGRAVITY;
     use mixdog_ai::providers::antigravity_cli::host::{PROMPT_TEXT_LIMIT, fresh_prompt_text_bytes};
 
-    const SUMMARY_BASE: &str = "## Goal\n- HANDOFF_HEIR_599\n## Constraints\n- b\n## User Messages\n- c\n## Progress\n- d\n## Key Decisions\n- e\n## Next Steps\n- f\n## Critical Context\n- g\n## Relevant Files\n- h";
+    const SUMMARY_BASE: &str = "HANDOFF_HEIR_599";
 
     let provider = Arc::new(Scripted {
         id: ProviderId::from(ACP_ANTIGRAVITY),

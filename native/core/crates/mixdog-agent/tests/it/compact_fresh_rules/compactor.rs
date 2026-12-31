@@ -51,7 +51,7 @@ async fn compaction_restores_missing_skill_schemas_once_across_retained_loads() 
 #[tokio::test]
 async fn a_required_reduction_that_the_summary_does_not_deliver_leaves_the_conversation_as_it_was() {
     let messages = vec![AgentMessage::user("hi"), AgentMessage::assistant("hello", Vec::new()), AgentMessage::user("thanks")];
-    let output = compactor(Some(Writes { text: valid_summary("g"), delay_ms: 0 })).compact(request(&messages, true)).await.expect("no failure");
+    let output = compactor(Some(Writes { text: "what was found out ".repeat(20), delay_ms: 0 })).compact(request(&messages, true)).await.expect("no failure");
     assert!(output.skipped, "the rebuilt conversation is not smaller");
     assert_eq!(output.messages, messages);
     assert_eq!(output.dropped_count, 0);

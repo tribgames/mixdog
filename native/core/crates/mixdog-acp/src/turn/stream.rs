@@ -111,9 +111,6 @@ impl Reply<'_> {
         let has_standalone_text = !text.trim().is_empty() && !has_calls;
         if !text.trim().is_empty() {
             self.last_text = text.to_owned();
-            if has_calls && let Some(transcript) = &self.context.transcript {
-                transcript.assistant_text(text);
-            }
         }
         surface.commit(rows::assistant(item, text, calls)).await?;
         if has_standalone_text {

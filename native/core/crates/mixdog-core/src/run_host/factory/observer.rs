@@ -128,8 +128,6 @@ pub(super) struct PortObserver {
     /// The run's token: once it is cancelled the interruption's record is closed (Node finalizes the interrupted turn in the
     /// abort's own step, so a call that settles after the abort is closed as cancelled).
     pub(super) cancel: tokio_util::sync::CancellationToken,
-    /// The session's conversation transcript (`onAssistantText` appends to it, `ask-callbacks.mjs:92`).
-    pub(super) transcript: Option<mixdog_core_session::session::transcript_writer::TurnTranscript>,
     /// The turn's provider requests so far (`model_request_<n>`, `tool_batch_<n>`).
     pub(super) requests: std::sync::atomic::AtomicU32,
     /// The tool calls the current request's response streamed, `{ id, name, arguments }`.
@@ -422,9 +420,6 @@ impl RunObserver for PortObserver {
     }
 
     fn event(&self, event: RunEvent) {
-        if let (RunEvent::AssistantText { text, .. }, Some(transcript)) = (&event, &self.transcript) {
-            transcript.assistant_text(text);
-        }
         match event {
             RunEvent::Stage(Stage::Connecting) => {
                 lock(&self.observed).tools = false;

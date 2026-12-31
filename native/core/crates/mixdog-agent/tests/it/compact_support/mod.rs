@@ -172,6 +172,10 @@ fn source_name(source: Source) -> &'static str {
         Source::GoalCloseout => "goal-closeout",
         Source::ScheduleResult => "schedule-result",
         Source::ContextAck => "context-ack",
+        Source::SkillContext => "skill-context",
+        Source::SkillSelection => "skill-selection",
+        Source::TurnLimit => "turn-limit",
+        Source::ContentFilterRecovery => "content-filter-recovery",
         other => panic!("unmapped source {other:?}"),
     }
 }

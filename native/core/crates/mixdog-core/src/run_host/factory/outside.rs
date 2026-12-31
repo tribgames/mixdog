@@ -24,7 +24,6 @@ use mixdog_core_session::session::goal_reminder::GoalReminder;
 use mixdog_core_session::session::prompt_notice::CarriedNotice;
 use mixdog_core_session::session::run::Compaction;
 use mixdog_core_session::session::run::SteerInput;
-use mixdog_core_session::session::transcript_writer::TurnTranscript;
 use mixdog_core_session::session::turn_snapshot::TurnSnapshot;
 use mixdog_mcp::skill_select::SkillNames;
 use mixdog_store::schema::record::Header;
@@ -476,7 +475,6 @@ pub struct OutsideTurn {
     pub port: RunPort,
     pub cancel: tokio_util::sync::CancellationToken,
     pub progress: watch::Sender<RunProgress>,
-    pub transcript: Option<TurnTranscript>,
     /// The session's tools, each call run as the loop runs one.
     pub calls: Arc<HandedCalls>,
     /// The conversation the session holds from before this turn.
@@ -548,7 +546,6 @@ pub(super) struct Outside {
     pub(super) injected: bool,
     pub(super) goal_reminder: Option<GoalReminder>,
     pub(super) notice: CarriedNotice,
-    pub(super) transcript: Option<TurnTranscript>,
     pub(super) turn_context: String,
     pub(super) unattended: bool,
     pub(super) generation: u64,
@@ -695,7 +692,6 @@ struct PreparedOutside {
     signal: mixdog_agent::cancel::Cancel,
     goal_reminder: Option<GoalReminder>,
     notice: CarriedNotice,
-    transcript: Option<TurnTranscript>,
     asked: Arc<std::sync::atomic::AtomicBool>,
     handover: Arc<AgentReach>,
     on_tool_result: Option<Arc<ToolResultCallback>>,
@@ -942,7 +938,6 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         injected,
         goal_reminder,
         notice,
-        transcript,
         turn_context,
         unattended,
         generation,
@@ -1228,7 +1223,6 @@ async fn prepare_outside(outside: Outside) -> Result<Box<PreparedOutside>, Outsi
         signal,
         goal_reminder,
         notice,
-        transcript,
         asked,
         handover,
         on_tool_result,
@@ -1330,7 +1324,6 @@ async fn next_outside_turn(state: &mut PreparedOutside) -> Result<(OutsideTurn, 
         port: state.port.clone(),
         cancel: state.cancel.clone(),
         progress: state.progress.clone(),
-        transcript: state.transcript.clone(),
         calls: state.calls.clone(),
         history,
         on_tool_result: state.on_tool_result.clone(),

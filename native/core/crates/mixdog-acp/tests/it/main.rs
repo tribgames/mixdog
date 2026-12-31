@@ -222,6 +222,10 @@ impl Turns {
     }
 }
 
+fn handed_over(summary: &str) -> mixdog_agent::compact::fresh::Handoff {
+    mixdog_agent::compact::fresh::Handoff::from_messages(vec![mixdog_agent::message::AgentMessage::user(summary)])
+}
+
 #[async_trait]
 impl Conversation for Turns {
     async fn hand_over(&self) -> Result<Option<mixdog_agent::compact::fresh::Handoff>, String> {
@@ -239,7 +243,7 @@ impl Conversation for Turns {
         if matches!(self.summary, Some(Ok(_))) {
             self.summarized();
         }
-        self.summary.map(|summary| summary.map(mixdog_agent::compact::fresh::Handoff::from_text).map_err(str::to_owned)).transpose()
+        self.summary.map(|summary| summary.map(handed_over).map_err(str::to_owned)).transpose()
     }
 
     fn hand_over_summarizes(&self) -> bool {
@@ -273,7 +277,7 @@ impl Conversation for Turns {
         if matches!(summary, Some(Ok(_))) {
             self.summarized();
         }
-        summary.map(|summary| summary.map(mixdog_agent::compact::fresh::Handoff::from_text).map_err(str::to_owned)).transpose()
+        summary.map(|summary| summary.map(handed_over).map_err(str::to_owned)).transpose()
     }
 
     fn has_undelivered_summary(&self) -> bool {
@@ -1135,7 +1139,6 @@ impl World {
             selected_window: mixdog_acp::runs::AcpWindow::Automatic,
             attachments: None,
             pictures: None,
-            transcript: None,
             output_produced: None,
             mid_turn_compaction: None,
             compaction_guard: mixdog_agent::limits::CompactionGuard::default(),

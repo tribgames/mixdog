@@ -1,6 +1,9 @@
 //! What a released change tells clients: the notes it derives and the frames and cell they are published in.
 
 use super::super::transcript::transcript_rows::texts_unshown;
+use mixdog_services::memory::ingest_shape::item_id;
+use mixdog_services::memory::ingest_shape::with_item_id;
+
 use super::*;
 
 impl SessionActor {
@@ -338,11 +341,11 @@ impl SessionActor {
         }
     }
 
-    /// The stored steered `row` goes to the transcript; a session with no writer gets one seeded from what the context
-    /// holds before the row.
+    /// The stored `row` goes to the transcript; for a message a session with no writer gets one seeded from what the context
+    /// holds before the row. A reply finds the writer of its turn's prompt.
     fn transcribe(&mut self, row: Value) {
         let Some(transcripts) = self.deps.transcripts.clone() else { return };
-        if transcripts.append(self.id.as_str(), &self.projected.header, &row) {
+        if transcripts.append(self.id.as_str(), &self.projected.header, &row) || row["role"] == "assistant" {
             return;
         }
         self.record_transcript_cwd();
@@ -350,10 +353,9 @@ impl SessionActor {
         let (store, lanes, thread) = (self.deps.store.clone(), self.deps.lanes, self.id.clone());
         drop(mixdog_rt::spawn("session-transcript-resume", TaskClass::Work, async move {
             let context = super::super::run::read_context(&store, &lanes, &thread).await.unwrap_or_default();
-            let id = row.pointer("/meta/transcript/messageId");
-            let at = context.iter().position(|(_, held)| held.pointer("/meta/transcript/messageId") == id).unwrap_or(0);
-            let prior: Vec<Value> = context.into_iter().take(at).map(|(_, held)| held).collect();
-            transcripts.resume(thread.as_str(), &header, &prior, vec![row]);
+            let at = context.iter().position(|(iid, _)| Some(iid.as_str()) == item_id(&row)).unwrap_or(0);
+            let (ids, prior): (Vec<_>, Vec<Value>) = context.into_iter().take(at).unzip();
+            transcripts.resume(thread.as_str(), &header, &prior, &ids, vec![row]);
         }));
     }
 
@@ -581,12 +583,20 @@ pub(super) async fn resume_crashed_turn(
         // Only the context's read loads a body stored apart.
         Slot::Blob(_) => context.iter().find(|(iid, _)| iid.as_str() == row.iid.as_str()).map(|(_, body)| body.clone()),
     };
-    let prior: Vec<Value> = rows[..at].iter().filter_map(body).collect();
+    let (ids, prior): (Vec<_>, Vec<Value>) =
+        rows[..at].iter().filter_map(|row| Some((mixdog_core_api::ids::ItemId::from(row.iid.as_str().to_owned()), body(row)?))).unzip();
     let owed = rows[at..]
         .iter()
         .enumerate()
-        .filter(|(_, row)| row.role.as_ref().is_some_and(|role| role.as_str() == "user"))
-        .filter_map(|(index, row)| body(row).filter(|body| index == 0 || mixdog_protocol::message_class::meta_source(body) == Some("steering")))
+        .filter_map(|(index, row)| {
+            let body = body(row)?;
+            let owed = match row.role.as_ref().map(|role| role.as_str()) {
+                Some("user") => index == 0 || mixdog_protocol::message_class::meta_source(&body) == Some("steering"),
+                Some("assistant") => row.model,
+                _ => false,
+            };
+            owed.then(|| with_item_id(body, row.iid.as_str()))
+        })
         .collect();
-    transcripts.resume(thread.as_str(), header, &prior, owed);
+    transcripts.resume(thread.as_str(), header, &prior, &ids, owed);
 }

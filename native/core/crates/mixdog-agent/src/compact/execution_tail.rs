@@ -1,11 +1,9 @@
-//! The execution history a compaction keeps: recent tool-call groups within a
-//! small budget, the user's instructions, unanswered notifications, and a
-//! recovery reminder naming the archive of everything that was dropped.
-//! Beside a summary only the newest group is whole: older ones and the
-//! notifications are quotes, and the replies are the summary's to tell.
+//! The messages a compaction keeps, and a recovery reminder naming the archive of everything that was dropped. Where nothing is
+//! written for the rest, the conversation's text and the newest tool steps within a small budget. Beside a written history,
+//! the newest turns' text word for word and the recent tool results as quotes, each where it stood in time, with the
+//! request in progress and unanswered notifications.
 
 mod quote;
-mod user_words;
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -18,17 +16,17 @@ use mixdog_core_api::domain::provider::Role;
 use mixdog_js::JsRegex;
 use serde_json::Value as JsonValue;
 
+use super::conversation::asks_user;
 use super::dropped::Redactor;
 use super::estimate::MessageMeter;
 use super::messages::is_compact_conversation_row;
-use super::messages::is_plain_assistant_reply;
 use super::messages::is_protected_context_ack;
 use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
 use super::messages::request_start;
 use super::observation::stale_observations;
 use super::observation::supersede_observation;
-use super::sizes::{CompactSizes, NEWEST_STEP_MAX_TOKENS, WITHOUT_SUMMARY_MAX_TOKENS, in_window};
+use super::sizes::{WITHOUT_SUMMARY_MAX_TOKENS, in_window};
 use crate::message::AgentMessage;
 use crate::message::CompactStub;
 use crate::message::Source;
@@ -37,7 +35,6 @@ use crate::offload::ArtifactStore;
 use crate::project::is_actual_user_instruction;
 use crate::project::is_injected_skill_body;
 use quote::Quoter;
-use user_words::Words;
 
 const ARCHIVE_THRESHOLD_TOKENS: u64 = 512;
 /// Below this a reference line saves little and every blob is one more file.
@@ -82,9 +79,12 @@ pub struct TailOptions<'a> {
     pub preserve_conversation: bool,
     /// The provider's tokens to one estimated token; 0 reads as 1.
     pub token_calibration: f64,
-    /// The first message the summary does not cover: everything from there on is kept, cut where it has to be.
-    pub uncovered: Option<usize>,
-    pub sizes: CompactSizes,
+    /// Beside a written history: the message from which on every text is kept word for word ([`verbatim_from`]).
+    pub verbatim_from: usize,
+    /// The recent tool results kept beside it.
+    pub results: usize,
+    /// The first message the work note has not seen the results of: those from there on are all kept.
+    pub unseen_from: Option<usize>,
     /// The dump the previous summary names, which no message of the transcript does.
     pub previous_dump: Option<&'a str>,
 }
@@ -94,7 +94,6 @@ pub struct TailOutput {
     pub messages: Vec<AgentMessage>,
     pub tool_tokens: u64,
     pub tool_budget: u64,
-    pub retained_groups: usize,
     pub omitted_groups: usize,
 }
 
@@ -144,13 +143,6 @@ enum KeptGroup {
 }
 
 impl KeptGroup {
-    fn end(&self) -> usize {
-        match self {
-            Self::Original(span) => span.end,
-            Self::Rewritten { end, .. } => *end,
-        }
-    }
-
     fn slice<'a>(&'a self, messages: &'a [AgentMessage]) -> &'a [AgentMessage] {
         match self {
             Self::Original(span) => span.slice(messages),
@@ -188,24 +180,76 @@ fn is_unread_notification(m: &AgentMessage, index: usize, written: Option<usize>
     m.source == Some(Source::TaskNotification) && m.role() == Role::User && written.is_none_or(|written| index > written)
 }
 
-/// What the messages after a held summary take of the room for recent work, quoted: what decides whether the summary can
-/// still be swapped in.
-pub(super) fn least_verbatim_tokens(ctx: &TailContext<'_>, messages: &[AgentMessage]) -> u64 {
-    let messages = without_stale_replay(messages, false);
-    let quoter = Quoter::new(&messages, "00000000");
-    least_tokens_from(ctx, &messages, &execution_groups(&messages), &quoter, 0)
+/// The request in progress and the message that began it: they stay whatever their place.
+pub(super) fn standing(messages: &[AgentMessage]) -> Vec<usize> {
+    let latest = latest_actual_user_instruction_index(messages);
+    let mut standing: Vec<usize> = latest.and_then(|at| request_start(messages, at)).into_iter().chain(latest).collect();
+    standing.dedup();
+    standing
 }
 
-/// What the messages from `from` on take quoted, but for the newest step and what stands outside every size.
-fn least_tokens_from(ctx: &TailContext<'_>, messages: &[AgentMessage], groups: &[GroupSpan], quoter: &Quoter, from: usize) -> u64 {
+/// Where the newest `most` turns start whose text fits `room`; of a newest turn that does not fit, where its newest
+/// part starts. The request in progress and what nothing has read yet stand outside the room.
+pub(super) fn verbatim_from(ctx: &TailContext<'_>, messages: &[AgentMessage], room: u64, most: usize) -> usize {
+    let standing = standing(messages);
     let written = last_written(messages);
-    let in_group: HashSet<usize> = groups.iter().flat_map(|g| g.start..g.end).collect();
-    let older = groups.split_last().map_or(&[][..], |(_, older)| older);
-    let steps: u64 = older.iter().filter(|g| g.start >= from).map(|g| execution_tokens(ctx, &quoter.step(g.slice(messages), g.start))).sum();
-    let rows = messages.iter().enumerate().skip(from).filter(|(index, m)| {
-        !in_group.contains(index) && !is_actual_user_instruction(m) && !is_injected_skill_body(m) && !is_unread_notification(m, *index, written)
-    });
-    steps + rows.map(|(index, m)| execution_tokens(ctx, &[quoter.notice(m, index)])).sum::<u64>()
+    let quoter = Quoter::new("00000000");
+    let opens = |at: usize| is_actual_user_instruction(&messages[at]) && messages[at].source != Some(Source::Steering);
+    let (mut turns, mut used, mut from) = (0, 0, messages.len());
+    for (at, m) in messages.iter().enumerate().rev() {
+        let outside = standing.contains(&at) || is_unread_notification(m, at, written);
+        let text = match m.role() {
+            _ if outside => None,
+            Role::Assistant if is_protected_context_ack(m) => None,
+            Role::Assistant => spoken(m),
+            Role::User if is_actual_user_instruction(m) => Some(m.clone()),
+            Role::User if is_compact_conversation_row(m) => Some(quoter.notice(m, at)),
+            _ => None,
+        };
+        used += text.map_or(0, |text| ctx.meter.message(&text));
+        if used > room {
+            return if turns == 0 { at + 1 } else { from };
+        }
+        if opens(at) {
+            turns += 1;
+            from = at;
+            if turns == most {
+                return from;
+            }
+        }
+    }
+    0
+}
+
+/// What an assistant message says, without the calls it made; `None` where it says nothing.
+fn spoken(m: &AgentMessage) -> Option<AgentMessage> {
+    if m.tool_calls().is_empty() {
+        return Some(m.clone());
+    }
+    let text = m.text();
+    (!text.is_empty()).then(|| {
+        let mut copy = AgentMessage::assistant(text, Vec::new());
+        copy.source = Some(Source::CompactExecutionText);
+        copy.message_id = m.message_id.clone();
+        copy
+    })
+}
+
+/// A step's message without what it says beside its calls.
+fn without_text(m: AgentMessage) -> AgentMessage {
+    if m.role() != Role::Assistant || m.text().is_empty() {
+        return m;
+    }
+    let mut out = without_replay(&m);
+    out.message.content = Content::Text(String::new().into());
+    // The provider's own record of the step would bring it back.
+    out.message.clear_recorded_form();
+    out
+}
+
+/// How many tool results `messages` hold.
+pub(super) fn results_in(messages: &[AgentMessage]) -> usize {
+    messages.iter().filter(|m| m.role() == Role::Tool).count()
 }
 
 /// The assistant message without its provider replay (opaque reasoning and a
@@ -417,7 +461,6 @@ fn shrink_latest_group_to_fit(
             return Some(candidate);
         }
     }
-    // Level 2: strip opaque provider replay from assistant messages.
     for message in &mut candidate {
         if message.role() != Role::Tool {
             *message = without_replay(message);
@@ -426,7 +469,6 @@ fn shrink_latest_group_to_fit(
     if fits(&candidate) {
         return Some(candidate);
     }
-    // Level 3: archive oversized tool call arguments.
     for (offset, message) in candidate.iter_mut().enumerate() {
         if message.role() == Role::Tool {
             continue;
@@ -444,6 +486,31 @@ fn shrink_latest_group_to_fit(
         }
     }
     fits(&candidate).then_some(candidate)
+}
+
+/// [`shrink_latest_group_to_fit`], else one reference to the group's archived lines, or, where two notices do not fit, no
+/// row of it and a recovery reminder that names the lines itself: a retry is then not the same failure again.
+fn shed_latest_group(
+    ctx: &TailContext<'_>,
+    group: GroupSpan,
+    candidate: Vec<AgentMessage>,
+    archive: &Artifact,
+    recovery: &mut Vec<AgentMessage>,
+    fits: impl Fn(&[AgentMessage], &[AgentMessage]) -> bool,
+    named_fits: impl Fn(&[AgentMessage]) -> bool,
+) -> Option<Vec<AgentMessage>> {
+    if let Some(shrunk) = shrink_latest_group_to_fit(ctx, group, candidate, archive, |rows| fits(rows, recovery)) {
+        return Some(shrunk);
+    }
+    let standin = vec![group_stand_in(group, archive)];
+    if fits(&standin, recovery) {
+        return Some(standin);
+    }
+    let named = vec![recovery_reminder(archive, Some(group))];
+    named_fits(&named).then(|| {
+        *recovery = named;
+        Vec::new()
+    })
 }
 
 /// A user-role reference for a whole group: its calls, arguments, outcomes and the assistant's
@@ -467,77 +534,39 @@ fn group_stand_in(group: GroupSpan, archive: &Artifact) -> AgentMessage {
     message
 }
 
-/// The rows outside a tool-call group that a rebuild beside a summary keeps.
+/// The rows outside a tool-call group that are kept whatever their place in time.
 #[derive(Default)]
 struct KeptRows {
-    /// Kept wherever the tail starts: what the summary does not cover, and what nothing has read yet.
     always: HashSet<usize>,
-    /// Notifications in the room for recent work, and the newest reply.
-    recent: HashSet<usize>,
-    /// The user's own messages.
-    words: HashSet<usize>,
     /// What stands in place of a row that is not kept as it is.
     rewritten: HashMap<usize, AgentMessage>,
-    /// A replay of limited length keeps only what follows the tail's start.
-    anchored: bool,
 }
 
-struct Assemble<'a> {
-    anchor: usize,
-    preserve_conversation: bool,
-    rows: &'a KeptRows,
-}
-
-/// Kept groups verbatim, user instructions, unanswered task notifications, plain assistant replies, and the conversation
-/// the mode allows.
-fn assemble_tail(messages: Vec<AgentMessage>, mut kept: BTreeMap<usize, KeptGroup>, a: &Assemble<'_>) -> Vec<AgentMessage> {
+/// Kept groups, the rows kept whatever they are, and from `text_from` on the user's instructions, the notices and what the
+/// assistant said, an omitted call's text without the call.
+fn assemble_tail(messages: Vec<AgentMessage>, mut kept: BTreeMap<usize, KeptGroup>, text_from: usize, rows: &KeptRows) -> Vec<AgentMessage> {
     let mut tail = Vec::new();
     let mut iter = messages.into_iter().enumerate();
-    let mut i = 0;
-    while let Some((idx, m)) = iter.next() {
-        debug_assert_eq!(idx, i);
+    while let Some((i, m)) = iter.next() {
         if let Some(group) = kept.remove(&i) {
             match group {
                 KeptGroup::Original(span) => {
                     tail.push(m);
                     tail.extend(iter.by_ref().take(span.len() - 1).map(|(_, next)| next));
-                    i = span.end;
                 }
                 KeptGroup::Rewritten { end, messages: rewritten } => {
                     tail.extend(rewritten);
                     iter.by_ref().take(end - i - 1).for_each(drop);
-                    i = end;
                 }
             }
             continue;
         }
-        if a.preserve_conversation && m.role() == Role::Assistant && !is_protected_context_ack(&m) {
-            // Omitted execution stays in the archive; its conversational text
-            // remains verbatim without replaying an orphaned call.
-            if !m.tool_calls().is_empty() {
-                let text = m.text();
-                if !text.is_empty() {
-                    let mut copy = AgentMessage::assistant(text, Vec::new());
-                    copy.source = Some(Source::CompactExecutionText);
-                    copy.message_id = m.message_id;
-                    tail.push(copy);
-                }
-            } else {
-                tail.push(m);
-            }
-            i += 1;
-            continue;
+        let in_text = i >= text_from;
+        if m.role() == Role::Assistant && !is_protected_context_ack(&m) {
+            tail.extend(in_text.then(|| spoken(&m)).flatten());
+        } else if rows.always.contains(&i) || (in_text && (is_actual_user_instruction(&m) || is_compact_conversation_row(&m))) {
+            tail.push(rows.rewritten.get(&i).cloned().unwrap_or(m));
         }
-        let keep = if a.preserve_conversation {
-            is_actual_user_instruction(&m) || is_compact_conversation_row(&m) || a.rows.always.contains(&i)
-        } else {
-            let kept = a.rows.recent.contains(&i) || a.rows.words.contains(&i) || a.rows.rewritten.contains_key(&i);
-            a.rows.always.contains(&i) || (kept && (!a.rows.anchored || i >= a.anchor))
-        };
-        if keep {
-            tail.push(a.rows.rewritten.get(&i).cloned().unwrap_or(m));
-        }
-        i += 1;
     }
     tail
 }
@@ -579,16 +608,6 @@ fn drop_oldest_group(ctx: &TailContext<'_>, messages: &[AgentMessage], kept: &mu
     *tokens = tokens.saturating_sub(execution_tokens(ctx, removed.slice(messages)));
 }
 
-/// Where the tail starts: the whole conversation when it is preserved, else the request of the earliest kept group or
-/// latest request.
-fn tail_anchor(messages: &[AgentMessage], first_kept: usize, latest: Option<usize>, preserve_conversation: bool) -> usize {
-    if preserve_conversation {
-        return 0;
-    }
-    let latest_kept = latest.unwrap_or(first_kept);
-    request_start(messages, first_kept.min(latest_kept)).unwrap_or(0)
-}
-
 pub(super) async fn build_execution_tail_fitting(
     ctx: &TailContext<'_>,
     transcript: &[AgentMessage],
@@ -597,10 +616,9 @@ pub(super) async fn build_execution_tail_fitting(
 ) -> Result<TailOutput, String> {
     let room = |tokens| in_window(tokens, options.context_window, options.token_calibration);
     let messages = without_stale_replay(transcript, options.preserve_conversation);
-    let uncovered = options.uncovered.unwrap_or(messages.len()).min(messages.len());
+    let text_from = if options.preserve_conversation { 0 } else { options.verbatim_from };
     let groups = execution_groups(&messages);
     let stale = stale_observations(&messages);
-    let latest = latest_actual_user_instruction_index(&messages);
     let mut books = Books {
         // One reminder at most: the newest, whose dump leads to the ones before it.
         recovery: messages.iter().rfind(|m| m.source == Some(Source::CompactExecutionRecovery)).cloned().into_iter().collect(),
@@ -615,119 +633,27 @@ pub(super) async fn build_execution_tail_fitting(
         }
         budget
     } else {
-        let (newest, recent) = (room(NEWEST_STEP_MAX_TOKENS), room(options.sizes.recent_work));
-        let words = replay_fit.is_none().then(|| room(options.sizes.user_words));
-        source.keep_beside_summary(newest, recent, words, uncovered, &mut books).await?;
-        newest + recent
+        source.keep_recent(options, &mut books).await?;
+        // The results are counted, not weighed; only a replay of limited length sheds more.
+        u64::MAX / 4
     };
-    let Books { mut kept, mut tokens, mut archive, mut recovery, rows } = books;
-    if execution_tokens(ctx, &recovery) > budget {
+    if execution_tokens(ctx, &books.recovery) > budget {
         return Err("compact: tool-history budget cannot hold its recovery reference; original context preserved".into());
     }
-    if !groups.is_empty() && kept.is_empty() {
+    if options.preserve_conversation && !groups.is_empty() && books.kept.is_empty() {
         return Err("compact: latest execution group cannot fit the tool-history budget; original context preserved".into());
     }
-    if let Some((measure_replay, limit)) = replay_fit
-        && !groups.is_empty()
-    {
-        let build_out = |kept: &BTreeMap<usize, KeptGroup>, recovery: &[AgentMessage]| -> Vec<AgentMessage> {
-            let first_kept = kept.keys().next().copied().unwrap_or(messages.len());
-            let anchor = tail_anchor(&messages, first_kept, latest, options.preserve_conversation);
-            let tail = assemble_tail(messages.clone(), kept.clone(), &Assemble { anchor, preserve_conversation: options.preserve_conversation, rows: &rows });
-            let mut out = recovery.to_vec();
-            out.extend(tail);
-            out
-        };
-        let fits_replay = |out: &[AgentMessage]| measure_replay(out) <= limit;
-        let initial_bytes = measure_replay(&build_out(&kept, &recovery));
-        if initial_bytes > limit {
-            let mut best = (initial_bytes, kept.clone(), recovery.clone(), tokens);
-            ensure_archive(ctx, transcript, options.previous_dump, &mut archive, &mut recovery).await?;
-            while kept.len() > 1 && tokens + execution_tokens(ctx, &recovery) > budget {
-                drop_oldest_group(ctx, &messages, &mut kept, &mut tokens);
-            }
-            let mut cand_bytes = measure_replay(&build_out(&kept, &recovery));
-            if cand_bytes < best.0 {
-                best = (cand_bytes, kept.clone(), recovery.clone(), tokens);
-            }
-            if cand_bytes > limit && kept.len() > 1 {
-                let keys: Vec<usize> = kept.keys().copied().collect();
-                let drop_n = fitting_prefix(keys.len() - 1, |mid| {
-                    let mut trial = kept.clone();
-                    for key in &keys[..mid] {
-                        trial.remove(key);
-                    }
-                    fits_replay(&build_out(&trial, &recovery))
-                });
-                for key in &keys[..drop_n] {
-                    if let Some(removed) = kept.remove(key) {
-                        tokens = tokens.saturating_sub(execution_tokens(ctx, removed.slice(&messages)));
-                    }
-                }
-                cand_bytes = measure_replay(&build_out(&kept, &recovery));
-                if cand_bytes < best.0 {
-                    best = (cand_bytes, kept.clone(), recovery.clone(), tokens);
-                }
-            }
-            if cand_bytes > limit
-                && let Some(&latest_group) = groups.last()
-            {
-                let current_latest =
-                    kept.remove(&latest_group.start).map_or_else(|| latest_group.slice(&messages).to_vec(), |entry| entry.slice(&messages).to_vec());
-                tokens = 0;
-                let dump = archive.as_ref().expect("ensured");
-                let fits_latest = |cand: &[AgentMessage], rec: &[AgentMessage]| -> bool {
-                    if execution_tokens(ctx, cand) + execution_tokens(ctx, rec) > budget {
-                        return false;
-                    }
-                    let mut trial = BTreeMap::new();
-                    trial.insert(latest_group.start, KeptGroup::Rewritten { end: latest_group.end, messages: cand.to_vec() });
-                    fits_replay(&build_out(&trial, rec))
-                };
-                let mut found = shrink_latest_group_to_fit(ctx, latest_group, current_latest, dump, |cand| fits_latest(cand, &recovery));
-                if found.is_none() {
-                    let standin = vec![group_stand_in(latest_group, dump)];
-                    if fits_latest(&standin, &recovery) {
-                        found = Some(standin);
-                    } else {
-                        let named = vec![recovery_reminder(dump, Some(latest_group))];
-                        if execution_tokens(ctx, &named) <= budget {
-                            recovery = named;
-                            let empty_fits = fits_latest(&[], &recovery);
-                            if !empty_fits && !options.preserve_conversation && latest.is_some_and(|l| latest_group.end <= l) {
-                                // Earlier completed turn's tool group is covered by the summary and archive;
-                                // let anchor advance to the latest request / pending notifications.
-                                found = None;
-                            } else {
-                                found = Some(Vec::new());
-                            }
-                        }
-                    }
-                }
-                if let Some(shrunk) = found {
-                    tokens = execution_tokens(ctx, &shrunk);
-                    kept.insert(latest_group.start, KeptGroup::Rewritten { end: latest_group.end, messages: shrunk });
-                }
-                cand_bytes = measure_replay(&build_out(&kept, &recovery));
-            }
-            // When nothing fits the replay limit, keep the smallest-byte tail so archiving a tiny exchange into a larger recovery reminder cannot understate failed room.
-            if cand_bytes > limit && best.0 < cand_bytes {
-                kept = best.1;
-                recovery = best.2;
-                tokens = best.3;
-            }
-        }
+    if let Some(replay_fit) = replay_fit {
+        source.fit_replay(replay_fit, text_from, budget, &mut books).await?;
     }
-    let first_kept = kept.keys().next().copied().unwrap_or(messages.len());
-    let anchor = tail_anchor(&messages, first_kept, latest, options.preserve_conversation);
-    let retained_groups = kept.len();
-    let omitted_groups = groups.len().saturating_sub(retained_groups);
-    let tail = assemble_tail(messages, kept, &Assemble { anchor, preserve_conversation: options.preserve_conversation, rows: &rows });
+    let Books { kept, tokens, recovery, rows, .. } = books;
+    let omitted_groups = groups.len().saturating_sub(kept.len());
+    let tail = assemble_tail(messages, kept, text_from, &rows);
     // Signed thinking the rewrite invalidates is dropped by the caller, against the request it sends.
     let tool_tokens = tokens + execution_tokens(ctx, &recovery);
     let mut out = recovery;
     out.extend(tail);
-    Ok(TailOutput { messages: out, tool_tokens, tool_budget: budget, retained_groups, omitted_groups })
+    Ok(TailOutput { messages: out, tool_tokens, tool_budget: budget, omitted_groups })
 }
 
 /// What a pass keeps so far.
@@ -780,132 +706,128 @@ impl TailSource<'_> {
         Ok(())
     }
 
-    /// Beside a summary: the newest step whole within `newest`; the steps and notifications before it quoted within `recent`,
-    /// newest first; everything the summary does not cover (from `uncovered`) and what nothing has read yet, whatever it
-    /// takes; and the user's own messages within `words`.
-    async fn keep_beside_summary(&self, newest: u64, recent: u64, words: Option<u64>, uncovered: usize, books: &mut Books) -> Result<(), String> {
+    /// Beside a written history: the newest `results` tool results with their calls, and all of those from `unseen_from` on,
+    /// each cut to a quote; the user's answers among the verbatim turns; the request in progress, the notifications no reply
+    /// has answered yet, and the skills the newest step loaded.
+    async fn keep_recent(&self, options: &TailOptions<'_>, books: &mut Books) -> Result<(), String> {
         let (ctx, messages) = (self.ctx, self.messages);
         // Named in every quote; the reminder names it only once something is cut or left out.
         let dump = transcript_dump(ctx, self.transcript, self.previous_dump).await;
-        let quoter = Quoter::new(messages, dump.as_ref().map_or("", |dump| &dump.sha256));
-        let older = match self.groups.split_last() {
-            Some((latest, older)) => {
-                self.keep_whole(*latest, true, newest, books).await?;
-                older
+        let quoter = Quoter::new(dump.as_ref().map_or("", |dump| &dump.sha256));
+        let mut room = options.results;
+        let mut shortened = options.verbatim_from > 0;
+        for (rank, group) in self.groups.iter().rev().enumerate() {
+            let rows = self.with_superseded(*group, books).await?.unwrap_or_else(|| group.slice(messages).to_vec());
+            let unseen = options.unseen_from.is_some_and(|from| group.start >= from);
+            let answered: HashSet<&str> =
+                group.slice(messages).iter().flat_map(|m| m.tool_calls()).filter(|call| asks_user(call)).map(|call| call.id.as_str()).collect();
+            let results: Vec<&str> = rows.iter().filter_map(AgentMessage::tool_call_id).collect();
+            let recent = if unseen { results.len() } else { room.min(results.len()) };
+            room = room.saturating_sub(results.len());
+            let left_out = results.len() - recent;
+            let mut ids: HashSet<String> = results[left_out..].iter().map(|id| (*id).to_owned()).collect();
+            if group.start >= options.verbatim_from {
+                ids.extend(answered.iter().map(|id| (*id).to_owned()));
             }
-            None => self.groups,
-        };
-        let written = last_written(messages);
-        books.rows.anchored = words.is_none();
-        // Notifications no reply has answered yet are what the turn works on: whole while they fit.
-        let mut used = 0;
-        for index in pending_task_notification_indexes(messages).into_iter().rev().filter(|index| *index < uncovered) {
-            let cost = execution_tokens(ctx, std::slice::from_ref(&messages[index]));
-            if !is_unread_notification(&messages[index], index, written) && used + cost <= recent {
-                books.rows.always.insert(index);
-                used += cost;
+            let whole = ids.len() == results.len();
+            shortened |= !whole;
+            if ids.is_empty() {
+                continue;
             }
+            let picked = with_calls(rows, group.start, &ids);
+            let quoted = quoter.step(&picked, rank == 0 && whole);
+            // No result is cut whose whole no archive holds.
+            let quoted = if dump.is_some() { quoted } else { picked.into_iter().map(|(_, m)| m).collect() };
+            // What its messages say is among the recaps.
+            let quoted: Vec<_> = if group.start < options.verbatim_from { quoted.into_iter().map(without_text).collect() } else { quoted };
+            shortened |= quoted != group.slice(messages);
+            books.tokens += execution_tokens(ctx, &quoted);
+            books.kept.insert(group.start, KeptGroup::Rewritten { end: group.end, messages: quoted });
         }
-        // What the messages the summary does not cover take, those still ahead of the walk.
-        let mut owed = least_tokens_from(ctx, messages, self.groups, &quoter, uncovered);
-        let mut left_out = false;
-        let mut steps = older.iter().rev().peekable();
-        let in_newest = self.groups.last().copied();
-        let mut index = messages.len();
-        while index > 0 {
-            index -= 1;
-            let must = index >= uncovered;
-            if let Some(latest) = in_newest.filter(|latest| (latest.start..latest.end).contains(&index)) {
-                index = latest.start;
-                continue;
-            }
-            if let Some(&&group) = steps.peek()
-                && index < group.end
-            {
-                steps.next();
-                index = group.start;
-                let whole = self.with_superseded(group, books).await?;
-                let rows = whole.as_deref().unwrap_or_else(|| group.slice(messages));
-                let quoted = quoter.step(rows, group.start);
-                let cost = execution_tokens(ctx, &quoted);
-                if group.start >= uncovered {
-                    owed = owed.saturating_sub(cost);
-                } else if left_out || used + owed + cost > recent {
-                    left_out = true;
-                    continue;
-                }
-                used += cost;
-                if quoted != group.slice(messages) {
-                    self.ensure_archive(books).await?;
-                }
-                books.tokens += cost;
-                books.kept.insert(group.start, KeptGroup::Rewritten { end: group.end, messages: quoted });
-                continue;
-            }
-            let message = &messages[index];
+        let written = last_written(messages);
+        books.rows.always.extend(standing(messages));
+        books.rows.always.extend(pending_task_notification_indexes(messages));
+        for (index, message) in messages.iter().enumerate() {
             if books.rows.always.contains(&index) {
                 continue;
             }
-            if is_injected_skill_body(message) {
-                // Stands outside every size, with the load that is kept; elsewhere, and where a replay of limited length has no
-                // room to spare, a line asks for its reload.
-                if words.is_some() && (must || self.loaded_by_newest_step(index)) {
-                    books.rows.always.insert(index);
-                }
-            } else if is_actual_user_instruction(message) {
-                if must {
-                    books.rows.always.insert(index);
-                } else if words.is_none() {
-                    books.rows.words.insert(index);
-                }
-            } else if is_unread_notification(message, index, written) {
+            if self.loaded_by_newest_step(index) || is_unread_notification(message, index, written) {
                 books.rows.always.insert(index);
-            } else if must || is_compact_conversation_row(message) {
-                let mut quoted = quoter.notice(message, index);
-                // No row is cut whose whole no archive holds.
-                if dump.is_none() && quoted != *message {
-                    if !must {
-                        continue;
-                    }
-                    quoted = message.clone();
-                }
-                let cost = execution_tokens(ctx, std::slice::from_ref(&quoted));
-                if must {
-                    owed = owed.saturating_sub(cost);
-                    books.rows.always.insert(index);
-                } else if used + owed + cost > recent {
-                    continue;
-                } else {
-                    books.rows.recent.insert(index);
-                }
-                used += cost;
+            } else if dump.is_some() && is_compact_conversation_row(message) {
+                let quoted = quoter.notice(message, index);
                 if quoted != *message {
-                    self.ensure_archive(books).await?;
+                    shortened = true;
                     books.rows.rewritten.insert(index, quoted);
                 }
-            } else if Some(index) == written && is_plain_assistant_reply(message) {
-                // What the user's next message answers.
-                let mut cost = execution_tokens(ctx, std::slice::from_ref(message));
-                if cost > recent / 4 {
-                    if dump.is_none() {
-                        continue;
-                    }
-                    let quoted = quoter.notice(message, index);
-                    cost = execution_tokens(ctx, std::slice::from_ref(&quoted));
-                    self.ensure_archive(books).await?;
-                    books.rows.rewritten.insert(index, quoted);
-                }
-                used += cost;
-                books.rows.recent.insert(index);
             }
-        }
-        let mut shortened = left_out;
-        if let Some(room) = words {
-            let room = if dump.is_some() { room } else { u64::MAX };
-            shortened |= Words { ctx, messages, groups: self.groups, quoter: &quoter, uncovered, room }.keep(&mut books.rows, &mut books.kept);
         }
         if shortened {
             self.ensure_archive(books).await?;
+        }
+        Ok(())
+    }
+
+    /// Sheds the oldest groups, then parts of the newest, until a replay measured in bytes takes the tail.
+    async fn fit_replay(&self, (measure_replay, limit): ReplayFit<'_>, text_from: usize, budget: u64, books: &mut Books) -> Result<(), String> {
+        let (ctx, messages) = (self.ctx, self.messages);
+        let Some(&latest_group) = self.groups.last() else { return Ok(()) };
+        let Books { kept, tokens, archive, recovery, rows } = books;
+        let measured = |kept: &BTreeMap<usize, KeptGroup>, recovery: &[AgentMessage]| {
+            let mut out = recovery.to_vec();
+            out.extend(assemble_tail(messages.to_vec(), kept.clone(), text_from, rows));
+            measure_replay(&out)
+        };
+        let initial_bytes = measured(kept, recovery);
+        if initial_bytes <= limit {
+            return Ok(());
+        }
+        let mut best = (initial_bytes, kept.clone(), recovery.clone(), *tokens);
+        ensure_archive(ctx, self.transcript, self.previous_dump, archive, recovery).await?;
+        while kept.len() > 1 && *tokens + execution_tokens(ctx, recovery) > budget {
+            drop_oldest_group(ctx, messages, kept, tokens);
+        }
+        let mut bytes = measured(kept, recovery);
+        if bytes < best.0 {
+            best = (bytes, kept.clone(), recovery.clone(), *tokens);
+        }
+        if bytes > limit && kept.len() > 1 {
+            let keys: Vec<usize> = kept.keys().copied().collect();
+            let drop_n = fitting_prefix(keys.len() - 1, |mid| {
+                let mut trial = kept.clone();
+                for key in &keys[..mid] {
+                    trial.remove(key);
+                }
+                measured(&trial, recovery) <= limit
+            });
+            for _ in 0..drop_n {
+                drop_oldest_group(ctx, messages, kept, tokens);
+            }
+            bytes = measured(kept, recovery);
+            if bytes < best.0 {
+                best = (bytes, kept.clone(), recovery.clone(), *tokens);
+            }
+        }
+        if bytes > limit {
+            let latest = kept.remove(&latest_group.start).map_or_else(|| latest_group.slice(messages).to_vec(), |entry| entry.slice(messages).to_vec());
+            *tokens = 0;
+            let dump = archive.as_ref().expect("ensured");
+            let fits = |rows: &[AgentMessage], recovery: &[AgentMessage]| {
+                if execution_tokens(ctx, rows) + execution_tokens(ctx, recovery) > budget {
+                    return false;
+                }
+                let alone = BTreeMap::from([(latest_group.start, KeptGroup::Rewritten { end: latest_group.end, messages: rows.to_vec() })]);
+                measured(&alone, recovery) <= limit
+            };
+            let named_fits = |named: &[AgentMessage]| execution_tokens(ctx, named) <= budget;
+            if let Some(shrunk) = shed_latest_group(ctx, latest_group, latest, dump, recovery, fits, named_fits) {
+                *tokens = execution_tokens(ctx, &shrunk);
+                kept.insert(latest_group.start, KeptGroup::Rewritten { end: latest_group.end, messages: shrunk });
+            }
+            bytes = measured(kept, recovery);
+        }
+        // When nothing fits the replay limit, keep the smallest-byte tail so archiving a tiny exchange into a larger recovery reminder cannot understate failed room.
+        if bytes > limit && best.0 < bytes {
+            (_, *kept, *recovery, *tokens) = best;
         }
         Ok(())
     }
@@ -953,27 +875,31 @@ impl TailSource<'_> {
             return Ok(false);
         }
         let candidate = observed.unwrap_or_else(|| group.slice(self.messages).to_vec());
-        let mut found = shrink_latest_group_to_fit(ctx, group, candidate, dump, |candidate| fits(candidate, &books.recovery, books.tokens));
-        // Nothing shed kept a wide newest group in budget: one reference to its archived line range
-        // replaces it (the archive is already written), so a retry is not the same failure again.
-        if found.is_none() {
-            let standin = vec![group_stand_in(group, dump)];
-            if fits(&standin, &books.recovery, books.tokens) {
-                found = Some(standin);
-            } else {
-                // Two notices exceed the budget: the recovery reminder names the group's lines itself.
-                let named = vec![recovery_reminder(dump, Some(group))];
-                if fits(&[], &named, books.tokens) {
-                    books.recovery = named;
-                    found = Some(Vec::new());
-                }
-            }
-        }
-        let Some(shrunk) = found else { return Ok(false) };
+        let tokens = books.tokens;
+        let fits = |rows: &[AgentMessage], recovery: &[AgentMessage]| fits(rows, recovery, tokens);
+        let shed = shed_latest_group(ctx, group, candidate, dump, &mut books.recovery, fits, |named| fits(&[], named));
+        let Some(shrunk) = shed else { return Ok(false) };
         books.tokens += execution_tokens(ctx, &shrunk);
         books.kept.insert(group.start, KeptGroup::Rewritten { end: group.end, messages: shrunk });
         Ok(true)
     }
+}
+
+/// The rows of a step that starts at `start` with nothing but the calls of `ids` and their results, each with its place.
+fn with_calls(rows: Vec<AgentMessage>, start: usize, ids: &HashSet<String>) -> Vec<(usize, AgentMessage)> {
+    let placed = rows.into_iter().enumerate().map(|(offset, m)| (start + offset, m));
+    placed
+        .filter(|(_, m)| m.role() != Role::Tool || m.tool_call_id().is_some_and(|id| ids.contains(id)))
+        .map(|(index, m)| {
+            if m.tool_calls().iter().all(|call| ids.contains(&call.id)) {
+                return (index, m);
+            }
+            let mut out = without_replay(&m);
+            out.message.tool_calls.retain(|call| ids.contains(&call.id));
+            out.message.clear_recorded_form();
+            (index, out)
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1156,7 +1082,7 @@ mod tests {
         let g1_tool = AgentMessage::tool_text("c1", "old-body", ToolKind::Normal);
         // Group 2 (kept verbatim via GroupSpan / KeptGroup::Original)
         let g2_tool = AgentMessage::tool_text("c2", "kept-verbatim", ToolKind::Normal);
-        // Group 3 (latest, rewritten via KeptGroup::Rewritten: oversized tool result archived to stub)
+        // Group 3 (latest, rewritten: its oversized result is quoted, the whole on its line of the archive)
         let g3_tool = AgentMessage::tool_text("c3", "huge-latest ".repeat(1_600), ToolKind::Normal);
         let transcript = vec![
             AgentMessage::user("initial request"),
@@ -1169,17 +1095,15 @@ mod tests {
             AgentMessage::assistant("final plain reply", Vec::new()),
         ];
 
-        // Context window 8_000: group 3 shrinks to a stub, group 2 is short enough to stay as it is, group 1 is omitted.
-        let options = TailOptions { context_window: 8_000, preserve_conversation: false, ..Default::default() };
+        // Two results are kept: group 3 is cut to a quote, group 2 is short enough to stay as it is, group 1 is omitted.
+        let options = TailOptions { context_window: 8_000, results: 2, ..Default::default() };
         let out = build_execution_tail(&ctx, &transcript, &options).await.expect("tail built");
-        assert_eq!(out.retained_groups, 2);
         assert_eq!(out.omitted_groups, 1);
         assert!(out.tool_tokens <= out.tool_budget);
         assert_eq!(out.messages[0].source, Some(Source::CompactExecutionRecovery));
         assert!(out.messages.iter().any(|m| m.role() == Role::Tool && m.tool_call_id() == Some("c2") && m.text() == "kept-verbatim"));
-        assert!(
-            out.messages.iter().any(|m| m.role() == Role::Tool && m.tool_call_id() == Some("c3") && m.compact_stub == Some(CompactStub::ArchivedToolResult))
-        );
+        let quoted = out.messages.iter().find(|m| m.tool_call_id() == Some("c3")).expect("the newest result").text();
+        assert!(quoted.contains(" chars omitted; whole: line 7 of archive "), "{quoted}");
         assert!(!out.messages.iter().any(|m| m.tool_call_id() == Some("c1")), "omitted group must not enter the tail");
         assert_eq!(out.messages.last().unwrap().text(), "final plain reply");
 

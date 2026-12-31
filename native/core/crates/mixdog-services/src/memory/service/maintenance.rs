@@ -10,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::memory::clean::clean_memory_text;
 use crate::memory::core::store::VALID_CATEGORIES;
-use crate::memory::cycles::rows::PlanOptions;
 use crate::memory::cycles::run::{Cycle1Options, Cycle1Result};
 use crate::memory::cycles::{CycleConfig, CycleScheduler, log};
 use crate::memory::error::{MemoryError, Result};
@@ -309,11 +308,10 @@ pub async fn purge(db: &Db, args: &Value) -> Result<ToolReply> {
 
 /// The overrides `cycle1` takes from its arguments: each is pinned at the top level of the config,
 /// where the plan reads it first.
-const CYCLE1_OVERRIDES: [(&str, &[&str]); 5] = [
+const CYCLE1_OVERRIDES: [(&str, &[&str]); 4] = [
     ("min_batch", &["min_batch"]),
     ("session_cap", &["session_cap"]),
     ("batch_size", &["batch_size"]),
-    ("window_size", &["window_size", "windowSize"]),
     ("rows_per_session", &["rows_per_session", "rowsPerSession", "max_rows_per_session", "maxRowsPerSession"]),
 ];
 
@@ -350,11 +348,10 @@ fn cycle1_base(config: &Arc<dyn CycleConfig>) -> Value {
 fn cycle1_summary(result: &Cycle1Result) -> String {
     let timed_out = if result.timed_out_waiting { " timedOut=true" } else { "" };
     format!(
-        "cycle1: chunks={} processed={} skipped_chunks={} omitted={} prefiltered={} failed_rows={} invalid_chunks={} pending={} inFlight={}{timed_out}",
+        "cycle1: chunks={} processed={} skipped_chunks={} prefiltered={} failed_rows={} invalid_chunks={} pending={} inFlight={}{timed_out}",
         result.chunks,
         result.processed,
         result.skipped,
-        result.omitted_row_ids.len(),
         result.prefiltered_row_ids.len(),
         result.failed_row_ids.len(),
         result.invalid_chunks.len(),
@@ -790,11 +787,9 @@ impl Maintenance {
         let (scheduler, config) = self.cycles()?;
         let cycle1 = cycle1_config_from_args(args, cycle1_base(config));
         let deadline = to_number(args.get("_callerDeadlineMs").unwrap_or(&Value::Null));
-        let plan = PlanOptions { caller_deadline_ms: (deadline.is_finite() && deadline > 0.0).then_some(deadline), ..PlanOptions::default() };
+        let options = Cycle1Options { caller_deadline_ms: (deadline.is_finite() && deadline > 0.0).then_some(deadline), ..Cycle1Options::default() };
         checkpoint(cancel)?;
-        let result =
-            unless_cancelled(cancel, async { scheduler.await_cycle1_run(cycle1, Cycle1Options { plan, ..Cycle1Options::default() }).await.map_err(plain) })
-                .await?;
+        let result = unless_cancelled(cancel, async { scheduler.await_cycle1_run(cycle1, options).await.map_err(plain) }).await?;
         checkpoint(cancel)?;
         Ok(ToolReply::ok(cycle1_summary(&result)))
     }

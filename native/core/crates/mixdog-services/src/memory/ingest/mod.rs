@@ -29,7 +29,7 @@ use crate::memory::error::{MemoryError, Result};
 use crate::memory::ingest::embed_flush::RawEmbedFlush;
 use crate::memory::ingest::ordinals::{OrdinalStore, PriorMatcher, SessionState, identity_hash};
 use crate::memory::ingest_shape::{
-    normalize_ingest_role, raw_ts, row_time_ms, session_message_content_for_ingest, should_exclude_ingest_message, stable_session_source_ref, truthy,
+    item_id, normalize_ingest_role, raw_ts, row_time_ms, session_message_content_for_ingest, should_exclude_ingest_message, stable_session_source_ref, truthy,
 };
 use crate::memory::pg::db::Db;
 use crate::memory::project::resolve_project_scope;
@@ -66,17 +66,92 @@ struct Inner {
     statements: Mutex<Vec<(&'static str, Value)>>,
 }
 
-// Node's statement texts (`ingest/ingest-insert.mjs`), byte for byte.
 const MAX_TURN_SQL: &str = "SELECT COALESCE(MAX(source_turn), 0) AS max_turn FROM entries WHERE session_id = $1";
 const INSERT_SQL: &str = "
-        INSERT INTO entries(ts, role, content, source_ref, session_id, source_turn, project_id, time_source)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+        INSERT INTO entries(ts, role, content, source_ref, session_id, source_turn, project_id, time_source, item_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
         ON CONFLICT DO NOTHING
         RETURNING id
       ";
 
 /// How many rows of the session the transcript watcher stored with this role and text: that many occurrences of the message are held.
 const TRANSCRIPT_HELD_SQL: &str = "SELECT COUNT(*) FROM entries WHERE session_id = $1 AND role = $2 AND content = $3 AND source_ref LIKE 'transcript:%'";
+
+/// How far the times two ways in gave one message may lie apart: 1.5.10 stamped a reply's transcript line when the reply was
+/// done, seconds after its row.
+pub(crate) const SAME_MESSAGE_MS: i64 = 60_000;
+
+/// A stored row that says the same as a message that has an item's id.
+struct SameWords {
+    id: i64,
+    ts: i64,
+    named: bool,
+    transcript: bool,
+    collected: bool,
+}
+
+impl SameWords {
+    fn of(row: &tokio_postgres::Row) -> Self {
+        Self { id: row.get(0), ts: row.get(1), named: row.get(2), transcript: row.get(3), collected: row.get(4) }
+    }
+
+    /// How far from the message said `at` a transcript row without an id lies that may be it.
+    fn distance(&self, at: Option<i64>) -> Option<i64> {
+        let apart = at.filter(|_| !self.collected).map_or(0, |at| (self.ts - at).abs());
+        (self.transcript && !self.named && apart <= SAME_MESSAGE_MS).then_some(apart)
+    }
+}
+
+/// What memory holds of the session a call ingests.
+struct Holdings<'a> {
+    client: &'a deadpool_postgres::Object,
+    session_id: &'a str,
+    /// The items its rows are named by.
+    named: HashSet<String>,
+    /// The transcript's rows without an id that were taken for a message: each is one message's.
+    held_once: HashSet<i64>,
+}
+
+impl<'a> Holdings<'a> {
+    async fn of(client: &'a deadpool_postgres::Object, session_id: &'a str, messages: &[Value]) -> Result<Self> {
+        let mut named = HashSet::new();
+        if messages.iter().any(|message| item_id(message).is_some()) {
+            let rows = client.query("SELECT item_id FROM entries WHERE session_id = $1 AND item_id IS NOT NULL", &[&session_id]).await?;
+            named = rows.iter().map(|row| row.get(0)).collect();
+        }
+        Ok(Self { client, session_id, named, held_once: HashSet::new() })
+    }
+
+    /// Whether `row`, the message of `item` said `at`, is stored already. The transcript watcher stores every session's own
+    /// file: what it holds is not stored a second time.
+    async fn holds(&mut self, row: &Prepared, item: Option<&str>, at: Option<i64>) -> Result<bool> {
+        let Some(item) = item else {
+            let held: i64 = self.client.query_one(TRANSCRIPT_HELD_SQL, &[&self.session_id, &row.role, &row.raw_content]).await?.get(0);
+            return Ok(held > row.occurrence as i64);
+        };
+        if self.named.contains(item) {
+            return Ok(true);
+        }
+        let sql = "SELECT id, ts, item_id IS NOT NULL, source_ref LIKE 'transcript:%', time_source IS NOT DISTINCT FROM 'collected'
+                   FROM entries WHERE session_id = $1 AND role = $2 AND content = $3 ORDER BY id";
+        let same = self.client.query(sql, &[&self.session_id, &row.role, &row.raw_content]).await?;
+        let same: Vec<SameWords> = same.iter().map(SameWords::of).filter(|same| !self.held_once.contains(&same.id)).collect();
+        let (named, unnamed): (Vec<_>, Vec<_>) = same.iter().filter(|same| Some(same.ts) == at).partition(|same| same.named);
+        // A message a compaction kept can stand in the context as another item: the same words of the same moment.
+        if !named.is_empty() {
+            return Ok(true);
+        }
+        if let [only] = unnamed.as_slice() {
+            let sql = "UPDATE entries SET item_id = $1 WHERE id = $2 AND NOT EXISTS (SELECT 1 FROM entries WHERE session_id = $3 AND item_id = $1)";
+            self.client.execute(sql, &[&item, &only.id, &self.session_id]).await?;
+            self.held_once.insert(only.id);
+            return Ok(true);
+        }
+        let nearest = same.iter().filter_map(|same| Some((same.distance(at)?, same.id))).min();
+        self.held_once.extend(nearest.map(|(_, id)| id));
+        Ok(nearest.is_some())
+    }
+}
 
 #[derive(Clone)]
 pub struct SessionIngest(Arc<Inner>);
@@ -285,15 +360,15 @@ impl SessionIngest {
         let now = (self.0.now)();
         let (mut inserted, mut ids) = (0usize, Vec::new());
         let mut writing = false;
+        let mut holdings = Holdings::of(&client, session_id, messages).await?;
         for row in prepared {
             let message = &messages[row.index];
-            let fallback = now - (messages.len() - row.index) as i64;
-            let (ts_ms, time_source) = row_time_ms(message).map_or((fallback, "collected"), |at| (at, "recorded"));
-            // The transcript watcher stores every session's own file: an occurrence it holds is not stored a second time.
-            let held: i64 = client.query_one(TRANSCRIPT_HELD_SQL, &[&session_id, &row.role, &row.raw_content]).await?.get(0);
-            if held > row.occurrence as i64 {
+            let (item, at) = (item_id(message), row_time_ms(message));
+            if holdings.holds(row, item, at).await? {
                 continue;
             }
+            let fallback = now - (messages.len() - row.index) as i64;
+            let (ts_ms, time_source) = at.map_or((fallback, "collected"), |at| (at, "recorded"));
             let assigned = turn + 1;
             let source_ref = stable_session_source_ref(session_id, message, row.role, &row.content, row.occurrence as usize);
             if !writing {
@@ -302,9 +377,9 @@ impl SessionIngest {
                 }
                 writing = true;
             }
-            self.observe(INSERT_SQL, serde_json::json!([ts_ms, row.role, row.raw_content, source_ref, session_id, assigned, project_id, time_source]));
+            self.observe(INSERT_SQL, serde_json::json!([ts_ms, row.role, row.raw_content, source_ref, session_id, assigned, project_id, time_source, item]));
             let stored =
-                client.query(INSERT_SQL, &[&ts_ms, &row.role, &row.raw_content, &source_ref, &session_id, &assigned, &project_id, &time_source]).await?;
+                client.query(INSERT_SQL, &[&ts_ms, &row.role, &row.raw_content, &source_ref, &session_id, &assigned, &project_id, &time_source, &item]).await?;
             if let Some(first) = stored.first() {
                 inserted += stored.len();
                 ids.push(first.get::<_, i64>(0));

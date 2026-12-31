@@ -151,32 +151,47 @@ pub fn session_message_content_for_ingest(message: &Value) -> String {
 /// (`memory-runtime-proxy/tool-wire.mjs`): the conversation rows only, each its role, its prose and the identity
 /// fields the stable source reference reads. The ingest then shapes the projected rows once more, as Node's runtime does.
 pub fn project_session_messages_for_ingest(messages: &Value) -> Vec<Value> {
-    let Some(messages) = messages.as_array() else { return Vec::new() };
-    let mut projected = Vec::new();
-    for message in messages {
-        if should_exclude_ingest_message(&without_runtime_context(message)) {
-            continue;
-        }
-        projected.extend(conversation_row(message));
+    messages.as_array().into_iter().flatten().filter_map(memory_row).collect()
+}
+
+/// [`conversation_row`] of a message memory takes; `None` for one it keeps out.
+pub(crate) fn memory_row(message: &Value) -> Option<Value> {
+    let message = without_runtime_context(message);
+    if should_exclude_ingest_message(&message) { None } else { shaped_row(&message) }
+}
+
+/// The key naming a row's stored item, beside the row's own fields: what both ways into memory and a conversation match by.
+pub const ITEM_ID: &str = "itemId";
+
+pub fn with_item_id(mut row: Value, id: &str) -> Value {
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert(ITEM_ID.into(), Value::String(id.to_owned()));
     }
-    projected
+    row
+}
+
+pub fn item_id(row: &Value) -> Option<&str> {
+    row.get(ITEM_ID).and_then(Value::as_str).filter(|id| !id.is_empty())
 }
 
 /// A user or assistant row as memory holds it, whichever way it gets there (the session's own ingest, and every line
 /// of the watched transcript): its words, and what says who wrote them and when. `None` for any other row and for one
 /// without words.
 pub fn conversation_row(message: &Value) -> Option<Value> {
+    shaped_row(&without_runtime_context(message))
+}
+
+fn shaped_row(message: &Value) -> Option<Value> {
     let fields = message.as_object()?;
     let role = normalize_ingest_role(fields.get("role"))?;
-    let message = without_runtime_context(message);
-    let content = session_message_content_for_ingest(&message);
+    let content = session_message_content_for_ingest(message);
     if js_trim(&content).is_empty() {
         return None;
     }
     let mut next = serde_json::Map::new();
     next.insert("role".into(), Value::String(role.into()));
     next.insert("content".into(), Value::String(content));
-    for key in ["ts", "timestamp"] {
+    for key in ["ts", "timestamp", ITEM_ID] {
         if let Some(value) = fields.get(key) {
             next.insert(key.into(), value.clone());
         }
@@ -197,9 +212,7 @@ pub fn conversation_row(message: &Value) -> Option<Value> {
         }
     }
     let mut meta = serde_json::Map::new();
-    // A Goal's prompt taken into a running turn is stored as a steered row; its entry's mode still names it.
-    let goal = message.pointer("/meta/transcript/goalEntry").and_then(Value::as_str);
-    if let Some(source) = goal.or_else(|| mixdog_protocol::message_class::meta_source(&message)) {
+    if let Some(source) = source_of(message) {
         meta.insert("source".into(), Value::String(source.into()));
     }
     if !transcript.is_empty() {
@@ -235,6 +248,13 @@ pub fn without_runtime_context(message: &Value) -> Cow<'_, Value> {
     Cow::Owned(row)
 }
 
+/// What a row says it comes from. A Goal's prompt taken into a running turn is stored as a steered row; its entry's mode
+/// still names it.
+fn source_of(message: &Value) -> Option<&str> {
+    let goal = message.pointer("/meta/transcript/goalEntry").and_then(Value::as_str);
+    goal.or_else(|| mixdog_protocol::message_class::meta_source(message))
+}
+
 /// The row as the shared ingest predicate reads it.
 pub fn should_exclude_ingest_message(message: &Value) -> bool {
     use mixdog_agent::compact::ingest::{IngestView, should_exclude_ingest_message as excluded};
@@ -247,11 +267,7 @@ pub fn should_exclude_ingest_message(message: &Value) -> bool {
         Some("assistant") => Role::Assistant,
         _ => return !message.is_object(),
     };
-    let meta_source = message
-        .pointer("/meta/transcript/goalEntry")
-        .and_then(Value::as_str)
-        .or_else(|| mixdog_protocol::message_class::meta_source(message))
-        .unwrap_or_default();
+    let meta_source = source_of(message).unwrap_or_default();
     if meta_source == "memory-cycle" {
         return true;
     }

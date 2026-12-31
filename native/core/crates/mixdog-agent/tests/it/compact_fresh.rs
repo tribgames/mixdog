@@ -122,7 +122,7 @@ async fn execution_dump_holds_sensitive_values_redacted() {
     .map(node_message)
     .collect();
     let out =
-        build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: false, ..Default::default() }).await.expect("tail");
+        build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: true, ..Default::default() }).await.expect("tail");
     let files = written.0.lock().unwrap().clone();
     assert!(files.len() >= 2, "the dump and the large result's blob: {}", files.len());
     for file in &files {
@@ -148,9 +148,8 @@ async fn a_wide_latest_group_compacts_to_one_reference_into_the_archive() {
     ];
     rows.extend((0..40).map(|i| serde_json::json!({ "role": "tool", "toolCallId": format!("c{i}"), "content": format!("result-{i} {}", "x".repeat(400)) })));
     let messages: Vec<_> = rows.iter().map(node_message).collect();
-    let options = TailOptions { context_window: 40_000, preserve_conversation: false, ..Default::default() };
+    let options = TailOptions { context_window: 40_000, preserve_conversation: true, ..Default::default() };
     let out = build_execution_tail(&ctx, &messages, &options).await.expect("a wide latest group must still compact");
-    assert_eq!(out.retained_groups, 1);
     assert!(out.messages.iter().all(|m| m.tool_calls().is_empty()), "the stand-in holds no call of its own");
     let reference = out.messages.iter().map(|m| m.text()).find(|t| t.contains("archived without interpretation")).expect("the reference");
     let path = reference.split(" at ").nth(1).unwrap().split(" (sha256").next().unwrap();
@@ -337,11 +336,10 @@ async fn a_wide_latest_group_compacts_in_a_window_too_small_for_two_notices() {
     let mut rows = vec![serde_json::json!({ "role": "user", "content": "go" }), serde_json::json!({ "role": "assistant", "content": "", "toolCalls": calls })];
     rows.extend((0..40).map(|i| serde_json::json!({ "role": "tool", "toolCallId": format!("c{i}"), "content": format!("result-{i}") })));
     let messages: Vec<_> = rows.iter().map(node_message).collect();
-    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 1_200, preserve_conversation: false, ..Default::default() })
+    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 1_200, preserve_conversation: true, ..Default::default() })
         .await
         .expect("a wide latest group must compact in any window");
     assert!(out.tool_tokens <= out.tool_budget, "{} tokens", out.tool_tokens);
-    assert_eq!(out.retained_groups, 1);
     assert!(out.messages.iter().all(|m| m.tool_calls().is_empty() && m.role() != mixdog_core_api::domain::provider::Role::Tool));
     let reminder = out.messages.iter().map(|m| m.text()).find(|t| t.contains("The latest execution group")).expect("the named range");
     assert!(!out.messages.iter().any(|m| m.text().contains("archived without interpretation")), "one notice only");
@@ -442,9 +440,8 @@ async fn another_providers_replay_is_left_as_recorded() {
     .iter()
     .map(node_message)
     .collect();
-    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 200_000, preserve_conversation: false, ..Default::default() })
-        .await
-        .expect("tail");
+    let out =
+        build_execution_tail(&ctx, &messages, &TailOptions { context_window: 200_000, preserve_conversation: true, ..Default::default() }).await.expect("tail");
     assert_eq!(out.messages.len(), 3, "no ack was added");
     assert_eq!(out.messages[1].message.provider_replay().len(), 1, "the recorded function-call parts stay");
 }
@@ -465,11 +462,14 @@ async fn rebind_ack_on_widened_budget_is_counted_before_fitting() {
         tail: TailContext { meter: &meter, rows: &Rows, archive: &archive, redactor: &compact_support::NoRedaction, preview: true },
         attachments: &NoAttachments,
     };
-    let handoff = "summary ".repeat(2_000);
     let options = FreshOptions {
         max_budget_tokens: 100_000,
         context_window: 40_000,
-        handoff_text: handoff.clone(),
+        beside: Some(mixdog_agent::compact::fresh::Beside {
+            kept: mixdog_agent::compact::kept::Kept { note: "summary ".repeat(2_000), ..Default::default() },
+            results: 10,
+            ..Default::default()
+        }),
         active_turn: true,
         force: true,
         ..Default::default()
@@ -512,7 +512,11 @@ async fn reconciled_dedup_stub_growth_is_counted_before_fitting() {
     let options = FreshOptions {
         max_budget_tokens: 100_000,
         context_window: 8_000,
-        handoff_text: "summary ".repeat(2_000),
+        beside: Some(mixdog_agent::compact::fresh::Beside {
+            kept: mixdog_agent::compact::kept::Kept { note: "summary ".repeat(2_000), ..Default::default() },
+            results: 1,
+            ..Default::default()
+        }),
         active_turn: true,
         force: true,
         ..Default::default()
@@ -564,7 +568,7 @@ async fn a_skill_the_newest_step_loaded_stays_whole_within_the_budget() {
 
 /// Regression: when the tool-history budget is tight, older groups that do not fit verbatim are omitted
 /// instead of turned into hollow stubs, and the latest group archives only the oversized outlier(s) so
-/// its other recent reads stay verbatim; an older read is cut, never a stub; archived stubs never invite re-reading.
+/// its other recent reads stay verbatim; archived stubs never invite re-reading.
 #[tokio::test]
 async fn execution_tail_keeps_recent_reads_verbatim_skips_older_stubs_and_never_invites_reread() {
     use mixdog_agent::compact::execution_tail::{TailOptions, build_execution_tail};
@@ -602,14 +606,13 @@ async fn execution_tail_keeps_recent_reads_verbatim_skips_older_stubs_and_never_
 
     // Context window 40_000 -> tool-history budget ~4,000 tokens: fits recovery + archived big1 + verbatim rec1,
     // but neither huge_read whole nor old_read whole.
-    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: false, ..Default::default() })
+    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: true, ..Default::default() })
         .await
         .expect("tail builds");
-    assert_eq!((out.retained_groups, out.omitted_groups), (2, 0));
+    assert_eq!(out.omitted_groups, 1);
 
     let tool_rows: Vec<(&str, String)> = out.messages.iter().filter_map(|m| m.tool_call_id().map(|id| (id, m.text()))).collect();
-    let (_, old_text) = tool_rows.iter().find(|(id, _)| *id == "old1").expect("old1 retained");
-    assert!(old_text.starts_with("[File content left out") && old_text.contains("line 3 of archive "), "a line names where it is: {old_text}");
+    assert!(tool_rows.iter().all(|(id, _)| *id != "old1"), "an older group that does not fit leaves whole");
     let (_, big_text) = tool_rows.iter().find(|(id, _)| *id == "big1").expect("big1 retained as stub");
     assert!(big_text.contains("archived without interpretation"), "the outlier is the one result archived: {big_text}");
     let (_, rec_text) = tool_rows.iter().find(|(id, _)| *id == "rec1").expect("rec1 retained verbatim");

@@ -4434,7 +4434,9 @@ impl SessionActor {
                 {
                     run.last_model = Some(row.clone());
                 }
-                let entry = self.accept_record_with_final(record, Class::Normal, display, Vec::new(), vec![Effect::ItemAck(ack)], turn_final);
+                let mut effects = producer::transcribed(&record);
+                effects.push(Effect::ItemAck(ack));
+                let entry = self.accept_record_with_final(record, Class::Normal, display, Vec::new(), effects, turn_final);
                 if let Some(call) = drafted {
                     self.draft_results.insert(entry, (turn.as_str().to_owned(), call));
                 }

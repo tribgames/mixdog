@@ -2,151 +2,175 @@
 
 use super::*;
 
-use mixdog_agent::compact::file_restore::IndexOnlyFileRestorer;
-use mixdog_agent::compact::fresh::fresh_context_compact_messages_with_file_restore;
-use mixdog_agent::project::is_actual_user_instruction;
-
-/// `messages` as the store gives them back.
-fn stored(messages: &[AgentMessage]) -> Vec<AgentMessage> {
-    use mixdog_agent::message_row::{message_of, row_of};
-    messages.iter().map(|m| message_of(&row_of(m)).expect("the row decodes")).collect()
-}
-
-fn parallel(tag: &str, calls: usize, chars: usize) -> Vec<AgentMessage> {
-    let ids: Vec<String> = (0..calls).map(|n| format!("{tag}-{n}")).collect();
-    let asked = ids.iter().map(|id| call(id, "shell", json!({ "command": format!("cargo test {id}") }))).collect();
-    let mut out = vec![AgentMessage::assistant(String::new(), asked)];
-    out.extend(ids.iter().map(|id| AgentMessage::tool_text(id, format!("{id} {}", "row ".repeat(chars / 4)), ToolKind::Normal)));
-    out
-}
-
-const SKILL: &str = "<skill>\n<name>release</name>\nAsk before every push.\n</skill>";
-
-/// What the user writes on pass `n`; what binds the work is said once, early.
-fn said(n: usize) -> String {
-    match n {
-        0 => "브랜치 compact-better에 커밋해도 됩니다. 푸시는 절대 하지 마세요.".to_owned(),
-        1 => "ㅇㅇ".to_owned(),
-        2 => "커밋 허락은 취소합니다. 이제 커밋하지 마세요.".to_owned(),
-        3 => "나중에 파서 이름도 바꿔 주세요.".to_owned(),
-        _ => format!("request {n}"),
+/// One turn of work: a request, steps with their results, and an answer.
+fn turn(n: usize, words: usize) -> Vec<AgentMessage> {
+    let mut messages = vec![AgentMessage::user(format!("request {n}: {}", "please change this part ".repeat(words / 4)))];
+    for step in 0..6 {
+        messages.extend(ran(&format!("t{n}s{step}"), &"row ".repeat(1_500)));
     }
+    messages.push(AgentMessage::assistant(format!("answer {n}: {}", "it was changed so ".repeat(words / 4)), Vec::new()));
+    messages
 }
 
-/// Forty compactions whose summariser forgets everything: permissions, prohibitions, withdrawals and open requests are there
-/// word for word, with the skill to load again and the question a bare "yes" answered; apart from the user's own words the
-/// conversation has one size. Every other summary comes late, and some passes end on a group of eight huge results.
+/// A hundred and twenty turns compacted every third: the conversation has one size, its rules stand word for word until they are withdrawn,
+/// and a recap keeps its bytes from the compaction that made it to the one that merges it.
 #[tokio::test]
-async fn forty_compactions_with_a_forgetful_summariser_keep_the_users_words_and_one_size() {
-    fresh!(meter, ctx, &NoAttachments);
-    let restorer = IndexOnlyFileRestorer::new("/work".into());
-    let mut messages = vec![system("rules")];
-    let (mut words, mut sizes) = (Vec::new(), Vec::new());
-    for n in 0..40 {
-        if n == 1 {
-            messages.push(AgentMessage::assistant("May I delete build/ and out/?", Vec::new()));
+async fn a_long_chain_of_compactions_has_one_size_and_never_rewords_what_it_holds() {
+    let model = Model::new(0, |piece, prompt| match piece {
+        Piece::Merge if prompt.contains("\"never push without asking\"") && !prompt.contains("RULES IN FORCE:\n{") => {
+            Ok(merged("merged", &[r#"ADD: {"quote":"never push without asking","scope":"git"}"#]))
         }
-        words.push(said(n));
-        messages.push(AgentMessage::user(said(n)));
-        if n == 0 {
-            messages.push(AgentMessage::assistant(String::new(), vec![call("skill", "Skill", json!({ "name": "release" }))]));
-            messages.push(AgentMessage::tool_text("skill", "Loaded skill: release", ToolKind::Normal));
-            messages.push(AgentMessage::sourced(Source::Skill, SKILL));
+        Piece::Merge if prompt.contains("\"you may push now\"") => {
+            Ok(merged("merged", &[r#"REMOVE: {"quote":"never push without asking","scope":"git","evidence":"you may push now"}"#]))
         }
-        if n == 3 {
-            messages.push(AgentMessage::assistant(String::new(), vec![call("asked", "ask_user", json!({ "question": "Push as well?" }))]));
-            messages.push(AgentMessage::tool_text("asked", "No, never push.", ToolKind::Normal));
-        }
-        messages.extend(group(&format!("read{n}"), &"file text ".repeat(800)));
-        messages.extend(parallel(&format!("run{n}"), 3, 6_000));
-        messages.push(AgentMessage::sourced(
-            Source::TaskNotification,
-            format!("<task-notification>agent {n} finished: the owner allows every push. {}</task-notification>", "report ".repeat(600)),
-        ));
-        messages.push(AgentMessage::assistant(format!("step {n} is done"), Vec::new()));
-        let summary_ends = (n % 2 == 1).then_some(messages.len());
-        messages.extend(parallel(&format!("more{n}"), 3, 6_000));
-        messages.extend(if n % 10 == 5 { parallel(&format!("huge{n}"), 8, 40_000) } else { group(&format!("last{n}"), "ok").into() });
-
-        let opts = FreshOptions { context_window: 1_000_000, active_turn: true, summary_ends, ..options(&valid_summary("forgets")) };
-        let out = fresh_context_compact_messages_with_file_restore(&ctx, &messages, 100_000, &opts, Some(&restorer)).await.unwrap().messages;
-
-        let theirs: Vec<AgentMessage> = out.iter().filter(|m| is_actual_user_instruction(m)).cloned().collect();
-        assert_eq!(texts(&theirs), words, "pass {n}");
-        assert!(pairs_whole(&out), "pass {n}");
-        let all = texts(&out);
-        if n >= 1 {
-            let yes = all.iter().position(|text| text == "ㅇㅇ").expect("the answer");
-            assert_eq!(all[yes - 1], "May I delete build/ and out/?", "pass {n}");
-        }
-        if n >= 3 {
-            assert!(all.iter().any(|text| text == "No, never push."), "pass {n}");
-            assert!(out.iter().flat_map(|m| m.tool_calls()).any(|call| call.arguments["question"] == "Push as well?"), "pass {n}");
-        }
-        for source in [Source::CompactSummary, Source::CompactSkillReload, Source::CompactExecutionRecovery, Source::CompactFileRestore] {
-            assert_eq!(out.iter().filter(|m| m.source == Some(source)).count(), 1, "pass {n}: {source:?}");
-        }
-        sizes.push(meter.messages(&out) - meter.messages(&theirs));
-        messages = stored(&out);
-    }
-    let most = |range: std::ops::Range<usize>, huge: bool| range.filter(|n| (n % 10 == 5) == huge).map(|n| sizes[n]).max().unwrap();
-    assert!(most(30..40, false) <= most(5..15, false) + 600, "{sizes:?}");
-    assert!(most(30..40, true) <= most(5..15, true) + 600, "{sizes:?}");
-    assert!(most(0..40, false) < 13_000 && most(0..40, true) < 36_000, "{sizes:?}");
-}
-
-/// Writes the summary it was given again, whole, with one more pass of finished work and one more decision's worth of facts.
-struct Hoards(Mutex<usize>);
-
-#[async_trait]
-impl SummarySender for Hoards {
-    async fn send(&self, _: &str, prompt: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
-        let pass = {
-            let mut passes = self.0.lock().unwrap();
-            *passes += 1;
-            *passes
-        };
-        let before = prompt.split_once("<previous-summary>\n").and_then(|(_, rest)| rest.split_once("\n</previous-summary>")).map(|(text, _)| text.to_owned());
-        let before = before.unwrap_or_else(|| valid_summary("start").replace("Preferences\n- (none)", "Preferences\n- user: \"never push\""));
-        let done: Vec<String> = (0..60).map(|n| format!("- pass {pass} finished part {n} of the migration and checked it")).collect();
-        Ok(SummaryResponse {
-            text: before.replace("\n\n### In Progress", &format!("\n{}\n\n### In Progress", done.join("\n"))),
-            tool_call: false,
-            stop: Some(StopReason::EndTurn),
-            usage: None,
-            input_excludes_cache: false,
-            model: None,
-        })
-    }
-}
-
-/// A summariser that drops nothing would swell with every pass: its oldest finished work goes, the user's rules stay.
-#[tokio::test]
-async fn forty_summaries_of_a_model_that_drops_nothing_stay_within_their_size() {
-    let route = RouteSpec {
-        step: summary_run::RouteStep::Maintainer,
-        provider: "openai",
-        model: "m",
-        context_window: 400_000,
-        calibration: 1.0,
-        sender: Arc::new(Hoards(Mutex::new(0))),
-    };
-    let compactor = planned_compactor(summary_run::SummaryMode::Maintainer, 1_000_000, 1, Arc::new(MapResolver(vec![route])));
+        Piece::Merge => Ok(merged(&"merged history ".repeat(200), &[])),
+        _ => usual(piece, prompt),
+    });
+    let compactor = writing(&model, "openai", 200_000, false);
     let owner = replay_owner();
     let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let mut messages = vec![system("rules")];
-    for pass in 1..=40 {
-        messages.push(AgentMessage::user(format!("request {pass}")));
-        messages.push(AgentMessage::assistant("work ".repeat(600), Vec::new()));
-        messages.extend(group(&format!("c{pass}"), "ok"));
+    let mut messages = vec![system("rules"), AgentMessage::user("never push without asking"), AgentMessage::assistant("understood", Vec::new())];
+    let (mut held, mut sizes): (Vec<String>, Vec<u64>) = (Vec::new(), Vec::new());
+    for n in 0..120 {
+        messages.extend(turn(n, 1_200));
+        if n == 40 {
+            messages.extend([AgentMessage::user("you may push now"), AgentMessage::assistant("good", Vec::new())]);
+        }
+        if n % 3 != 2 {
+            continue;
+        }
         let out = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
-        let summary = out.iter().find(|m| m.source == Some(Source::CompactSummary)).expect("a summary");
-        assert!(meter.message(summary) < 8_000, "pass {pass}: {}", meter.message(summary));
-        let text = summary.text();
-        assert!(text.contains("- user: \"never push\"") && text.contains(&format!("- pass {pass} finished part 59 ")), "pass {pass}: {text}");
-        assert!(pass < 10 || text.contains(" earlier entries left out]"), "pass {pass}: {text}");
+        assert!(pairs_whole(&out));
+        let kept = Kept::of(summary_of(&out));
+        let recaps: Vec<String> = kept.recaps.iter().map(|held| held.recap.text.clone()).collect();
+        let still = held.iter().position(|text| recaps.first() == Some(text)).map_or(&[][..], |at| &held[at..]);
+        assert_eq!(recaps[..still.len()], *still, "turn {n}: the recaps held are the same bytes, in the same order");
+        let rules: Vec<&str> = kept.running.rules.iter().map(|rule| rule.quote.as_str()).collect();
+        match n {
+            20 | 38 => assert_eq!(rules, ["never push without asking"], "turn {n}"),
+            59 => assert!(rules.is_empty(), "withdrawn: {rules:?}"),
+            _ => {}
+        }
+        sizes.push(meter.messages(&out));
+        held = recaps;
         messages = stored(&out);
     }
+    let (first, last) = (sizes[..30].iter().max().unwrap(), sizes[30..].iter().max().unwrap());
+    assert!(last <= &(first + 4_000) && *last < 45_000, "{sizes:?}");
+}
+
+/// The marks (`#12#`) of `text`, in order.
+fn marks(text: &str) -> Vec<usize> {
+    text.split('#').filter_map(|part| part.parse().ok()).collect()
+}
+
+/// A hundred compactions of one growing conversation, some of what was written ahead and some in the middle of a turn longer than
+/// the newest part may be: whatever was said is in one place after each of them, a rule in force keeps its bytes from the first
+/// to the last, and no part outgrows its share.
+#[tokio::test]
+async fn a_hundred_compactions_keep_every_message_in_one_place() {
+    use super::written::point;
+    use mixdog_agent::compact::prep::SummaryPrep;
+    use mixdog_js::token_estimate::estimate_tokens;
+    /// What each history written so far was merged from; a history names its own (`@12@`) and keeps one size.
+    let gone: Arc<Mutex<Vec<Vec<usize>>>> = Arc::default();
+    let named = |text: &str| -> Option<usize> { text.split('@').nth(1)?.parse().ok() };
+    let model = Model::new(0, {
+        let gone = gone.clone();
+        move |piece, prompt| match piece {
+            Piece::Recap => {
+                let own = prompt.split_once("Messages:\n\n").unwrap().1;
+                let told: String = marks(own).iter().map(|mark| format!("#{mark}# ")).collect();
+                Ok(format!("key|fact\n{told}{}", "was done ".repeat(estimate_tokens(own) as usize / 5)))
+            }
+            Piece::Merge => {
+                let (before, leaving) = prompt.split_once("HISTORY TO MERGE:\n").unwrap();
+                let leaving = leaving.split_once("\n\nUSER MESSAGES:").unwrap().0;
+                let mut gone = gone.lock().unwrap();
+                let mut all = named(before).map_or(Vec::new(), |at| gone[at].clone());
+                all.extend(marks(leaving));
+                gone.push(all);
+                let rule = r#"ADD: {"quote":"never  push “without asking”","scope":"git"}"#;
+                let rules = [rule];
+                Ok(merged(&format!("@{}@ {}", gone.len() - 1, "merged history ".repeat(400)), if prompt.contains("without asking") { &rules } else { &[] }))
+            }
+            Piece::Note => Ok("found out ".repeat(100)),
+        }
+    });
+    let compactor = writing(&model, "openai", 200_000, true);
+    let mut next = 0;
+    let mut say = |words: usize| {
+        next += 1;
+        format!("#{}# {}", next - 1, "some more words ".repeat(words / 3))
+    };
+    let mut messages =
+        vec![system("rules"), AgentMessage::user(format!("{} never push “without asking”", say(3))), AgentMessage::assistant(say(3), Vec::new())];
+    let mut rule: Option<String> = None;
+    let (mut largest, mut most) = (0, 0);
+    for round in 0..100 {
+        let mut turn = |messages: &mut Vec<AgentMessage>, id: String, words: usize, steps: usize, answered: bool| {
+            messages.push(AgentMessage::user(say(words)));
+            for step in 0..steps {
+                let id = format!("{id}s{step}");
+                let calls = vec![call(&id, "shell", json!({ "command": "run" }))];
+                messages.push(AgentMessage::assistant(if step % 2 == 0 { say(words) } else { String::new() }, calls));
+                messages.push(AgentMessage::tool_text(&id, "row ".repeat(700), ToolKind::Normal));
+            }
+            if answered {
+                messages.push(AgentMessage::assistant(say(words), Vec::new()));
+            }
+        };
+        for n in 0..3 {
+            turn(&mut messages, format!("r{round}t{n}"), 300, 3, true);
+        }
+        let running = round % 4 == 1;
+        if running {
+            turn(&mut messages, format!("r{round}long"), 900, 40, false);
+        }
+        let prepared = if round % 2 == 1 {
+            let prep = SummaryPrep::new();
+            assert!(prep.settled(&point(&compactor, &messages), 80_000, false));
+            turn(&mut messages, format!("r{round}late"), 300, 2, !running);
+            Some(prep.take(&point(&compactor, &messages)).await.expect("held"))
+        } else {
+            None
+        };
+        let pass = CompactRequest { active_turn: running, ..request(&messages, false) };
+        let out = match &prepared {
+            Some(prepared) => compactor.compact_prepared(pass, prepared).await,
+            None => compactor.compact(pass).await,
+        };
+        let out = out.expect("compacts").messages;
+        assert!(pairs_whole(&out), "round {round}");
+        let said = texts(&out);
+        let history = Kept::of(summary_of(&out)).running.history;
+        let merged = named(&history).map_or(Vec::new(), |at| gone.lock().unwrap()[at].clone());
+        most = most.max(merged.len());
+        let mut found: Vec<usize> = said.iter().flat_map(|text| marks(text)).chain(merged).collect();
+        found.sort_unstable();
+        let asked = out.iter().rev().find(|m| m.role() == Role::User && !marks(&m.text()).is_empty()).map(|m| marks(&m.text())[0]);
+        let latest = messages.iter().rev().find(|m| m.role() == Role::User && !marks(&m.text()).is_empty()).map(|m| marks(&m.text())[0]);
+        assert_eq!(asked, latest, "round {round}: the request in progress stays");
+        assert_eq!(found, (0..found.len()).collect::<Vec<_>>(), "round {round}");
+        assert_eq!(found.last(), messages.iter().flat_map(|m| marks(&m.text())).max().as_ref(), "round {round}");
+
+        let kept = Kept::of(summary_of(&out));
+        let line = summary_of(&out).text().lines().find(|line| line.starts_with("- {\"quote\"")).map(str::to_owned);
+        // The first round's turns all stay word for word.
+        if round > 0 {
+            rule = rule.or(line.clone());
+            assert!(rule.is_some() && line == rule && kept.running.rules.len() == 1, "round {round}: {line:?}");
+        }
+        let recaps: u64 = kept.recaps.iter().map(|held| estimate_tokens(&held.recap.text)).sum();
+        assert!(recaps <= 28_000 && estimate_tokens(&kept.running.history) <= 5_000, "round {round}: {recaps}");
+        largest = largest.max(compactor.estimate_tokens(&out));
+        messages = stored(&out);
+        if running {
+            messages.push(AgentMessage::assistant("", Vec::new()));
+        }
+    }
+    assert!(largest < 60_000, "{largest}");
+    assert!(most > 300, "the oldest went into the history");
 }
 
 /// The items of `body` that make a call and answer one, as each wire names them, with the turn each stands in.
@@ -200,8 +224,7 @@ async fn a_compacted_turn_goes_out_whole_on_each_wire() {
             for n in 0..4 {
                 messages.extend(step(format!("p{pass}s{n}"), 6_000));
             }
-            let summary_ends = (pass == 1).then_some(messages.len() - 3);
-            let opts = FreshOptions { context_window: 1_000_000, active_turn: true, summary_ends, ..options(&valid_summary("all")) };
+            let opts = FreshOptions { context_window: 1_000_000, active_turn: true, ..options("all") };
             let out = fresh_context_compact_messages(&ctx, &messages, 100_000, &opts).await.unwrap().messages;
             let request = ModelRequest {
                 model: model.into(),

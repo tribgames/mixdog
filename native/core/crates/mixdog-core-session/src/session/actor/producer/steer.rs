@@ -1022,7 +1022,8 @@ impl SessionActor {
             {
                 run.last_model = Some(row.clone());
             }
-            self.accept_record(record, Class::Normal, display, Vec::new(), Vec::new());
+            let effects = transcribed(&record);
+            self.accept_record(record, Class::Normal, display, Vec::new(), effects);
             if is_assistant && self.active(turn) {
                 self.withdraw_live_tool_calls(turn);
             }

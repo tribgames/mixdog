@@ -56,12 +56,17 @@ fn role_tag(role: &str) -> String {
     }
 }
 
+/// A recap's note on the one line its entry's `#id` ends ([`super::format_fan_out_output`]).
+fn one_line(text: &str) -> String {
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 fn event_mark(row: &Row, enabled: bool) -> String {
     if !enabled {
         return String::new();
     }
     let element = clean_memory_text(row.historical_root_element.as_deref().unwrap_or_default());
-    let summary = clean_memory_text(row.historical_root_summary.as_deref().unwrap_or_default());
+    let summary = one_line(&clean_memory_text(row.historical_root_summary.as_deref().unwrap_or_default()));
     if element.is_empty() && summary.is_empty() {
         return String::new();
     }
@@ -70,7 +75,7 @@ fn event_mark(row: &Row, enabled: bool) -> String {
 }
 
 fn standalone_body(row: &Row, preserve_source: bool) -> String {
-    let (element, summary) = (row.element(), row.summary());
+    let (element, summary) = (row.element(), one_line(row.summary()));
     if !element.is_empty() || !summary.is_empty() {
         let tail = if summary.is_empty() { String::new() } else { format!(" — {summary}") };
         return format!("{element}{tail}");
@@ -430,4 +435,22 @@ pub fn render_session_grouped_lines(clock: &Clock, rows: &[Row], session_meta: &
         parts.push(render_session_block(clock, sid, group, meta, options));
     }
     parts.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sections of a search for several things are told apart line by line: a recap of several lines is one of them.
+    #[test]
+    fn a_recap_of_several_lines_is_shown_once_across_the_queries_that_find_it() {
+        let clock = Clock { now_ms: 1_700_000_000_000, zone: chrono_tz::UTC };
+        let recap = Row { id: 7, is_root: 1, element: Some("release".into()), summary: Some("It was allowed.\n\nIt went out.\n".into()), ..Row::default() };
+        let member =
+            Row { id: 8, content: Some("push it".into()), role: Some("user".into()), historical_root_summary: Some("One.\nTwo.".into()), ..Row::default() };
+        let text = render_entry_lines(&clock, &[recap, member], &RenderOptions::default());
+        let shown = super::super::format_fan_out_output(&[("a".into(), text.clone()), ("b".into(), text)], 2, None);
+        assert_eq!((shown.matches("It was allowed. It went out.").count(), shown.matches("One. Two.").count()), (1, 1), "{shown}");
+        assert!(shown.ends_with("[b]\n#7 (see [a])\n#8 (see [a])"), "{shown}");
+    }
 }

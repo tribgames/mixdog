@@ -29,7 +29,6 @@ use mixdog_core_run::run_host::progress::StreamKind;
 use mixdog_core_session::session::ItemCommit;
 use mixdog_core_session::session::run::RunError;
 use mixdog_core_session::session::run::new_item_id;
-use mixdog_core_session::session::transcript_writer::TurnTranscript;
 use mixdog_protocol::ApprovalRemember;
 use mixdog_protocol::ApprovalResolution;
 use mixdog_protocol::ItemId;

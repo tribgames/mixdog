@@ -1604,7 +1604,7 @@ async fn a_persons_steer_into_another_sessions_turn_makes_its_work_the_users() {
 
 /// A message typed while a turn runs reaches the transcript memory watches, however the run takes it: absorbed by the
 /// agent's own loop, or drained for an outside agent, with or without a picture, typed or routed by a room, at the
-/// time it was sent; a task's end taken with it does not.
+/// time it was sent, and so does the reply stored after it; a task's end taken with it does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_message_typed_into_a_running_turn_reaches_the_watched_transcript() {
     use super::super::run::{DrainRequest, DrainStage, ItemCommit, Priority};
@@ -1664,6 +1664,15 @@ async fn a_message_typed_into_a_running_turn_reaches_the_watched_transcript() {
                     let queued = permit.queue_commit(rows).await.expect("queue the steer");
                     run.port.saved(queued).await.expect("steer durable");
                 }
+                let reply = ItemCommit {
+                    iid: mixdog_core_api::ids::ItemId::from("itm_reply"),
+                    role: Some("assistant".into()),
+                    model: true,
+                    visible: true,
+                    body: json!({ "role": "assistant", "content": "the reply" }),
+                    prompt: None,
+                };
+                run.port.commit_item(reply).await.expect("reply durable");
                 RunOutcome::Completed(Default::default())
             })
         }));
@@ -1680,8 +1689,8 @@ async fn a_message_typed_into_a_running_turn_reaches_the_watched_transcript() {
         let handle = start_with_session(&directory, json!({ "cwd": cwd })).await;
         // The run's own prompt opens the transcript; the scripted run writes none of it.
         let header = serde_json::Map::from_iter([("cwd".to_owned(), json!(cwd))]).into_iter().collect();
-        let opened = transcripts.turn(handle.id.as_str(), &header, &[]).expect("the turn's writer");
-        opened.user(&json!("opening prompt"));
+        let opened = transcripts.turn(handle.id.as_str(), &header, &[], &[]).expect("the turn's writer");
+        opened.row(json!({ "role": "user", "content": "opening prompt" }));
         turn(&handle, "opening prompt", "op-1").await;
         let sent = mixdog_agent::agent_tool::stamp::iso_from_ms(rig.clock.0.load(std::sync::atomic::Ordering::SeqCst) as i64);
         if way == "routed" {
@@ -1700,7 +1709,8 @@ async fn a_message_typed_into_a_running_turn_reaches_the_watched_transcript() {
         let path = home.path().join("projects").join(crate::session::purge::project_slug(&cwd)).join(format!("{}.jsonl", handle.id.as_str()));
         let lines: Vec<Value> = std::fs::read_to_string(path).expect("the transcript").lines().map(|line| serde_json::from_str(line).expect("json")).collect();
         let texts: Vec<&str> = lines.iter().filter_map(|line| line["message"]["content"][0]["text"].as_str()).collect();
-        assert_eq!(texts, ["opening prompt", words], "{way}");
+        assert_eq!(texts, ["opening prompt", words, "the reply"], "{way}");
+        assert!(lines[1]["itemId"].is_string() && lines[2]["itemId"] == "itm_reply", "each line names its stored item");
         assert_eq!(lines[1]["timestamp"], json!(sent), "{way}");
         directory.shutdown().await;
     }

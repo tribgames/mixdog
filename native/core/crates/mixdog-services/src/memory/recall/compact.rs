@@ -5,12 +5,8 @@
 use mixdog_js::js_trim;
 use std::collections::{HashMap, HashSet};
 
-use serde_json::json;
-use sha2::{Digest, Sha256};
-
+use crate::memory::cycles::quality::provenance;
 use crate::memory::recall::row::{Row, compare_newest_first};
-
-const CHUNK_QUALITY_VERSION: i64 = 1;
 
 fn turn(row: &Row) -> i64 {
     i64::from(row.source_turn.unwrap_or(0))
@@ -75,19 +71,6 @@ fn compression(estimate: &dyn Fn(&str) -> u64, summary: &str, members: &[Row]) -
     Compression { shorter: summary_tokens > 0 && summary_tokens < source }
 }
 
-fn sha256_hex(text: &str) -> String {
-    Sha256::digest(text.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn source_hash_and_ids(members: &[Row]) -> (String, Vec<String>) {
-    let mut sorted: Vec<&Row> = members.iter().collect();
-    sorted.sort_by_key(|m| m.id);
-    let canonical: Vec<_> = sorted.iter().map(|m| json!([m.id.to_string(), m.session_id, m.ts.to_string(), m.role, m.content()])).collect();
-    let mut ids: Vec<String> = members.iter().map(|m| m.id.to_string()).collect();
-    ids.sort();
-    (sha256_hex(&serde_json::Value::Array(canonical).to_string()), ids)
-}
-
 /// Whether an episode's summary is a usable stand-in for its member turns.
 pub fn chunk_quality_usable(root: &Row, estimate: &dyn Fn(&str) -> u64) -> bool {
     let members = root.member_list();
@@ -105,13 +88,8 @@ pub fn chunk_quality_usable(root: &Row, estimate: &dyn Fn(&str) -> u64) -> bool 
     }
     let Some(quality) = &root.chunk_quality else { return true };
     let verified = matches!(quality["verification"].as_str(), Some("structural" | "source-comparison"));
-    if quality["version"].as_i64() != Some(CHUNK_QUALITY_VERSION) || !verified {
-        return false;
-    }
-    let (source_hash, member_ids) = source_hash_and_ids(members);
-    quality["sourceHash"].as_str() == Some(source_hash.as_str())
-        && quality["memberIds"] == json!(member_ids)
-        && quality["summaryHash"].as_str() == Some(sha256_hex(js_trim(root.summary())).as_str())
+    let expected = provenance(root.summary(), members.iter().map(|m| (m.id, m.session_id.as_deref(), m.ts, m.role.as_deref(), m.content())).collect());
+    verified && ["version", "memberIds", "sourceHash", "summaryHash"].iter().all(|key| quality[key] == expected[key])
 }
 
 /// One complete compact projection of a session, newest first.

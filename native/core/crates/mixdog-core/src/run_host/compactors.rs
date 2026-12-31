@@ -3,16 +3,18 @@
 //! (`SessionFork`) and the route resolver (`SummaryRoutes`) from the run's own rows, archive and
 //! blobs plus what the session side supplies ([`CompactionWorld`]).
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_agent::boundary::CompactSettings;
-use mixdog_agent::compact::compactor::{FreshCompactor, FreshParts, HandoffSource, PlannedHandoff, SessionCompactor, TriggerSeams};
+use mixdog_agent::compact::compactor::{FreshCompactor, FreshParts, HandoffSource, ItemIds, PlannedHandoff, SessionCompactor, TriggerSeams};
 use mixdog_agent::compact::dropped::Redactor;
 use mixdog_agent::compact::estimate::MediaMeter;
 use mixdog_agent::compact::file_restore::{DiskFileRestorer, FileRestorer, IndexOnlyFileRestorer, SessionReads};
 use mixdog_agent::compact::fresh::AttachmentSeam;
+use mixdog_agent::compact::recap::RecapStore;
 use mixdog_agent::compact::summary_run::SummaryMode;
 use mixdog_agent::compact::triggers::ToolMediaMeter;
 use mixdog_agent::env::{Clock, Compactor};
@@ -28,6 +30,7 @@ use mixdog_agent::message::AgentMessage;
 use super::assemble::CompactorInput;
 use super::attachment_placement::ReadAccess;
 use super::attachment_reference::ReferencedMedia;
+use super::compose_parts::LateDirectory;
 use super::host_seams::CompactorSource;
 use super::message_row::{message_of, row_of};
 use super::summary_routes::{ForkSender, SavedRequest, SessionFork, SummaryHost, SummaryRoutes};
@@ -106,11 +109,31 @@ pub struct SessionCompactors {
     clock: Arc<dyn Clock>,
     skills: Option<(Arc<mixdog_mcp::skill_catalog::SkillCatalog>, Arc<super::skill_session::HeaderSkillArm>)>,
     file_restore: Option<FileRestore>,
+    recaps: Option<RecapStores>,
+    items: Option<Arc<LateDirectory>>,
 }
+
+/// The items of one conversation as its store holds them.
+struct ThreadItems {
+    directory: Arc<LateDirectory>,
+    thread: ThreadId,
+}
+
+#[async_trait]
+impl ItemIds for ThreadItems {
+    async fn item_ids(&self) -> HashMap<String, String> {
+        let Some(directory) = self.directory.directory() else { return HashMap::new() };
+        let rows = directory.model_context(&self.thread).read().await.unwrap_or_default();
+        rows.iter().filter_map(|(item, row)| Some((message_of(row).ok()?.message_id?, item.as_str().to_owned()))).collect()
+    }
+}
+
+/// The memory's recaps of a conversation (its id and folder).
+pub type RecapStores = Arc<dyn Fn(&str, &str) -> Option<Arc<dyn RecapStore>> + Send + Sync>;
 
 impl SessionCompactors {
     pub fn new(world: Arc<dyn CompactionWorld>, clock: Arc<dyn Clock>) -> Self {
-        Self { world, clock, skills: None, file_restore: None }
+        Self { world, clock, skills: None, file_restore: None, recaps: None, items: None }
     }
 
     pub fn with_skills(mut self, catalog: Arc<mixdog_mcp::skill_catalog::SkillCatalog>, arm: Arc<super::skill_session::HeaderSkillArm>) -> Self {
@@ -121,6 +144,25 @@ impl SessionCompactors {
     pub fn with_file_restore(mut self, restore: FileRestore) -> Self {
         self.file_restore = Some(restore);
         self
+    }
+
+    pub fn with_recaps(mut self, recaps: RecapStores) -> Self {
+        self.recaps = Some(recaps);
+        self
+    }
+
+    pub fn with_items(mut self, directory: Arc<LateDirectory>) -> Self {
+        self.items = Some(directory);
+        self
+    }
+
+    /// `None` where memory is off, for the app or this conversation, and for a sub-agent's, which memory does not take.
+    fn recaps(&self, thread: &ThreadId, header: &Header) -> Option<Arc<dyn RecapStore>> {
+        if mixdog_core_session::session::session_options::memory_ingest_off(header) || mixdog_store::agent_mode::is_agent_owner(header) {
+            return None;
+        }
+        let stores = self.recaps.as_ref()?;
+        stores(thread.as_str(), &super::resume_tools::header_cwd(header).to_string_lossy())
     }
 }
 
@@ -172,6 +214,8 @@ impl SessionCompactors {
             attachments: facts.attachments,
             redactor: facts.redactor,
             blobs: input.blobs,
+            recaps: self.recaps(thread, header),
+            ids: self.items.as_ref().map(|directory| Arc::new(ThreadItems { directory: directory.clone(), thread: thread.clone() }) as Arc<dyn ItemIds>),
             skills: self.skills.as_ref().map(|(catalog, arm)| {
                 Arc::new(super::skill_session::CompactionSkills {
                     catalog: catalog.clone(),

@@ -206,7 +206,6 @@ impl Reply<'_> {
             session: self.session.clone(),
             coordinate_space: computer_coordinate_space(self.session, &self.context.model),
             attachments: self.context.attachments.clone(),
-            cwd: self.cwd.clone(),
             stop: self.stop.clone(),
             taken_over: self.taken_over.clone(),
             release: self.release.clone(),

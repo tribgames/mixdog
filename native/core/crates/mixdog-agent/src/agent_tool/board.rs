@@ -134,9 +134,6 @@ pub struct NewJob {
     /// Blocks model-initiated `task cancel` (`AgentTasks::cancel`); internal and session-close cancels still stop it.
     pub block_task_cancel: bool,
     pub started_at_ms: Option<i64>,
-    /// The directory the work ran in (`task.input.cwd || task.meta.cwd`): its end is a command
-    /// boundary for the review (see [`JobBoard::on_command_settled`]).
-    pub cwd: Option<String>,
     /// `renderResult`: reads a structured result as its body.
     pub render: Option<RenderFn>,
 }
@@ -270,7 +267,6 @@ struct Record {
     cancel_timer: Option<TimerHandle>,
     /// The bot-chain hop of the turn that started the job; its completion returns at it (0: none).
     hop: u32,
-    cwd: Option<String>,
     terminal_reason: Option<String>,
     render: Option<RenderFn>,
     turn_stage: Option<(TurnStage, i64)>,
@@ -459,7 +455,6 @@ struct Inner {
     clock: Arc<dyn Clock>,
     notifier: Option<Arc<dyn TaskNotifier>>,
     on_change: Option<NameListener>,
-    command_settled: OnceLock<NameListener>,
     error_text: OnceLock<Arc<dyn ErrorText>>,
     workers: OnceLock<Weak<dyn Workers>>,
     report_settled: OnceLock<ReportSettled>,
@@ -522,8 +517,6 @@ impl Drop for RunGuard {
 struct Effects {
     send: Vec<Outgoing>,
     changed: Vec<String>,
-    /// Directories whose work just ended.
-    settled: Vec<String>,
     /// Durable launch provenance terminal settlements `(task_id, state, settled_at_ms)`.
     settled_provenance: Vec<(String, mixdog_core_api::work_provenance::WorkState, u64)>,
     /// The jobs whose end nobody is to be told of any more, as `(worker session, task id)`.
@@ -559,7 +552,6 @@ impl JobBoard {
                 clock,
                 notifier,
                 on_change,
-                command_settled: OnceLock::new(),
                 error_text: OnceLock::new(),
                 workers: OnceLock::new(),
                 report_settled: OnceLock::new(),
@@ -606,12 +598,6 @@ impl JobBoard {
             }
             woken.await;
         }
-    }
-
-    /// `noteCommandToolSettled(cwd)`: runs when a job that worked in a directory finishes, in
-    /// any way (its files may have changed after its turn sealed). Set once, before jobs run.
-    pub fn on_command_settled(&self, listener: NameListener) {
-        let _ = self.inner.command_settled.set(listener);
     }
 
     /// Set once, before jobs run.
@@ -677,11 +663,6 @@ impl JobBoard {
         if let Some(on_change) = &self.inner.on_change {
             for owner in &effects.changed {
                 on_change(owner);
-            }
-        }
-        if let Some(listener) = self.inner.command_settled.get() {
-            for cwd in &effects.settled {
-                listener(cwd);
             }
         }
         if !effects.settled_provenance.is_empty()
@@ -964,7 +945,6 @@ impl JobBoard {
             cancel_state: None,
             cancel_timer: None,
             hop: 0,
-            cwd: job.cwd.filter(|c| !c.is_empty()),
             terminal_reason: None,
             render: job.render,
             turn_stage: None,
@@ -1368,9 +1348,6 @@ impl JobBoard {
             task.error = Some(completion.error_notes.iter().fold(self.present(&error), |text, note| format!("{text} {note}")));
         }
         effects.changed.push(task.session_id.clone().unwrap_or_default());
-        if let Some(cwd) = task.cwd.clone() {
-            effects.settled.push(cwd);
-        }
         if !(completion.notify && self.notify_locked(task, effects)) {
             effects.reports.extend(report_of(task));
         }

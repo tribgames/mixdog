@@ -144,6 +144,24 @@ fn a_completion_card_on_a_stored_message_takes_the_marker() {
     assert_eq!(store.redact_message("owner", &start)["toolMeta"], serde_json::json!({ "code": "shell-report", "card": { "label": "echo [redacted]" } }));
 }
 
+/// A compaction's summary holds the user's messages no merge has read yet beside its text: a value marked later leaves both.
+#[test]
+fn a_stored_summary_takes_the_marker_in_the_messages_it_still_holds() {
+    let fill = serde_json::json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": "730215" } } });
+    let store = SensitiveStore::default();
+    store.remember("owner", &[fill]);
+    let message = serde_json::json!({
+        "role": "user",
+        "content": "head\n\n<recap>\nUSER: use 730215\n</recap>",
+        "meta": { "source": "compact-summary", "compactState": { "version": 2, "recaps": [
+            { "first": "a", "last": "b", "element": "code 730215", "category": "fact", "bytes": 16, "unread": [{ "id": "a", "text": "use 730215", "at": 5 }] },
+        ] } },
+    });
+    let stored = store.redact_message("owner", &message);
+    assert!(!stored.to_string().contains("730215"), "{stored}");
+    assert_eq!(stored["meta"]["compactState"]["recaps"][0]["unread"], serde_json::json!([{ "id": "a", "text": "use [redacted]", "at": 5 }]));
+}
+
 #[test]
 fn a_stored_message_redacts_the_arguments_of_its_tool_calls_and_keeps_the_others() {
     let fill = serde_json::json!({ "name": "browser", "arguments": { "action": "fill", "input": { "sensitive": true, "text": "730215" } } });

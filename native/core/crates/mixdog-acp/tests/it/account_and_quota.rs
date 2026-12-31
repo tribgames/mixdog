@@ -62,7 +62,6 @@ async fn drive_quota_turn(
         surface: Arc::new(surface.clone()),
         cancel: CancellationToken::new(),
         progress: None,
-        transcript: None,
         calls: None,
         conversation: turns.clone(),
         attachments: turns,

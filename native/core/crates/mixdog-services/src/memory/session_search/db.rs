@@ -335,12 +335,7 @@ impl SessionSearchDb {
     }
 
     pub(crate) async fn record_backfill_stamp(&self, session_id: &str, stamp: &str) -> Result<()> {
-        transaction(&self.db, async |tx| {
-            tx.batch_execute("SET LOCAL lock_timeout = 0").await?;
-            tx.execute(RECORD_STAMP, &[&session_id, &stamp]).await?;
-            Ok(())
-        })
-        .await
+        self.waiting(RECORD_STAMP, &[&session_id, &stamp]).await.map(drop)
     }
 
     /// The best-matching message of each session, strongest sessions first.

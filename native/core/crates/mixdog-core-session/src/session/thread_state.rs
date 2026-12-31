@@ -414,6 +414,15 @@ impl ThreadMessages for SessionThreads {
         Ok(value.get("messages").and_then(Value::as_array).cloned().unwrap_or_default())
     }
 
+    async fn stored_messages(&self, thread: &ThreadId) -> Result<Vec<Value>, PortError> {
+        let ctx = CallContext::internal("ports");
+        let (handle, opened_cold) = self.directory.open_for_record(thread, &ctx).await.map_err(port_error)?;
+        let hold = RecordHold::new(handle, opened_cold);
+        let result = hold.handle.model_rows(None).await.map_err(port_error);
+        hold.finish(&self.directory).await;
+        Ok(result?.into_iter().map(|(iid, message)| mixdog_services::memory::ingest_shape::with_item_id(message, &iid)).collect())
+    }
+
     async fn messages_until(&self, thread: &ThreadId, wanted: &(dyn for<'v> Fn(&'v Value) -> bool + Sync)) -> Result<Vec<Value>, PortError> {
         let ctx = CallContext::internal("ports");
         let (handle, opened_cold) = self.directory.open_for_record(thread, &ctx).await.map_err(port_error)?;

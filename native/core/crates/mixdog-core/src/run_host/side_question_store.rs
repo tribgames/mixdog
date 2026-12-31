@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
-use mixdog_agent::compact::sizes::CompactSizes;
 use mixdog_agent::compact::summary_run::{SummaryFailure, SummaryResponse, SummaryRoute};
 use mixdog_agent::env::Clock;
 use mixdog_agent::fork::{forked_request_stubbed, send_forked};
@@ -62,7 +61,6 @@ impl Entry {
                 identity: identity.as_ref().clone(),
                 store: store.clone(),
                 reply: self.reply.clone(),
-                summary_tokens: CompactSizes::of(!self.askable).summary,
             }),
         }
     }
@@ -76,7 +74,6 @@ struct StoredFork {
     identity: StoredIdentity,
     store: Arc<dyn WarmStore>,
     reply: Option<ModelResponse>,
-    summary_tokens: u64,
 }
 
 #[async_trait]
@@ -89,7 +86,6 @@ impl ForkSender for StoredFork {
             provider: self.provider.clone(),
             request: Arc::new(request),
             reply: Arc::new(Mutex::new(self.reply.clone())),
-            summary_tokens: self.summary_tokens,
         };
         fork.send(route, shorter).await
     }
@@ -165,6 +161,8 @@ pub struct SideQuestionStore {
     ended: std::sync::OnceLock<SideEndHook>,
     /// Each session's background summary, held across its turns.
     preps: Mutex<HashMap<String, Arc<mixdog_agent::compact::prep::SummaryPrep>>>,
+    /// Those of threads let go whose last requests have not ended yet: the app's end waits for what they spent.
+    ending: Mutex<Vec<Arc<mixdog_agent::compact::prep::SummaryPrep>>>,
 }
 type SideEndHook = Box<dyn Fn(&ThreadId, SideEnd) + Send + Sync>;
 
@@ -515,7 +513,26 @@ impl SideQuestionStore {
         let mut preps = self.preps();
         let kept = preps.get(thread.as_str()).is_some_and(|prep| prep.close(thread.as_str(), record));
         if !kept {
-            preps.remove(thread.as_str());
+            self.wait_out(preps.remove(thread.as_str()));
+        }
+    }
+
+    fn wait_out(&self, prep: Option<Arc<mixdog_agent::compact::prep::SummaryPrep>>) {
+        let mut ending = self.ending.lock().unwrap_or_else(PoisonError::into_inner);
+        ending.extend(prep);
+        ending.retain(|prep| prep.ending());
+    }
+
+    /// The app ends: what is written ahead of any thread, an unloaded one's too, is stopped, and what it spent is recorded when
+    /// this returns.
+    pub async fn stop_preps(&self) {
+        let preps: Vec<_> = self.preps().drain().collect();
+        for (thread, prep) in preps {
+            prep.stop(&thread).await;
+        }
+        let ending = std::mem::take(&mut *self.ending.lock().unwrap_or_else(PoisonError::into_inner));
+        for prep in ending {
+            prep.stop("").await;
         }
     }
 
@@ -527,7 +544,11 @@ impl SideQuestionStore {
                 return true;
             }
             prep.drop_idle(thread);
-            !left_behind(prep)
+            let gone = left_behind(prep);
+            if gone {
+                self.wait_out(Some(prep.clone()));
+            }
+            !gone
         });
     }
 
@@ -561,7 +582,7 @@ impl SideQuestionStore {
                 // An unloaded thread has no close still to come that would let its entry go.
                 let mut preps = self.preps();
                 if preps.get(thread.as_str()).is_some_and(left_behind) {
-                    preps.remove(thread.as_str());
+                    self.wait_out(preps.remove(thread.as_str()));
                 }
             }
             SideEnd::Detach | SideEnd::Unload => self.cancel_prep(thread, "closed"),
@@ -626,6 +647,10 @@ pub(crate) struct ForkScope {
 impl ForkScope {
     pub(crate) fn new(thread: &ThreadId, label: &str, provider: &Arc<dyn ProviderAdapter>) -> Self {
         Self { name: format!("{}#{label}:{}", thread.as_str(), uuid::Uuid::new_v4()), provider: provider.clone() }
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        &self.name
     }
 
     pub(crate) fn apply(&self, request: &mut ModelRequest) {
@@ -875,6 +900,7 @@ impl SideQuestions for SideQuestionService {
 #[cfg(test)]
 mod tests {
     use mixdog_agent::compact::summary_run::{RouteStep, SummaryCall, SummarySender};
+    use mixdog_agent::message::AgentMessage;
     use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
     use mixdog_core_api::domain::mock::{MockAttempt, MockProvider};
     use mixdog_core_api::domain::provider::{Content, Message, ModelStream, ProviderError, RequestOptions, Role, ToolCall, WireCodec};
@@ -1290,21 +1316,54 @@ mod tests {
         assert_eq!(lone.saved_request(&thread()), None);
     }
 
+    /// Writes a note ahead that spent this.
+    struct Writes(mixdog_core_api::domain::provider::Usage);
+    #[async_trait]
+    impl mixdog_agent::env::Compactor for Writes {
+        fn estimate_tokens(&self, _: &[AgentMessage]) -> u64 {
+            0
+        }
+        async fn reduces(&self, _: &mixdog_agent::env::CompactRequest<'_>) -> bool {
+            false
+        }
+        async fn compact(&self, _: mixdog_agent::env::CompactRequest<'_>) -> Result<mixdog_agent::env::CompactOutput, mixdog_agent::env::CompactError> {
+            unreachable!("only what is written ahead of it is tested")
+        }
+        fn can_prepare_summary(&self) -> Result<(), &'static str> {
+            Ok(())
+        }
+        fn pin_summary(&self) -> Option<Arc<dyn mixdog_agent::env::Compactor>> {
+            Some(Arc::new(Writes(self.0.clone())))
+        }
+        async fn prepare_summary(
+            &self,
+            _: mixdog_agent::compact::prep::Part,
+            _: &[AgentMessage],
+            _: Option<&mixdog_agent::compact::history::HeldHistory>,
+            _: &mixdog_agent::compact::prep::Preparation,
+        ) -> Option<Result<mixdog_agent::compact::compactor::Handoff, mixdog_agent::env::CompactError>> {
+            let kept = mixdog_agent::compact::kept::Kept { note: "s".into(), ..Default::default() };
+            Some(Ok(mixdog_agent::compact::compactor::Handoff {
+                kept,
+                failed: false,
+                covers: None,
+                usage: Some(self.0.clone()),
+                input_excludes_cache: false,
+                summary_ms: 1.0,
+                route: None,
+            }))
+        }
+    }
+
     /// A thread at rest with nothing said, as its idle summary is asked for.
-    fn at_rest(thread: &ThreadId) -> mixdog_agent::compact::prep::SwapPoint<'_> {
+    fn at_rest<'a>(thread: &'a ThreadId, by: &'a Writes) -> mixdog_agent::compact::prep::SwapPoint<'a> {
         mixdog_agent::compact::prep::SwapPoint {
             session: thread.as_str(),
             messages: &[],
             provider: "p",
             model: "m",
-            limits: mixdog_agent::compact::prep::PrepLimits {
-                trigger_tokens: 100_000,
-                budget_tokens: 10_000,
-                verbatim_tokens: 10_000,
-                overrun_tokens: 0,
-                token_calibration: 1.0,
-            },
-            tail_tokens: &|_| 0,
+            limits: mixdog_agent::compact::prep::PrepLimits { trigger_tokens: 100_000, overrun_tokens: 0 },
+            by,
         }
     }
 
@@ -1312,13 +1371,11 @@ mod tests {
     /// recorder and the thread's summary is let go.
     #[tokio::test]
     async fn a_closed_threads_summary_spend_goes_to_the_ledger_at_the_close() {
-        use mixdog_agent::compact::compactor::Handoff;
         use mixdog_core_api::domain::provider::Usage;
         let store = SideQuestionStore::new();
         let prep = store.summary_prep(&thread());
         let usage = Usage { input_tokens: 10, output_tokens: 2, ..Usage::default() };
-        let written = Handoff { text: "s".into(), usage: Some(usage.clone()), input_excludes_cache: false, summary_ms: 1.0, route: None };
-        assert!(prep.idle(&at_rest(&thread()), Ok(()), &|| true, move |_| Box::pin(async move { Ok(written) })));
+        assert!(prep.idle(&at_rest(&thread(), &Writes(usage.clone())), &|| true));
         while !prep.unbilled() {
             tokio::task::yield_now().await;
         }
@@ -1336,7 +1393,6 @@ mod tests {
     /// bots' switch goes off; a chat closed or deleted for good keeps none.
     #[tokio::test]
     async fn a_bot_chats_idle_summary_outlives_its_unload_until_the_switch_goes_off() {
-        use mixdog_agent::compact::compactor::Handoff;
         use mixdog_core_api::domain::provider::Usage;
         let home = ThreadId::from("sess_home_helper");
         let store = SideQuestionStore::new();
@@ -1346,14 +1402,8 @@ mod tests {
             store.close_prep(&home, Box::new(move |spends| *into.lock().unwrap() += spends.len()));
         };
         let write = || {
-            let written = Handoff {
-                text: "s".into(),
-                usage: Some(Usage { output_tokens: 2, ..Usage::default() }),
-                input_excludes_cache: false,
-                summary_ms: 1.0,
-                route: None,
-            };
-            assert!(store.summary_prep(&home).idle(&at_rest(&home), Ok(()), &|| true, move |_| Box::pin(async move { Ok(written) })));
+            let by = Writes(Usage { output_tokens: 2, ..Usage::default() });
+            assert!(store.summary_prep(&home).idle(&at_rest(&home, &by), &|| true));
         };
         let written = async || {
             write();

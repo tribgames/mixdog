@@ -142,77 +142,122 @@ async fn compaction_runs_at_the_request_boundary_and_resets_the_epoch() {
     assert_eq!(compact_events, [(true, 11, 2)]);
 }
 
-/// `messages` as a session at rest has them summarized.
-fn at_rest<'a>(messages: &'a [AgentMessage], provider: &'a str) -> mixdog_agent::compact::prep::SwapPoint<'a> {
-    mixdog_agent::compact::prep::SwapPoint {
+/// What is typed while a compaction runs goes with the request right after it, behind what the compaction kept.
+#[tokio::test]
+async fn a_message_typed_during_a_compaction_goes_with_the_request_after_it() {
+    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    h.compactor = Some(Arc::new(Compactor100 { typed: Some((h.steer.clone(), "one more thing")), ..Default::default() }));
+    let mut cfg = config();
+    cfg.compact = Some(compact_settings());
+    finish(h.run(cfg, vec![], eleven_messages())).await;
+    assert_eq!(h.provider.requests().len(), 1);
+    assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:[summary]", "User:latest", "User:one more thing"]);
+    assert_eq!(h.compactor.as_ref().unwrap().requests.lock().unwrap().len(), 1, "it asks for no second compaction");
+}
+
+/// The note of `messages` written, or being written, at rest by `compactor`.
+fn written_at_rest(compactor: &Compactor100, messages: &[AgentMessage], provider: &str) {
+    let point = mixdog_agent::compact::prep::SwapPoint {
         session: "t",
         messages,
         provider,
         model: "m",
-        limits: mixdog_agent::compact::prep::PrepLimits {
-            trigger_tokens: 100_000,
-            budget_tokens: 10_000,
-            verbatim_tokens: 10_000,
-            overrun_tokens: 0,
-            token_calibration: 1.0,
-        },
-        tail_tokens: &|_| 0,
-    }
+        limits: mixdog_agent::compact::prep::PrepLimits { trigger_tokens: 100_000, overrun_tokens: 0 },
+        by: compactor,
+    };
+    assert!(compactor.prep.as_ref().expect("a slot").idle(&point, &|| true));
 }
 
-/// A request a little past the trigger leaves as it is while its summary is still being written; the first one past that room
-/// waits for the summary and carries it, with everything that came meanwhile.
+/// A request a little past the trigger leaves as it is while its note is still being written; the first one past that room
+/// waits for the note and carries it, with everything that came meanwhile.
 #[tokio::test]
 async fn a_request_leaves_past_the_trigger_while_the_summary_is_written() {
     let mut h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
     let messages = eleven_messages();
-    let prep = Arc::new(mixdog_agent::compact::prep::SummaryPrep::new());
-    let held =
-        mixdog_agent::compact::compactor::Handoff { text: "HELD SUMMARY".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None };
+    let held = Arc::new(tokio::sync::Notify::new());
+    let compactor = Arc::new(Compactor100 { prep: Some(Arc::default()), held: Some(held.clone()), ..Default::default() });
+    written_at_rest(&compactor, &messages[..10], h.provider.id().as_str());
+    h.compactor = Some(compactor);
     let provider = h.provider.clone();
-    let id = provider.id().as_str().to_owned();
-    assert!(prep.idle(&at_rest(&messages[..10], &id), Ok(()), &|| true, move |_| {
-        Box::pin(async move {
-            while provider.requests().is_empty() {
-                tokio::task::yield_now().await;
-            }
-            Ok(held)
-        })
-    }));
-    h.compactor = Some(Arc::new(Compactor100 { prep: Some(prep), ..Default::default() }));
+    tokio::spawn(async move {
+        while provider.requests().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        held.notify_one();
+    });
     let mut cfg = config();
     // The trigger is at 1,050 tokens and the room past it 105: 11 messages are in it, the 13 of the next request are not.
     cfg.compact = Some(CompactSettings { precompute: true, context_window: Some(1_050), model_window: Some(100_000), ..compact_settings() });
     let run = finish(h.run(cfg, vec![Echo::tool()], messages));
-    tokio::time::timeout(Duration::from_secs(30), run).await.expect("the first request does not wait for the summary it lets go on");
+    tokio::time::timeout(Duration::from_secs(30), run).await.expect("the first request does not wait for the note it lets go on");
     let sent = h.provider.requests();
     assert_eq!(sent[0].messages.len(), 11);
-    assert_eq!(wire_dump(&sent[1])[..2], ["User:HELD SUMMARY", "User:latest"]);
+    assert_eq!(wire_dump(&sent[1])[..2], ["User:HELD NOTE", "User:latest"]);
     assert_eq!(sent[1].messages.len(), 4, "the call made meanwhile and its result are kept");
-    assert!(h.compactor.as_ref().unwrap().requests.lock().unwrap().is_empty(), "no other summary is written");
+    assert!(h.compactor.as_ref().unwrap().requests.lock().unwrap().is_empty(), "nothing is written again");
     assert_eq!(compact_marker(&h).len(), 1);
 }
 
-/// A summary written in the background is swapped in at the trigger with no summary pass of its own; the compaction shows
-/// its record only, no notice of where the summary came from.
+/// What was written in the background is swapped in at the trigger with no pass of its own; the compaction shows its record
+/// only, no notice of where it came from.
 #[tokio::test]
 async fn a_swapped_in_background_summary_compacts_without_a_notice() {
     let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
     let messages = eleven_messages();
-    let prep = Arc::new(mixdog_agent::compact::prep::SummaryPrep::new());
-    let held =
-        mixdog_agent::compact::compactor::Handoff { text: "HELD SUMMARY".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None };
-    let provider = h.provider.id().as_str().to_owned();
-    assert!(prep.idle(&at_rest(&messages[..10], &provider), Ok(()), &|| true, move |_| Box::pin(async move { Ok(held) })));
-    h.compactor = Some(Arc::new(Compactor100 { prep: Some(prep), ..Default::default() }));
+    let compactor = Arc::new(Compactor100 { prep: Some(Arc::default()), ..Default::default() });
+    written_at_rest(&compactor, &messages[..10], h.provider.id().as_str());
+    h.compactor = Some(compactor);
     let mut cfg = config();
     cfg.compact = Some(CompactSettings { precompute: true, ..compact_settings() });
     finish(h.run(cfg, vec![], messages)).await;
-    assert!(h.compactor.as_ref().unwrap().requests.lock().unwrap().is_empty(), "the swap writes no summary of its own");
-    assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:HELD SUMMARY", "User:latest"]);
+    assert!(h.compactor.as_ref().unwrap().requests.lock().unwrap().is_empty(), "the swap writes nothing of its own");
+    assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:HELD NOTE", "User:latest"]);
     assert_eq!(compact_marker(&h).iter().map(|c| c.status).collect::<Vec<_>>(), [CompactStatus::Compacted]);
     let notices: Vec<_> = h.observer.events().into_iter().filter(|e| matches!(e, RunEvent::Stage(Stage::Notice { .. } | Stage::CodedNotice { .. }))).collect();
     assert!(notices.is_empty(), "{notices:?}");
+}
+
+/// The merge a compaction left is started once the run has stored it, unless writing ahead is off.
+#[tokio::test]
+async fn a_stored_compaction_starts_the_merge_it_left() {
+    for (merge_due, precompute) in [(true, true), (false, true), (true, false)] {
+        let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        let compactor = Arc::new(Compactor100 { prep: Some(Arc::default()), merge_due, ..Default::default() });
+        h.compactor = Some(compactor.clone());
+        let mut cfg = config();
+        cfg.compact = Some(CompactSettings { precompute, ..compact_settings() });
+        finish(h.run(cfg, vec![], eleven_messages())).await;
+        assert_eq!(compactor.requests.lock().unwrap().len(), 1);
+        assert_eq!(compactor.prep.as_ref().unwrap().holds(), merge_due && precompute, "{merge_due} {precompute}");
+    }
+}
+
+/// What a swap that failed had already spent is booked once, with its own route, beside the pass that replaced it.
+#[tokio::test]
+async fn a_failed_swap_books_what_it_spent() {
+    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let messages = eleven_messages();
+    let route = mixdog_agent::env::SummaryRouteUsed { step: "maintenance", provider: "p2".into(), model: "m2".into(), forked: false, stop: None };
+    let spend = mixdog_agent::env::SummarySpend {
+        usage: mixdog_core_api::domain::provider::Usage { input_tokens: 5, cache_read_tokens: 1000, ..Default::default() },
+        input_excludes_cache: true,
+        route: Some(route),
+        fast: false,
+        effort: None,
+        response_model: None,
+        cache_strategy: None,
+        duration_ms: Some(5.0),
+    };
+    let compactor = Arc::new(Compactor100 { prep: Some(Arc::default()), swap_spends: Some(spend.clone()), ..Default::default() });
+    written_at_rest(&compactor, &messages[..10], h.provider.id().as_str());
+    h.compactor = Some(compactor);
+    let mut cfg = config();
+    cfg.compact = Some(CompactSettings { precompute: true, ..compact_settings() });
+    let output = finish(h.run(cfg, vec![], messages)).await;
+    assert_eq!(h.compactor.as_ref().unwrap().requests.lock().unwrap().len(), 1, "the pass writes its own");
+    assert_eq!(output.summaries, [spend]);
+    let booked = h.observer.events().into_iter().filter(|e| matches!(e, RunEvent::CompactUsage { .. })).count();
+    assert_eq!(booked, 1);
 }
 
 /// The summary may be sent by another adapter than the conversation's (a Maintainer route): its usage is reported with

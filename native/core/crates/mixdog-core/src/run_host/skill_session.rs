@@ -531,6 +531,21 @@ mod tests {
     }
 
     #[test]
+    fn the_loaders_name_follows_the_route_without_an_authoring_rule_to_swap() {
+        let roster = |line: &str| format!("<available-deferred-tools>\n{line}\n- office\n</available-deferred-tools>");
+        let claude = (
+            "My rules: schema is missing, load it with `load_tool` instead of reloading the skill.".to_owned(),
+            roster("Deferred tools; load_tool loads their schemas."),
+        );
+        let gpt = ("My rules: schema is missing, load it instead of reloading the skill.".to_owned(), roster("Deferred tools; load their schemas before use."));
+        for (provider, model, stored, read) in [("openai-oauth", "gpt-6.3", &claude, &gpt), ("anthropic-oauth", "claude-opus-5", &gpt, &claude)] {
+            let header = json!({ "provider": provider, "model": model, "bp3EnvSplit": true, "promptBase": stored.0, "promptStable": stored.1 });
+            let sent: Vec<String> = super::super::factory::system_messages(header.as_object().expect("header")).iter().map(|m| m.text()).collect();
+            assert_eq!(sent, [read.0.as_str(), read.1.as_str()]);
+        }
+    }
+
+    #[test]
     fn a_users_quote_of_the_other_familys_rule_and_a_draft_without_a_model_are_sent_as_stored() {
         let quote = "# Edit Authoring\n\n- Author files with `edit`.";
         let shipped = "# Patch Authoring\n\n- Author files with `apply_patch`.";

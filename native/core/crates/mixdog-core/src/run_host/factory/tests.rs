@@ -129,10 +129,26 @@ impl ProviderAdapter for Scripted {
         if self.fail_first.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err(ProviderError::new(mixdog_core_api::domain::provider::ErrorKind::InvalidRequest, DeliveryState::NotSent));
         }
+        if let Some(steps) = history_reply(&request) {
+            return Ok(Box::new(Steps(steps.into())));
+        }
         lock(&self.requests).push(request);
         let steps = lock(&self.script).pop_front().expect("provider script exhausted");
         Ok(Box::new(Steps(steps.into())))
     }
+}
+
+/// The answer to a compaction's request for a recap or a merge, which stand beside the scripted ones.
+fn history_reply(request: &ModelRequest) -> Option<Vec<StreamEvent>> {
+    let asked = |mark: &str| request.messages.iter().any(|m| mixdog_agent::message::content_text(&m.content).contains(mark));
+    let text = if asked("\n\n(End of the messages. ") {
+        "work|fact\nWhat was said."
+    } else if asked("RUNNING HISTORY:") {
+        "HISTORY:\nWhat was said.\nRULES:\nEND"
+    } else {
+        return None;
+    };
+    Some(vec![StreamEvent::TextDelta(text.to_owned()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }])
 }
 
 struct Echo(ToolSpec);
@@ -1714,6 +1730,8 @@ struct CacheEndpoint {
     base_input_tokens: u64,
     /// Other logs the first step reads beside the old one.
     logs_beside: usize,
+    /// How many more requests without tools are answered; every later one hangs.
+    answers: std::sync::atomic::AtomicUsize,
 }
 
 impl Default for CacheEndpoint {
@@ -1724,7 +1742,7 @@ impl Default for CacheEndpoint {
 
 impl CacheEndpoint {
     fn with_input_tokens(base_input_tokens: u64) -> Self {
-        Self { bodies: Mutex::new(Vec::new()), extent: Mutex::new((0, 0)), base_input_tokens, logs_beside: 0 }
+        Self { bodies: Mutex::new(Vec::new()), extent: Mutex::new((0, 0)), base_input_tokens, logs_beside: 0, answers: usize::MAX.into() }
     }
     fn reading_beside(self, logs_beside: usize) -> Self {
         Self { logs_beside, ..self }
@@ -1813,7 +1831,12 @@ impl mixdog_ai::transport::http::HttpSend for CacheEndpoint {
     ) -> Result<mixdog_ai::transport::http::HttpResponse, ProviderError> {
         let body: Value = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
         let reply = self.sse(&body);
+        let isolated = !Self::main(&body);
         lock(&self.bodies).push(body);
+        let next = |left: usize| left.checked_sub(1);
+        if isolated && self.answers.try_update(std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst, next).is_err() {
+            std::future::pending::<()>().await;
+        }
         Ok(mixdog_ai::transport::http::HttpResponse {
             status: 200,
             headers: vec![("content-type".into(), "text/event-stream".into())],
@@ -1863,6 +1886,11 @@ impl Tool for Held {
 }
 
 const OLD_PAYLOAD: &str = "OLD-PAYLOAD-7f3a ";
+
+/// Whether `text` holds the old log whole, not a compaction's quote of its start and end.
+fn holds_payload(text: &str) -> bool {
+    text.matches(OLD_PAYLOAD.trim_end()).count() > 100
+}
 
 /// What `glob` answers, about 3,400 tokens. With [`LOGS_BESIDE`] of them the step that read the old log is larger than the
 /// 11,250 tokens the newest step keeps on this window, and quoted larger than the room for recent work.

@@ -626,6 +626,9 @@ impl ProviderAdapter for OutFrom {
         self.inner.keepalive()
     }
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
+        if history_reply(&request).is_some() {
+            return self.inner.attempt(request).await;
+        }
         let sent = self.sent.fetch_add(1, Ordering::SeqCst);
         if let Some(run) = lock(&self.on_second).take_if(|_| sent == 1) {
             run();

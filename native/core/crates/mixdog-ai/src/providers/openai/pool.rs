@@ -95,6 +95,16 @@ struct State {
     http: HashSet<String>,
 }
 
+impl State {
+    /// The session's next attempt opens a new socket, unless its scope was disposed while `checkout` held its own: nothing
+    /// comes after that, and nothing would clear the key.
+    fn next_opens(&mut self, checkout: u64) {
+        if let Some(lease) = self.leases.get(&checkout).filter(|lease| !lease.revoked) {
+            self.fresh.insert(lease.key.clone());
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct WsPool {
     state: Mutex<State>,
@@ -420,7 +430,7 @@ impl Checkout {
         if self.socket.is_none() {
             return;
         }
-        self.pool.state().fresh.insert(self.key.clone());
+        self.pool.state().next_opens(self.id);
         self.retire_socket(Some((code, reason)));
     }
 
@@ -478,7 +488,7 @@ impl Drop for Checkout {
             // A socket that did not finish its response is gone: whatever follows
             // opens its own.
             if self.socket.is_some() {
-                state.fresh.insert(self.key.clone());
+                state.next_opens(self.id);
             }
         }
         if self.socket.is_some() {
@@ -551,6 +561,32 @@ mod tests {
         dialing.finish(Chain::default());
         assert_eq!(pool.parked("scope-a"), 0);
         assert!(pool.state().leases.is_empty(), "no lease was taken for it");
+    }
+
+    // A call stopped on its own task lets go of its checkout after its scope was disposed: nothing of the scope stays.
+    #[tokio::test]
+    async fn a_checkout_dropped_after_its_scopes_disposal_leaves_nothing() {
+        mixdog_rt::testing::tokens();
+        let pool = Arc::new(WsPool::default());
+        let compat = Compat::new("route", "identity", "cache");
+        for aborts in [false, true] {
+            let (near, _far) = tokio::io::duplex(1 << 12);
+            let mut held = pool.checkout("scope-a", &compat, false, false).await;
+            assert!(held.attach(Box::new(WsConnection::client_over(near).await)));
+            pool.release_scope("scope-a", "transport_scope_disposed");
+            if aborts {
+                held.abandon(4002, "aborted");
+            }
+            drop(held);
+            let state = pool.state();
+            assert!(state.fresh.is_empty() && state.http.is_empty() && state.idle.is_empty(), "aborts {aborts}: {:?}", state.fresh);
+            assert!(state.leases.is_empty() && state.leased.is_empty() && state.owners.is_empty(), "aborts {aborts}");
+        }
+        let (near, _far) = tokio::io::duplex(1 << 12);
+        let mut held = pool.checkout("session-a", &compat, false, false).await;
+        assert!(held.attach(Box::new(WsConnection::client_over(near).await)));
+        drop(held);
+        assert!(pool.state().fresh.contains("session-a"), "a session that goes on opens a new socket next");
     }
 
     // A session closed while its checkout is dialing or in use: the socket the dial brings is refused, and the one in use

@@ -99,14 +99,6 @@ fn session(settings: CompactSettings, folder: &Folder, shelf: &Arc<Shelf>, disk:
 }
 
 fn session_over(settings: CompactSettings, folder: &Folder, disk: Option<(Arc<dyn CurrentSkills>, Arc<dyn SessionReads>)>) -> Arc<FreshCompactor> {
-    let route = RouteSpec {
-        step: summary_run::RouteStep::Maintainer,
-        provider: "openai",
-        model: "m",
-        context_window: 2_000_000,
-        calibration: 1.0,
-        sender: Arc::new(Scripted::answering(vec![valid_summary("the restore")])),
-    };
     let io = mixdog_rt::testing::tokens().interactive_io;
     let (skills, reads) = disk.unzip();
     FreshCompactor::for_session(SessionCompactor {
@@ -121,10 +113,12 @@ fn session_over(settings: CompactSettings, folder: &Folder, disk: Option<(Arc<dy
             blobs: Arc::new(NoBlobs),
             skills,
             file_restore: reads.map(|reads| Arc::new(DiskFileRestorer::new(Some(folder.0.clone()), io, reads)) as _),
+            recaps: None,
+            ids: None,
         }),
         triggers: TriggerSeams { tool_media: Arc::new(NoToolMedia), native_pdf: false },
         fork: Arc::new(ColdFork),
-        resolver: Arc::new(MapResolver(vec![route])),
+        resolver: Arc::new(Routes(Model::new(0, usual), 2_000_000)),
         summary_mode: summary_run::SummaryMode::Maintainer,
         conversation_threshold_tokens: Some(1),
     })
@@ -376,7 +370,7 @@ async fn a_conversation_the_last_release_compacted_goes_on() {
     let native = json!({ "provider": "openai", "toolReferences": ["office"], "openaiTools": [{ "name": "office" }] });
     let rows = [
         json!({ "role": "system", "content": "rules" }),
-        json!({ "role": "user", "content": format!("{SUMMARY_PREFIX}\nmessages=9 sha256=00 roles=user:9\n\n{}", valid_summary("old")), "meta": { "source": "compact-summary" } }),
+        json!({ "role": "user", "content": format!("{SUMMARY_PREFIX}\nmessages=9 sha256=00 roles=user:9\n\n## Goal\n- old"), "meta": { "source": "compact-summary" } }),
         json!({ "role": "assistant", "content": ".", "meta": { "source": "context-ack" } }),
         json!({ "role": "user", "content": "[mixdog-runtime] Compact boundary.", "meta": { "span": 6, "source": "compact-skill-window", "synthetic": true } }),
         json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "skill-restore-0123456789abcdef01234567", "name": "Skill", "arguments": { "name": "office" } }], "meta": { "source": "compact-skill-restore" } }),

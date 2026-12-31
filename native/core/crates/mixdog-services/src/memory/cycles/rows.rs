@@ -1,19 +1,24 @@
-//! `cycle1/cycle1-plan.mjs` and `cycle1/cycle1-rows.mjs`: the bounds of one run and the `entries`
-//! rows it reads and marks.
+//! `cycle1/cycle1-plan.mjs` and `cycle1/cycle1-rows.mjs`: the bounds of one run, the `entries`
+//! rows it reads and marks, and the stretches it has recapped.
 
+use std::ops::Range;
+
+use mixdog_agent::compact::recap::{PART_TOKENS, RecapRow, cut, tokens};
 use mixdog_js::{js_trim, to_number, value_to_string};
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 
 use super::log;
-use super::quality::{CYCLE1_INPUT_TOKEN_BUDGET, Row};
-use crate::memory::error::{MemoryError, Result};
+use super::quality::Row;
+use crate::memory::error::Result;
 use crate::memory::pg::db::Db;
 
 const MIN_BATCH: f64 = 3.0;
 const SESSION_CAP: f64 = 10.0;
-pub const PACKET_MAX_ROWS: usize = 50;
-pub const MAX_PACKETS: usize = 4;
+/// The recaps written at the same time.
+const CONCURRENCY: f64 = 4.0;
+/// What one run takes in all: the rows and the source tokens. The rest of a backlog is left to the runs after it.
+const RUN_ROWS: usize = 200;
+const RUN_TOKENS: u64 = 4 * PART_TOKENS;
 const OMITTED_COOLDOWN_MS: i64 = 60 * 60 * 1000;
 const OMITTED_COOLDOWN_MAX_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// A session is chunked only after it has been quiet this long.
@@ -39,8 +44,6 @@ use mixdog_js::truthy_number as truthy;
 
 #[derive(Clone, Debug)]
 pub struct Plan {
-    pub window_size: f64,
-    pub max_packets: f64,
     pub rows_per_session: f64,
     pub min_batch: f64,
     pub session_cap: f64,
@@ -50,44 +53,27 @@ pub struct Plan {
     pub only_session_id: String,
     pub preset: Option<Value>,
     pub timeout: f64,
-    pub input_token_budget: f64,
     pub concurrency: f64,
 }
 
-/// The run options that reach the plan (`options` of `runCycle1`).
-#[derive(Clone, Debug, Default)]
-pub struct PlanOptions {
-    pub caller_deadline_ms: Option<f64>,
-    pub preset: Option<Value>,
-    pub concurrency: Option<f64>,
-    pub max_concurrent: Option<f64>,
-}
-
 /// `resolveCycle1Plan`; `default_preset` is `resolveMaintenancePreset('memory')`.
-pub fn resolve_cycle1_plan(config: &Value, options: &PlanOptions, default_preset: Option<Value>) -> Plan {
+pub fn resolve_cycle1_plan(config: &Value, caller_deadline_ms: Option<f64>, default_preset: Option<Value>) -> Plan {
     let c = |key: &str| config.get(key);
     let nested = |key: &str| config.get("cycle1").and_then(|n| n.get(key));
     let batch_size = js_max(1.0, number_of(&[c("batch_size")], 100.0));
-    let window_size = js_min(PACKET_MAX_ROWS as f64, js_max(1.0, number_of(&[c("window_size"), c("windowSize")], batch_size)));
-    let max_packets = js_min(MAX_PACKETS as f64, js_max(1.0, number_of(&[c("max_packets"), c("maxPackets")], MAX_PACKETS as f64)));
     let per_session = number_of(&[c("rows_per_session"), c("rowsPerSession"), c("max_rows_per_session"), c("maxRowsPerSession")], batch_size);
-    let rows_per_session = js_max(window_size, if truthy(per_session) { per_session } else { batch_size });
+    let rows_per_session = js_min(RUN_ROWS as f64, js_max(1.0, if truthy(per_session) { per_session } else { batch_size }));
     let min_batch = js_max(1.0, number_of(&[c("min_batch"), nested("min_batch")], MIN_BATCH));
     let session_cap = js_max(1.0, number_of(&[c("session_cap"), nested("session_cap")], SESSION_CAP));
     let backfill_cap = js_min(js_max(1.0, (session_cap / 3.0).floor()), js_max(1.0, session_cap - 1.0));
-    let caller_deadline = options.caller_deadline_ms.unwrap_or(0.0);
+    let caller_deadline = caller_deadline_ms.unwrap_or(0.0);
     let base_timeout = number_of(&[c("timeout"), nested("timeout")], 180_000.0);
-    let requested = |v: Option<f64>| v.map(Value::from);
-    let (conc_a, conc_b) = (requested(options.concurrency), requested(options.max_concurrent));
-    let concurrency =
-        js_min(MAX_PACKETS as f64, js_max(1.0, number_of(&[c("cycle1_concurrency"), c("concurrency"), conc_a.as_ref(), conc_b.as_ref()], MAX_PACKETS as f64)));
+    let concurrency = js_min(CONCURRENCY, js_max(1.0, number_of(&[c("cycle1_concurrency"), c("concurrency")], CONCURRENCY)));
     let ms = |keys: [Option<&Value>; 2], fallback: f64| {
         let n = number_of(&keys, fallback);
         js_max(0.0, if truthy(n) { n } else { 0.0 })
     };
     Plan {
-        window_size,
-        max_packets,
         rows_per_session,
         min_batch,
         session_cap,
@@ -99,9 +85,8 @@ pub fn resolve_cycle1_plan(config: &Value, options: &PlanOptions, default_preset
             None => String::new(),
         })
         .to_owned(),
-        preset: options.preset.clone().filter(|p| !p.is_null()).or(default_preset),
+        preset: default_preset,
         timeout: if caller_deadline > 0.0 { js_min(base_timeout, js_max(5000.0, caller_deadline - 1000.0)) } else { base_timeout },
-        input_token_budget: number_of(&[c("input_token_budget")], CYCLE1_INPUT_TOKEN_BUDGET),
         concurrency,
     }
 }
@@ -125,10 +110,6 @@ pub fn cycle1_unchunked_sql(alias: &str) -> String {
     format!("{c}chunk_root IS NULL AND {c}session_id IS NOT NULL AND NULLIF(btrim({c}session_id), '') IS NOT NULL")
 }
 
-pub fn is_structurally_unchunkable(row: &Row) -> bool {
-    js_trim(&row.content).is_empty()
-}
-
 pub fn row_of(row: &tokio_postgres::Row) -> Row {
     Row {
         id: row.get("id"),
@@ -136,18 +117,12 @@ pub fn row_of(row: &tokio_postgres::Row) -> Row {
         role: row.get("role"),
         content: row.get("content"),
         session_id: row.get("session_id"),
-        // The commit's locking read (Node) selects no project_id: absent there.
-        project_id: row.try_get::<_, Option<String>>("project_id").ok().flatten(),
-        element: None,
+        project_id: row.get("project_id"),
     }
 }
 
-/// `markTerminalRows`: `(attempted, marked, failed)`.
-pub async fn mark_terminal_rows(db: &Db, ids: &[i64], label: &str, now: i64) -> (usize, usize, usize) {
-    let ids: Vec<i64> = ids.iter().copied().filter(|&id| id > 0).collect();
-    if ids.is_empty() {
-        return (0, 0, 0);
-    }
+/// `markTerminalRows`: sets rows without any text aside.
+pub async fn mark_terminal_rows(db: &Db, ids: &[i64], now: i64) {
     let updated = db
         .execute(
             "UPDATE entries
@@ -161,41 +136,28 @@ pub async fn mark_terminal_rows(db: &Db, ids: &[i64], label: &str, now: i64) -> 
             &[&ids, &now],
         )
         .await;
-    match updated {
-        Ok(marked) => (ids.len(), marked as usize, ids.len().saturating_sub(marked as usize)),
-        Err(error) => {
-            log(&format!("[cycle1] {label} sentinel update failed: {}\n", error.message()));
-            (ids.len(), 0, ids.len())
-        }
+    if let Err(error) = updated {
+        log(&format!("[cycle1] prefilter sentinel update failed: {}\n", error.message()));
     }
 }
 
-/// `markOmittedRows`: `(attempted, deferred, failed)`. Only a miss the classifier produced
-/// counts toward the lengthening cooldown; `transient` rows never got an answer.
-pub async fn mark_omitted_rows(db: &Db, ids: &[i64], transient: &[i64], now: i64) -> (usize, usize, usize) {
-    let ids: Vec<i64> = ids.iter().copied().filter(|&id| id > 0).collect();
-    if ids.is_empty() {
-        return (0, 0, 0);
-    }
-    let transient: Vec<i64> = transient.iter().copied().filter(|&id| id > 0).collect();
+/// `markOmittedRows`: the rows stay pending and are due again after a cooldown, which lengthens only by a miss the
+/// model produced (`answered`).
+pub async fn mark_left_pending(db: &Db, ids: &[i64], answered: bool, now: i64) {
+    let missed = i32::from(answered);
     let updated = db
-        .query(
+        .execute(
             "UPDATE entries
        SET reviewed_at = $2,
-           error_count = COALESCE(error_count, 0) + CASE WHEN id = ANY($3::bigint[]) THEN 0 ELSE 1 END
+           error_count = COALESCE(error_count, 0) + $3::int
        WHERE id = ANY($1::bigint[])
          AND chunk_root IS NULL
-         AND is_root = 0
-       RETURNING id",
-            &[&ids, &now, &transient],
+         AND is_root = 0",
+            &[&ids, &now, &missed],
         )
         .await;
-    match updated {
-        Ok(rows) => (ids.len(), rows.len(), ids.len().saturating_sub(rows.len())),
-        Err(error) => {
-            log(&format!("[cycle1] omitted retry update failed: {}\n", error.message()));
-            (ids.len(), 0, ids.len())
-        }
+    if let Err(error) = updated {
+        log(&format!("[cycle1] pending retry update failed: {}\n", error.message()));
     }
 }
 
@@ -226,13 +188,22 @@ pub async fn count_raw_unchunked_rows(db: &Db) -> Option<i64> {
     count_unchunked(db, None).await
 }
 
-/// `fetchCycle1Rows`: recency-first sessions plus the starved backfill slice, then the newest rows
-/// per selected session, newest first.
-pub async fn fetch_cycle1_rows(db: &Db, plan: &Plan, now: i64) -> Result<Vec<Row>> {
+/// A row of a selected session: one that is due, or the one right before a due one, which is no part of a stretch.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fetched {
+    pub row: Row,
+    pub item: Option<String>,
+    pub due: bool,
+}
+
+/// `fetchCycle1Rows`: recency-first sessions plus the starved backfill slice, then the oldest due rows per selected
+/// session in the conversation's order, each run of them behind the row before it. The sessions `left_out` take no place.
+pub async fn fetch_cycle1_rows(db: &Db, plan: &Plan, now: i64, left_out: &[String]) -> Result<Vec<Fetched>> {
     let (session_cap, per_session, backfill) = (plan.session_cap as i32, plan.rows_per_session as i64, plan.backfill_cap as i32);
     let only = !plan.only_session_id.is_empty();
     let session_filter = if only { "AND session_id = $4" } else { "" };
     let backfill_param = if only { "$5" } else { "$4" };
+    let left_out_param = if only { "$6" } else { "$7" };
     let (quiet_cut, force_cut) = (now - plan.session_quiet_ms as i64, now - plan.session_force_age_ms as i64);
     let due_sql = if only {
         String::new()
@@ -250,6 +221,7 @@ pub async fn fetch_cycle1_rows(db: &Db, plan: &Plan, now: i64) -> Result<Vec<Row
        FROM entries
        WHERE {unchunked}
          AND {due}
+         AND session_id <> ALL({left_out_param}::text[])
          {session_filter}
        GROUP BY session_id
      ), due_sessions AS (
@@ -267,50 +239,98 @@ pub async fn fetch_cycle1_rows(db: &Db, plan: &Plan, now: i64) -> Result<Vec<Row
        SELECT session_id, latest_ts, latest_id FROM recent_sessions
        UNION
        SELECT session_id, latest_ts, latest_id FROM starved_sessions
-     ), ranked AS (
-       SELECT e.id, e.ts, e.role, e.content, e.session_id, e.source_ref, e.project_id,
-              s.latest_ts, s.latest_id,
-              ROW_NUMBER() OVER (PARTITION BY e.session_id ORDER BY e.ts DESC, e.id DESC) AS rn
+     ), placed AS (
+       SELECT e.id, e.ts, e.session_id, s.latest_ts, s.latest_id, ({unchunked_e} AND {due_e}) AS due,
+              LEAD({unchunked_e} AND {due_e}) OVER (PARTITION BY e.session_id ORDER BY e.ts, e.id) AS before_due
        FROM entries e
        JOIN selected_sessions s ON s.session_id = e.session_id
-       WHERE {unchunked_e}
-         AND {due_e}
+     ), ranked AS (
+       SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY ts, id) AS rn
+       FROM placed
+       WHERE due OR before_due
      )
-     SELECT id, ts, role, content, session_id, source_ref, project_id
-     FROM ranked
-     WHERE rn <= $3
-     ORDER BY latest_ts DESC, latest_id DESC, session_id, ts DESC, id DESC",
+     SELECT e.id, e.ts, e.role, e.content, e.session_id, e.project_id, e.item_id, r.due
+     FROM ranked r
+     JOIN entries e ON e.id = r.id
+     WHERE r.rn <= $3
+     ORDER BY r.latest_ts DESC, r.latest_id DESC, r.session_id, r.ts, r.id",
         unchunked = cycle1_unchunked_sql(""),
         due = cycle1_row_due_sql("$2", ""),
         unchunked_e = cycle1_unchunked_sql("e"),
         due_e = cycle1_row_due_sql("$2", "e"),
     );
     // Placeholders are positional: $1 cap, $2 now, $3 rows per session, then either the session
-    // filter and the backfill ($4, $5) or the backfill and the quiet and force cut-offs ($4..$6).
+    // filter and the backfill ($4, $5) or the backfill and the quiet and force cut-offs ($4..$6), then the sessions left out.
     let rows = if only {
-        db.query(sql.as_str(), &[&session_cap, &now, &per_session, &plan.only_session_id, &backfill]).await?
+        db.query(sql.as_str(), &[&session_cap, &now, &per_session, &plan.only_session_id, &backfill, &left_out]).await?
     } else {
-        db.query(sql.as_str(), &[&session_cap, &now, &per_session, &backfill, &quiet_cut, &force_cut]).await?
+        db.query(sql.as_str(), &[&session_cap, &now, &per_session, &backfill, &quiet_cut, &force_cut, &left_out]).await?
     };
-    Ok(rows.iter().map(row_of).collect())
+    Ok(rows.iter().map(|row| Fetched { row: row_of(row), item: row.get("item_id"), due: row.get("due") }).collect())
 }
 
-/// `groupRowsBySession`: up to `session_cap` sessions in fetch order, each with its rows.
-pub fn group_rows_by_session(rows_desc: Vec<Row>, session_cap: usize, cancel: &CancellationToken) -> Result<Vec<(String, Vec<Row>)>> {
-    let mut sessions: Vec<(String, Vec<Row>)> = Vec::new();
-    for row in rows_desc {
-        if cancel.is_cancelled() {
-            return Err(MemoryError::Cancelled);
+/// A row as a recap reads it.
+pub fn recap_row(row: &Row) -> RecapRow {
+    RecapRow { id: row.id.to_string(), user: row.role.as_deref() == Some("user"), text: row.content.clone(), ts_ms: row.ts }
+}
+
+/// The stretches of a session's fetched `rows`, each consecutive in the conversation. Of a session with more due rows than
+/// the `limit` fetched, the last one may go on past them: it waits for the next run, unless it is all there is.
+pub fn stretches(rows: &[Fetched], limit: usize) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < rows.len() {
+        let (from, due) = (at, rows[at].due);
+        while at < rows.len() && rows[at].due == due {
+            at += 1;
         }
-        let sid = row.session_id.clone().unwrap_or_default();
-        if sid.is_empty() {
-            continue;
-        }
-        match sessions.iter().position(|(id, _)| *id == sid) {
-            Some(at) => sessions[at].1.push(row),
-            None if sessions.len() >= session_cap => {}
-            None => sessions.push((sid, vec![row])),
+        if due {
+            let run: Vec<RecapRow> = rows[from..at].iter().map(|fetched| recap_row(&fetched.row)).collect();
+            out.extend(cut(&run).into_iter().map(|range| from + range.start..from + range.end));
         }
     }
-    Ok(sessions)
+    if rows.len() >= limit && out.len() > 1 {
+        out.pop();
+    }
+    out
+}
+
+/// The stretches one run takes of `sessions`, given newest first with their stretches: one of each in turn, until the run is
+/// full. Of more sessions than run at once the last, which has waited longest, comes among the first.
+pub fn taken<'a>(sessions: &[(&'a [Fetched], Vec<Range<usize>>)]) -> Vec<(&'a [Fetched], Range<usize>)> {
+    let mut turns: Vec<_> = sessions.iter().map(|(rows, stretches)| (*rows, stretches.iter())).collect();
+    if turns.len() > CONCURRENCY as usize {
+        let oldest = turns.remove(turns.len() - 1);
+        turns.insert(CONCURRENCY as usize - 1, oldest);
+    }
+    let mut out = Vec::new();
+    let (mut rows_taken, mut tokens_taken) = (0, 0);
+    while !turns.is_empty() {
+        turns.retain_mut(|(rows, stretches)| {
+            let Some(stretch) = stretches.next() else { return false };
+            let source: Vec<RecapRow> = rows[stretch.clone()].iter().map(|fetched| recap_row(&fetched.row)).collect();
+            let (count, size) = (rows_taken + source.len(), tokens_taken + tokens(&source));
+            // A message longer than a whole run's share still gets a run.
+            if !out.is_empty() && (count > RUN_ROWS || size > RUN_TOKENS) {
+                return false;
+            }
+            (rows_taken, tokens_taken) = (count, size);
+            out.push((*rows, stretch.clone()));
+            true
+        });
+    }
+    out
+}
+
+/// Fetched `rows`, which stand together by session, as the sessions they are of.
+pub fn by_session(rows: Vec<Fetched>) -> Vec<(String, Vec<Fetched>)> {
+    let mut sessions: Vec<(String, Vec<Fetched>)> = Vec::new();
+    for row in rows {
+        let session = row.row.session_id.clone().unwrap_or_default();
+        match sessions.last_mut() {
+            Some((id, held)) if *id == session => held.push(row),
+            _ => sessions.push((session, vec![row])),
+        }
+    }
+    sessions
 }

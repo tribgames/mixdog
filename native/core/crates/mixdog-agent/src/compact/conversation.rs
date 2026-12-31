@@ -1,8 +1,7 @@
-//! The conversation compaction measures and summarizes. Measured, it is the messages a summary would replace, at
-//! their full size; summarized, it is user and assistant text (the memory-ingest projection) plus bounded runtime
-//! conversation rows and one record per tool call.
+//! The conversation as compaction reads it. Measured, it is the messages a rebuild would replace, at their full size; for
+//! recaps, it is user and assistant text (the memory-ingest projection); for a note, that text with bounded runtime rows and
+//! one record per tool call.
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 use mixdog_core_api::domain::provider::Content;
@@ -12,64 +11,50 @@ use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_js::js_trim;
 use mixdog_js::utf16_len;
-use sha2::Digest;
-use sha2::Sha256;
 
-use super::estimate::MessageMeter;
+use super::dropped::Redactor;
 use super::fresh::FreshContext;
 use super::fresh::split_fresh_source;
+use super::history::Material;
 use super::ingest::IngestView;
 use super::ingest::should_exclude_ingest_message;
 use super::messages::is_compact_conversation_row;
 use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
+use super::recap::RecapRow;
 use super::redact::redact_arguments;
 use super::redact::redact_raw_secret_string;
 use super::sizes::QUOTE_MAX_CHARS;
-use super::summary::COMPACTION_SYSTEM_PROMPT;
-use super::summary::build_compaction_prompt_with_budget;
 use super::text_utils::content_text;
 use crate::message::AgentMessage;
 use crate::message::Source;
 use crate::message::ToolKind;
+use crate::project::is_actual_user_instruction;
 use crate::project::strip_runtime_user_context;
 
 mod batch_read;
 mod old_result;
 
 use batch_read::parse_batch_read_header;
-use batch_read::trim_batch_read_body;
-use batch_read::trim_search_body;
 use old_result::REPORT_HEAD_CHARS;
 use old_result::REPORT_MAX_CHARS;
 use old_result::REPORT_TAIL_CHARS;
 pub use old_result::SUMMARY_OLD_RESULT_MAX_CHARS;
 use old_result::cut_old_result;
-use old_result::quote_result;
 use old_result::reads_files;
 
 /// What the summary reads of runtime conversation rows, but for an agent's report.
 const SUMMARY_RUNTIME_ROW_CHARS: usize = 4_000;
-/// Isolated summary projection limits for the active request, which every first batch carries whole (UTF-16 units).
-const SUMMARY_TEXT_MAX_CHARS: usize = 6_000;
-const SUMMARY_TEXT_HEAD_CHARS: usize = 4_000;
-const SUMMARY_TEXT_TAIL_CHARS: usize = 1_500;
 /// Isolated summary projection limits for tool arguments and tool results (UTF-16 units).
 /// The limit is the size above which a result is offloaded from the conversation; under it the summarizer reads a result
-/// as the agent read it, unless it is an old one ([`trim_summary_history`]).
+/// as the agent read it, unless it is an old one ([`note_records`]).
 pub const SUMMARY_TOOL_MAX_CHARS: usize = crate::offload::DEFAULT_THRESHOLD;
 pub const SUMMARY_TOOL_HEAD_CHARS: usize = 34_000;
 pub const SUMMARY_TOOL_TAIL_CHARS: usize = 14_000;
-/// Per-result UTF-16 budget for the more recent successful `read`/`grep` bodies of a history that does not fit its route
-/// ([`trim_summary_history`]).
-pub const SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS: usize = 8_000;
-const SUMMARY_TRIMMED_READ_SEARCH_HEAD_CHARS: usize = 5_000;
-const SUMMARY_TRIMMED_READ_SEARCH_TAIL_CHARS: usize = 2_500;
-/// Assistant tool-call groups at the end of the history that every isolated summary reads whole while its window has room:
-/// the steps the work stands in, which the rebuild may have no room to keep verbatim. Older results have been answered.
-const SUMMARY_WHOLE_RECENT_TOOL_GROUPS: usize = 5;
-/// Of those, the newest stay whole even in a history no route's window holds.
-const SUMMARY_PROTECTED_RECENT_TOOL_GROUPS: usize = 2;
+/// What a cut read or search keeps, with its lines (UTF-16 units).
+const CUT_SEARCH_MAX_CHARS: usize = 8_000;
+/// Tool steps at the end of the history a note reads whole: those the work stands in. Older results have been answered.
+const WHOLE_RECENT_TOOL_GROUPS: usize = 5;
 
 /// The first text of a content (a string, or the first text part).
 fn first_text(content: &Content) -> String {
@@ -85,17 +70,8 @@ fn first_text(content: &Content) -> String {
     }
 }
 
-fn should_exclude(m: &AgentMessage) -> bool {
+fn excluded(m: &AgentMessage, meta_source: &str) -> bool {
     let text = first_text(&m.message.content);
-    let meta_source = match m.source {
-        Some(Source::TaskNotification) => "task-notification",
-        Some(Source::CompactSummary) => "compact-summary",
-        Some(Source::ActiveTurnContinuation) => "compact-active-turn-continuation",
-        Some(Source::CompactExecutionRecovery) => "compact-execution-recovery",
-        Some(Source::CompactFileRestore) => "compact-file-restore",
-        // `Source::Hook` is not named: the work may still stand under what a hook asked for.
-        _ => "",
-    };
     should_exclude_ingest_message(&IngestView {
         role: m.role(),
         first_text: &text,
@@ -106,8 +82,25 @@ fn should_exclude(m: &AgentMessage) -> bool {
     })
 }
 
-fn ingest_role(role: Role) -> Option<Role> {
-    matches!(role, Role::User | Role::Assistant).then_some(role)
+/// The runtime wrote it, or it is no part of the conversation: what the memory takes no more than a recap does.
+fn should_exclude(m: &AgentMessage) -> bool {
+    excluded(m, m.source.map_or("", crate::message_row::source_name))
+}
+
+/// A rebuild writes it itself. The work may still stand under what a hook or a loaded skill asked for.
+fn rebuilt(m: &AgentMessage) -> bool {
+    let by_the_rebuild =
+        [Source::TaskNotification, Source::CompactSummary, Source::ActiveTurnContinuation, Source::CompactExecutionRecovery, Source::CompactFileRestore];
+    excluded(m, m.source.filter(|source| by_the_rebuild.contains(source)).map_or("", crate::message_row::source_name))
+}
+
+/// Whether `m` is a row of the conversation: what a person or the assistant said.
+pub(super) fn is_row(m: &AgentMessage) -> bool {
+    let said = match m.role() {
+        Role::User => is_actual_user_instruction(m) && !is_compact_conversation_row(m),
+        role => role == Role::Assistant,
+    };
+    said && !should_exclude(m)
 }
 
 /// A cut at `end` that would split a surrogate pair moves back one unit.
@@ -206,10 +199,6 @@ fn tool_call_label(call: &ToolCall) -> String {
     if call.id.is_empty() { call.name.clone() } else { format!("{} id={}", call.name, call.id) }
 }
 
-fn sha256_bytes(text: &str) -> [u8; 32] {
-    Sha256::digest(text.as_bytes()).into()
-}
-
 /// What a result's text is, which decides how it is cut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BodyKind {
@@ -226,12 +215,6 @@ pub(crate) enum BodyKind {
     Report,
 }
 
-struct ProjectedToolRecord {
-    text: String,
-    /// `(body_offset, prefix_sha256, kind)` of a result that may be cut.
-    trimmable: Option<(usize, [u8; 32], BodyKind)>,
-}
-
 fn is_error_or_absent_result_body(body: &str) -> bool {
     let trimmed_start = body.trim_start();
     trimmed_start.starts_with("Error:")
@@ -240,15 +223,12 @@ fn is_error_or_absent_result_body(body: &str) -> bool {
         || trimmed_start.starts_with("[path absent]")
 }
 
-fn project_tool_call_record(call: &ToolCall, result: Option<&AgentMessage>) -> ProjectedToolRecord {
+fn tool_record(call: &ToolCall, result: Option<&AgentMessage>, old: bool) -> String {
     let label = tool_call_label(call);
     let args = head_tail_bounded(&serialized_tool_args(&call.arguments), SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS);
     let (status, body, kind) = project_tool_result(call, result);
-    let prefix = format!("[tool call: {label}]\narguments:\n{args}\n[tool result{status}: {label}]\n");
-    let body_offset = prefix.len();
-    let trimmable = kind.map(|kind| (body_offset, sha256_bytes(&prefix), kind));
-    let text = format!("{prefix}{body}");
-    ProjectedToolRecord { text, trimmable }
+    let body = kind.filter(|_| old).and_then(|kind| cut_old_result(&body, kind)).unwrap_or(body);
+    format!("[tool call: {label}]\narguments:\n{args}\n[tool result{status}: {label}]\n{body}")
 }
 
 /// A call's result as the summary reads it: `(status, body, what it may be cut as)`. What the user answered is never cut.
@@ -293,28 +273,6 @@ pub(super) fn asks_user(call: &ToolCall) -> bool {
     matches!(crate::limits::unwrap_tool_call(&call.name, &call.arguments).0, "ask_user" | "handoff_user")
 }
 
-/// How a step a compaction quotes shows one of its results.
-pub(super) enum Quoted {
-    Whole,
-    Cut(String),
-    /// Nothing but the content of files, which are there to read as they now are.
-    FileContent,
-}
-
-pub(super) fn quoted_result(call: &ToolCall, result: &AgentMessage) -> Quoted {
-    let text_only = match &result.message.content {
-        Content::Text(_) => true,
-        Content::Parts(parts) => parts.iter().all(|part| matches!(part, ContentPart::Text(..))),
-    };
-    let (_, body, kind) = project_tool_result(call, Some(result));
-    let Some(kind) = kind.filter(|_| text_only) else { return Quoted::Whole };
-    let reads = crate::limits::unwrap_tool_call(&call.name, &call.arguments).0 == "read";
-    if reads && matches!(kind, BodyKind::BatchRead | BodyKind::Search) {
-        return Quoted::FileContent;
-    }
-    quote_result(&body, kind).map_or(Quoted::Whole, Quoted::Cut)
-}
-
 /// A call's arguments in at most about `QUOTE_MAX_CHARS`, in the shape they had, each long text in them cut to its start and
 /// end; `None` where they are no longer than that.
 pub(super) fn quoted_arguments(arguments: &serde_json::Value) -> Option<serde_json::Value> {
@@ -343,69 +301,20 @@ pub(super) fn quoted_arguments(arguments: &serde_json::Value) -> Option<serde_js
     (arguments_text(&shorter).len() < arguments_text(arguments).len()).then_some(shorter)
 }
 
-/// One older tool record projected from a real tool call, carrying its exact result-body offset, prefix digest, and kind so
-/// trimming never relies on parsing assistant prose or slices a misaligned record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct TrimmableRecord {
-    pub(crate) head_index: usize,
-    pub(crate) body_offset: usize,
-    pub(crate) prefix_sha256: [u8; 32],
-    pub(crate) kind: BodyKind,
-    /// Before the newest [`SUMMARY_WHOLE_RECENT_TOOL_GROUPS`] groups.
-    pub(crate) old: bool,
-}
-
-/// Provenance-backed list of older tool records eligible for trimming
-/// (already excluding the newest protected assistant tool-call groups).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SummaryTrimPlan {
-    pub(crate) expected_len: usize,
-    pub(crate) rows_offset: usize,
-    pub(crate) candidates: Vec<TrimmableRecord>,
-}
-
-impl SummaryTrimPlan {
-    /// Remaps `SummaryInput.messages` indices into `source.live` indices reported by `split_fresh_source`.
-    /// Returns `None` (fail-closed) when lengths or surviving indices do not match.
-    pub(crate) fn remap_for_live(&self, input_len: usize, live_input_indices: Option<&[usize]>) -> Option<Self> {
-        let live_indices = live_input_indices?;
-        if input_len != self.expected_len {
-            return None;
-        }
-        let mut input_to_live = vec![None; input_len];
-        for (live_idx, &orig_idx) in live_indices.iter().enumerate() {
-            if orig_idx >= input_len {
-                return None;
-            }
-            input_to_live[orig_idx] = Some(live_idx);
-        }
-        let candidates = self
-            .candidates
-            .iter()
-            .filter_map(|candidate| {
-                let input_idx = self.rows_offset.checked_add(candidate.head_index)?;
-                let live_idx = (*input_to_live.get(input_idx)?)?;
-                Some(TrimmableRecord { head_index: live_idx, ..*candidate })
-            })
-            .collect();
-        Some(Self { expected_len: live_indices.len(), rows_offset: 0, candidates })
-    }
-}
-
-fn single_record(role: Role, text: String) -> AgentMessage {
-    if role == Role::User { AgentMessage::user(text) } else { AgentMessage::assistant(text, Vec::new()) }
-}
-
-fn conversation_rows_with_trim_plan(messages: &[AgentMessage]) -> (Vec<AgentMessage>, SummaryTrimPlan) {
+/// The records a note is written from where no fork writes it, as `redactor` shows them: user and assistant text, runtime rows
+/// and one record per tool call, the results before the newest [`WHOLE_RECENT_TOOL_GROUPS`] steps cut. The previous summary's
+/// messages take no part.
+pub fn note_records(messages: &[AgentMessage], redactor: &dyn Redactor) -> Vec<String> {
+    let shown = redactor.redact(messages.iter().map(crate::message_row::row_of).collect());
+    let messages: Vec<AgentMessage> = shown.iter().filter_map(|row| crate::message_row::message_of(row).ok()).collect();
     let results: HashMap<&str, &AgentMessage> = messages.iter().filter(|m| m.role() == Role::Tool).filter_map(|m| m.tool_call_id().map(|id| (id, m))).collect();
+    let groups = messages.iter().filter(|m| m.role() == Role::Assistant && !m.tool_calls().is_empty()).count();
+    let mut group = 0;
     let mut out = Vec::new();
-    let mut staged: Vec<(usize, TrimmableRecord)> = Vec::new();
-    let mut tool_group_count = 0usize;
-    for m in messages {
+    for m in &messages {
         let content = js_trim(&content_text(&crate::project::model_content(m))).to_owned();
         if is_compact_conversation_row(m) {
-            // A notification can carry a background command's output: the
-            // summary reads it redacted like a tool outcome.
+            // A notification can carry a background command's output: it is read redacted like a tool outcome.
             let text = redact_raw_secret_string(&content);
             let text = if text.starts_with("<agent ") {
                 head_tail_bounded(&text, REPORT_MAX_CHARS, REPORT_HEAD_CHARS, REPORT_TAIL_CHARS)
@@ -413,78 +322,94 @@ fn conversation_rows_with_trim_plan(messages: &[AgentMessage]) -> (Vec<AgentMess
                 bounded(&text, SUMMARY_RUNTIME_ROW_CHARS)
             };
             if !text.is_empty() {
-                let mut record = single_record(Role::User, text);
-                record.source = m.source;
-                out.push(record);
+                out.push(format!("RUNTIME: {text}"));
             }
             continue;
         }
-        if let Some(role) = ingest_role(m.role())
-            && !content.is_empty()
-            && !should_exclude(m)
-        {
-            let mut record = single_record(role, content);
-            record.source = m.source;
-            record.typed = m.typed;
-            out.push(record);
+        if matches!(m.role(), Role::User | Role::Assistant) && !content.is_empty() && !rebuilt(m) {
+            let by = match m.role() {
+                Role::Assistant => "ASSISTANT",
+                _ if should_exclude(m) => "RUNTIME",
+                _ => "USER",
+            };
+            out.push(format!("{by}: {}", redact_raw_secret_string(&content)));
         }
         if m.role() == Role::Assistant && !m.tool_calls().is_empty() {
-            let group_idx = tool_group_count;
-            tool_group_count += 1;
-            for call in m.tool_calls() {
-                let head_index = out.len();
-                let projected = project_tool_call_record(call, results.get(call.id.as_str()).copied());
-                if let Some((body_offset, prefix_sha256, kind)) = projected.trimmable {
-                    staged.push((group_idx, TrimmableRecord { head_index, body_offset, prefix_sha256, kind, old: false }));
-                }
-                out.push(single_record(Role::Assistant, projected.text));
-            }
+            group += 1;
+            let old = group + WHOLE_RECENT_TOOL_GROUPS <= groups;
+            out.extend(m.tool_calls().iter().map(|call| tool_record(call, results.get(call.id.as_str()).copied(), old)));
         }
     }
-    let protected_from_group = tool_group_count.saturating_sub(SUMMARY_PROTECTED_RECENT_TOOL_GROUPS);
-    let whole_from_group = tool_group_count.saturating_sub(SUMMARY_WHOLE_RECENT_TOOL_GROUPS);
-    let candidates = staged
-        .into_iter()
-        .filter(|(group_idx, _)| *group_idx < protected_from_group)
-        .map(|(group_idx, record)| TrimmableRecord { old: group_idx < whole_from_group, ..record })
-        .collect();
-    let expected_len = out.len();
-    (out, SummaryTrimPlan { expected_len, rows_offset: 0, candidates })
+    out
 }
 
-/// What the isolated summary writer reads: the previous summary (if any) plus
-/// chronological conversation records, and the active user request as
-/// orientation for the first batch.
-pub struct SummaryInput {
-    pub messages: Vec<AgentMessage>,
-    pub active_request: Option<String>,
-    /// Provenance metadata for trimming older tool records.
-    pub(crate) trim_plan: Option<SummaryTrimPlan>,
+/// Which message each row of a [`Material`] is of; an answer stands with the call it answers, as in the rebuild.
+pub(super) struct Places {
+    pub rows: Vec<usize>,
+    pub answers: Vec<usize>,
 }
 
-/// The input the isolated summary writer reads from `messages`, plus the
-/// active user request as orientation (kept verbatim in the successor's
-/// conversation without being replaced or duplicated).
-pub async fn conversation_summary_input(ctx: &FreshContext<'_>, messages: &[AgentMessage]) -> Result<SummaryInput, crate::env::CompactError> {
-    let source = split_fresh_source(ctx, messages).await;
-    let latest_user = latest_actual_user_instruction_index(&source.live);
-    let active_request = match latest_user {
-        Some(index) => {
-            let stripped = strip_runtime_user_context(&source.live[index]);
-            let mut resolved = super::text_utils::with_referenced_text(ctx.attachments, vec![stripped]).await?;
-            let text = redact_raw_secret_string(&content_text(&resolved.remove(0).message.content));
-            (!js_trim(&text).is_empty()).then(|| head_tail_bounded(&text, SUMMARY_TEXT_MAX_CHARS, SUMMARY_TEXT_HEAD_CHARS, SUMMARY_TEXT_TAIL_CHARS))
+/// The rows `live[..until]` as recaps and merges read them, and their places: those of `standing` stay as they are, and the first
+/// `apart` stand before their place. `ids` names the stored item of a message id.
+pub(super) fn material(
+    live: &[AgentMessage],
+    until: usize,
+    standing: &[usize],
+    apart: usize,
+    ids: &HashMap<String, String>,
+    redactor: &dyn Redactor,
+) -> (Material, Places) {
+    let mut material = Material::default();
+    let mut places = Places { rows: Vec::new(), answers: Vec::new() };
+    let (mut met, mut gap) = (0, false);
+    let calls = live.iter().enumerate().flat_map(|(at, m)| m.tool_calls().iter().map(move |call| (at, call)));
+    let asked: HashMap<&str, usize> = calls.filter(|(_, call)| asks_user(call)).map(|(at, call)| (call.id.as_str(), at)).collect();
+    for (at, m) in live.iter().enumerate() {
+        let asked_at = m.tool_call_id().filter(|_| m.role() == Role::Tool).and_then(|id| asked.get(id)).copied();
+        let answer = asked_at.is_some();
+        if asked_at.unwrap_or(at) >= until {
+            continue;
         }
-        None => None,
-    };
-    let rest = without_turn_input(ctx, &source.live, latest_user).await?;
-    let mut out: Vec<AgentMessage> = source.previous_summary.into_iter().collect();
-    let rows_offset = out.len();
-    let (rows, mut trim_plan) = conversation_rows_with_trim_plan(&rest);
-    out.extend(rows);
-    trim_plan.rows_offset = rows_offset;
-    trim_plan.expected_len = out.len();
-    Ok(SummaryInput { messages: out, active_request, trim_plan: Some(trim_plan) })
+        let own = strip_runtime_user_context(m);
+        if !answer && !is_row(&own) {
+            continue;
+        }
+        let text = js_trim(&redact_raw_secret_string(&content_text(&own.message.content))).to_owned();
+        if text.is_empty() {
+            continue;
+        }
+        if !answer {
+            gap |= met <= apart;
+            met += 1;
+            if standing.contains(&at) {
+                gap = true;
+                continue;
+            }
+        }
+        let id = m.message_id.as_ref().map_or_else(|| format!("row-{at}"), |id| ids.get(id).unwrap_or(id).clone());
+        let ts_ms = m.stored.as_ref().and_then(|row| row.get("meta")?.pointer("/transcript/at")?.as_i64()).unwrap_or(0);
+        let row = RecapRow { id, user: answer || m.role() == Role::User, text, ts_ms };
+        if let Some(asked_at) = asked_at {
+            material.answers.push((material.rows.len(), row));
+            places.answers.push(asked_at);
+        } else {
+            if std::mem::take(&mut gap) && !material.rows.is_empty() {
+                material.breaks.push(material.rows.len());
+            }
+            material.rows.push(row);
+            places.rows.push(at);
+        }
+    }
+    // What the session marked sensitive leaves with no request, and a history written before the mark no longer matches.
+    let all = material.rows.iter_mut().chain(material.answers.iter_mut().map(|(_, row)| row)).collect::<Vec<_>>();
+    let shown =
+        redactor.redact(all.iter().map(|row| serde_json::json!({ "role": if row.user { "user" } else { "assistant" }, "content": row.text })).collect());
+    for (row, shown) in all.into_iter().zip(shown) {
+        if let Some(text) = shown.get("content").and_then(serde_json::Value::as_str) {
+            row.text = text.to_owned();
+        }
+    }
+    (material, places)
 }
 
 /// What of a conversation a summary can stand in for: everything but the turn input (the latest request and unanswered
@@ -494,7 +419,7 @@ pub(super) struct Replaceable {
     pub summary: u64,
     /// Tokens of the messages since, tool results and reasoning at their full size, stored text attachments as their text.
     pub conversation: u64,
-    /// Whether [`conversation_summary_input`] finds anything in it to write a summary from.
+    /// Whether it says anything to write from.
     pub readable: bool,
 }
 
@@ -502,7 +427,7 @@ pub(super) struct Replaceable {
 pub(super) async fn replaceable(ctx: &FreshContext<'_>, messages: &[AgentMessage]) -> Result<Replaceable, crate::env::CompactError> {
     let source = split_fresh_source(ctx, messages).await;
     let mut rest = without_turn_input(ctx, &source.live, latest_actual_user_instruction_index(&source.live)).await?;
-    rest.retain(|m| is_compact_conversation_row(m) || !should_exclude(m));
+    rest.retain(|m| is_compact_conversation_row(m) || !rebuilt(m));
     let says = |m: &AgentMessage| m.role() != Role::Tool && (!m.tool_calls().is_empty() || !js_trim(&content_text(&m.message.content)).is_empty());
     let meter = ctx.tail.meter;
     Ok(Replaceable {
@@ -518,216 +443,4 @@ async fn without_turn_input(ctx: &FreshContext<'_>, live: &[AgentMessage], lates
     turn_input.extend(latest_user);
     let rest: Vec<AgentMessage> = live.iter().enumerate().filter(|(i, _)| !turn_input.contains(i)).map(|(_, m)| m.clone()).collect();
     super::text_utils::with_referenced_text(ctx.attachments, rest).await
-}
-
-/// Outcome of progressive summary-input trimming over `head`.
-pub(crate) struct TrimmedSummaryHistory<'a> {
-    pub messages: Cow<'a, [AgentMessage]>,
-    pub trimmed_records: usize,
-    pub before_tokens: u64,
-    pub after_tokens: u64,
-}
-
-fn measure_compaction_prompt_tokens(
-    meter: &MessageMeter<'_>,
-    head: &[AgentMessage],
-    previous: Option<&str>,
-    active_request: Option<&str>,
-    output_budget_tokens: Option<u64>,
-) -> u64 {
-    let prompt = build_compaction_prompt_with_budget(head, previous, active_request, output_budget_tokens);
-    let mut sys = AgentMessage::user(COMPACTION_SYSTEM_PROMPT);
-    sys.message.role = Role::System;
-    meter.messages(&[sys, AgentMessage::user(prompt)])
-}
-
-fn trim_candidate_record(text: &str, candidate: TrimmableRecord) -> Option<String> {
-    if candidate.body_offset > text.len() || !text.is_char_boundary(candidate.body_offset) {
-        return None;
-    }
-    let (prefix, body) = text.split_at(candidate.body_offset);
-    if sha256_bytes(prefix) != candidate.prefix_sha256 {
-        return None;
-    }
-    let trimmed_body = if candidate.old {
-        cut_old_result(body, candidate.kind)?
-    } else if utf16_len(body) <= SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS {
-        return None;
-    } else if candidate.kind == BodyKind::BatchRead {
-        // Known batch read (plain text or rich): use verified batch trimming or keep verbatim—never fall through to single-read slicing.
-        trim_batch_read_body(body, SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS)?
-    } else {
-        trim_search_body(body, SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS, SUMMARY_TRIMMED_READ_SEARCH_HEAD_CHARS, SUMMARY_TRIMMED_READ_SEARCH_TAIL_CHARS)?
-    };
-    Some(format!("{prefix}{trimmed_body}"))
-}
-
-/// Trims what an isolated summary, which reads no cache, can do without: every [`TrimmableRecord::old`] result to its start,
-/// its end and the lines between them that report a failure, then, where the complete prompt still exceeds `target_tokens`,
-/// the more recent successful `read`/`grep` bodies oldest first until it fits. Never touches the newest protected tool
-/// groups, tool arguments, the user's answers, missing/empty results, user/assistant prose, or the previous summary.
-pub(crate) fn trim_summary_history<'a>(
-    meter: &MessageMeter<'_>,
-    head: &'a [AgentMessage],
-    previous: Option<&str>,
-    active_request: Option<&str>,
-    target_tokens: Option<u64>,
-    output_budget_tokens: Option<u64>,
-    trim_plan: Option<&SummaryTrimPlan>,
-) -> TrimmedSummaryHistory<'a> {
-    let untrimmed = |tokens| TrimmedSummaryHistory { messages: Cow::Borrowed(head), trimmed_records: 0, before_tokens: tokens, after_tokens: tokens };
-    let Some(plan) = trim_plan.filter(|plan| plan.rows_offset == 0 && head.len() == plan.expected_len) else {
-        return untrimmed(0);
-    };
-    let candidates = || {
-        plan.candidates
-            .iter()
-            .filter(|candidate| candidate.old || (target_tokens.is_some() && matches!(candidate.kind, BodyKind::BatchRead | BodyKind::Search)))
-    };
-    if candidates().next().is_none() {
-        return untrimmed(0);
-    }
-
-    let before_tokens = measure_compaction_prompt_tokens(meter, head, previous, active_request, output_budget_tokens);
-    let mut working: Option<Vec<AgentMessage>> = None;
-    let mut trimmed_records = 0usize;
-    let mut estimated_tokens = before_tokens;
-    // Whether `estimated_tokens` is a measure of the prompt as it stands.
-    let mut measured = true;
-
-    for &candidate in candidates() {
-        let current = working.as_deref().unwrap_or(head);
-        if !candidate.old
-            && let Some(target) = target_tokens
-            && estimated_tokens <= target
-        {
-            if !measured {
-                estimated_tokens = measure_compaction_prompt_tokens(meter, current, previous, active_request, output_budget_tokens);
-                measured = true;
-            }
-            if estimated_tokens <= target {
-                break;
-            }
-        }
-        let idx = candidate.head_index;
-        if idx >= current.len() || current[idx].role() != Role::Assistant {
-            continue;
-        }
-        let raw = content_text(&current[idx].message.content);
-        let Some(trimmed_text) = trim_candidate_record(&raw, candidate) else {
-            continue;
-        };
-        let mut replacement = current[idx].clone();
-        replacement.message.content = Content::Text(trimmed_text.into());
-        let saved = meter.message(&current[idx]).saturating_sub(meter.message(&replacement));
-        working.get_or_insert_with(|| head.to_vec())[idx] = replacement;
-        trimmed_records += 1;
-        estimated_tokens = estimated_tokens.saturating_sub(saved);
-        measured = false;
-    }
-
-    match working {
-        Some(messages) => {
-            let after_tokens =
-                if measured { estimated_tokens } else { measure_compaction_prompt_tokens(meter, &messages, previous, active_request, output_budget_tokens) };
-            TrimmedSummaryHistory { messages: Cow::Owned(messages), trimmed_records, before_tokens, after_tokens }
-        }
-        None => untrimmed(before_tokens),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use mixdog_core_api::domain::provider::ContentPart;
-    use mixdog_protocol::ProviderId;
-
-    use super::*;
-    use crate::compact::estimate::MediaMeter;
-    use crate::compact::estimate::PartMeter;
-
-    struct NoMedia;
-    impl MediaMeter for NoMedia {
-        fn part(&self, _: &ContentPart) -> PartMeter {
-            PartMeter { text: String::new(), tokens: 0 }
-        }
-    }
-
-    fn call(id: &str, name: &str, args: serde_json::Value) -> ToolCall {
-        ToolCall { id: id.into(), name: name.into(), arguments: args, native_type: None }
-    }
-
-    fn push_tool(messages: &mut Vec<AgentMessage>, name: &str, id: &str, args: serde_json::Value, body: &str, failed: bool) {
-        messages.push(AgentMessage::assistant(String::new(), vec![call(id, name, args)]));
-        messages.push(AgentMessage::tool_text(id, body, if failed { ToolKind::Error } else { ToolKind::Normal }));
-    }
-
-    fn text_of(m: &AgentMessage) -> String {
-        content_text(&m.message.content)
-    }
-
-    /// Defect caught: trimming must run oldest-first on successful `read`/`grep` only, stop once the target is met,
-    /// and leave `shell`, `edit`, failed reads, tool arguments, prose, and protected recent tool calls untouched.
-    #[test]
-    fn progressive_trimming_trims_oldest_read_grep_only_and_stops_at_target() {
-        let owner = ProviderId::from("anthropic");
-        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
-        let big = |tag: &str| {
-            format!("[lines 1-900]\n{tag}_HEAD\n{}\n{tag}_TAIL\n[lines 1-900 of 1200; offset:901 for more]", "code line content value\n".repeat(1_600))
-        };
-        let shell_body = format!("SHELL_HEAD\n{}\nSHELL_TAIL", "stdout diagnostic row\n".repeat(1_200));
-        let edit_body = format!("EDIT_HEAD\n{}\nEDIT_TAIL", "updated diff line row\n".repeat(1_200));
-        let failed_read = format!("FAIL_HEAD\n{}\nFAIL_TAIL", "permission denied trace\n".repeat(1_200));
-
-        // Five groups, so none is old: the first makes four calls at once.
-        let mut raw = vec![
-            AgentMessage::user("USER_CONSTRAINT_VERBATIM"),
-            AgentMessage::assistant(
-                String::new(),
-                vec![
-                    call("r1", "read", serde_json::json!({ "file_path": "old1.rs", "note": "KEEP_ARG_1" })),
-                    call("s1", "shell", serde_json::json!({ "command": "cargo test" })),
-                    call("e1", "edit", serde_json::json!({ "file_path": "lib.rs" })),
-                    call("rf", "read", serde_json::json!({ "file_path": "bad.rs" })),
-                ],
-            ),
-            AgentMessage::tool_text("r1", big("OLD1"), ToolKind::Normal),
-            AgentMessage::tool_text("s1", &shell_body, ToolKind::Normal),
-            AgentMessage::tool_text("e1", &edit_body, ToolKind::Normal),
-            AgentMessage::tool_text("rf", &failed_read, ToolKind::Error),
-        ];
-        push_tool(&mut raw, "grep", "g1", serde_json::json!({ "pattern": "needle" }), &big("GREP1"), false);
-        push_tool(&mut raw, "read", "r2", serde_json::json!({ "file_path": "newer.rs" }), &big("NEWER"), false);
-        push_tool(&mut raw, "read", "recent1", serde_json::json!({ "file_path": "recent1.rs" }), &big("RECENT1"), false);
-        push_tool(&mut raw, "read", "recent2", serde_json::json!({ "file_path": "recent2.rs" }), &big("RECENT2"), false);
-        let (head, plan) = conversation_rows_with_trim_plan(&raw);
-
-        // Choose a target that requires trimming r1 and g1 but lets r2 stay verbatim.
-        let full_tokens = measure_compaction_prompt_tokens(&meter, &head, None, None, None);
-        let first_cand = plan.candidates[0];
-        let one_saved = meter.message(&head[first_cand.head_index]).saturating_sub(meter.message(&{
-            let mut m = head[first_cand.head_index].clone();
-            m.message.content = Content::Text(trim_candidate_record(&text_of(&head[first_cand.head_index]), first_cand).expect("trimmed").into());
-            m
-        }));
-        let target = full_tokens.saturating_sub(one_saved + one_saved / 2);
-
-        let out = trim_summary_history(&meter, &head, None, None, Some(target), None, Some(&plan));
-        assert!(out.after_tokens <= target, "after={} target={target}", out.after_tokens);
-        assert_eq!(out.trimmed_records, 2, "only r1 and g1 should be trimmed before reaching target");
-        // Trimmed oldest read & grep preserve arguments, head, tail, and omission marker.
-        assert!(text_of(&out.messages[1]).contains("KEEP_ARG_1"));
-        assert!(text_of(&out.messages[1]).contains("OLD1_HEAD"));
-        assert!(text_of(&out.messages[1]).contains("OLD1_TAIL"));
-        assert!(text_of(&out.messages[1]).contains("chars omitted]"));
-        assert!(text_of(&out.messages[5]).contains("GREP1_HEAD"));
-        assert!(text_of(&out.messages[5]).contains("chars omitted]"));
-        // Protected: user prose, shell, edit, failed read, post-target read r2, and newest 2 reads.
-        assert_eq!(text_of(&out.messages[0]), text_of(&head[0]));
-        assert_eq!(text_of(&out.messages[2]), text_of(&head[2]));
-        assert_eq!(text_of(&out.messages[3]), text_of(&head[3]));
-        assert_eq!(text_of(&out.messages[4]), text_of(&head[4]));
-        assert_eq!(text_of(&out.messages[6]), text_of(&head[6]));
-        assert_eq!(text_of(&out.messages[7]), text_of(&head[7]));
-        assert_eq!(text_of(&out.messages[8]), text_of(&head[8]));
-    }
 }
