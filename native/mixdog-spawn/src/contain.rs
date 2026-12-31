@@ -554,6 +554,30 @@ mod imp {
             }
         }
 
+        /// `f` on the job, open for as long as it runs; `None` once nothing is left in it.
+        pub(crate) fn lend<T>(&self, f: impl FnOnce(HANDLE) -> T) -> Option<T> {
+            let job = self.handle();
+            (!job.is_null()).then(|| f(*job))
+        }
+
+        /// What is in the job goes on once its last handle closes; an explicit kill still ends it.
+        pub(crate) fn outlive_handles(&self) -> io::Result<()> {
+            let job = self.handle();
+            if job.is_null() {
+                return Ok(());
+            }
+            let limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            let set = unsafe {
+                SetInformationJobObject(
+                    *job,
+                    JobObjectExtendedLimitInformation,
+                    std::ptr::addr_of!(limits).cast(),
+                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                )
+            };
+            if set == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+        }
+
         pub(crate) fn covers_all_descendants(&self) -> bool {
             !self.breakaway_ok
         }

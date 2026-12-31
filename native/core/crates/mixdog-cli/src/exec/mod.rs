@@ -1,7 +1,7 @@
 //! `mixdogd exec`: the headless one-shot (`src/headless-exec.mjs`, `src/headless-command.mjs`).
 //!
-//! Ask once, wait for the background work the session launched and the turns its completions start,
-//! shut down in order, and leave the last turn's answer on stdout, errors on stderr, the usage
+//! Ask once, wait for the background work the session waits for and the turns its completions start,
+//! shut down in order, let the commands nothing waits for run on, and leave the last turn's answer on stdout, errors on stderr, the usage
 //! document rewritten after every model response, and, with `--json`, the lifecycle events. The core it runs on is its own, on a pristine root.
 
 pub mod boundary;

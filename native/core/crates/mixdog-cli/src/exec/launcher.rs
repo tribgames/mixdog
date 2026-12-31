@@ -24,6 +24,7 @@ use mixdog_app_server_client::api::ThreadReducer;
 use mixdog_app_server_daemon::compose::ComposeConfig;
 use mixdog_app_server_daemon::compose::ComposedCore;
 use mixdog_app_server_daemon::compose::JsRuntime;
+use mixdog_app_server_daemon::compose::UnawaitedCommand;
 use mixdog_app_server_daemon::server::Shutdown;
 use mixdog_core_api::domain::ownership::FenceReason;
 use mixdog_core_api::domain::ownership::Ownership;
@@ -38,6 +39,8 @@ use super::boundary::Boundary;
 use super::boundary::HostCredentials;
 use super::seams::CoreLauncher;
 use super::seams::CoreSession;
+use super::seams::Left;
+use super::seams::Unawaited;
 
 /// The pristine root is the run's own temp folder: no other core shares it, so there is no lock to lose.
 struct PrivateRoot(String);
@@ -245,6 +248,29 @@ struct InProcessSession {
 }
 
 #[async_trait]
+impl Unawaited for UnawaitedCommand {
+    fn shown(&self) -> &str {
+        &self.shown
+    }
+
+    fn leave(&self, record: &mut dyn FnMut(&str) -> std::io::Result<()>) -> Result<Option<Left>, String> {
+        let aside = self.aside.as_ref().ok_or("its console ends with this process")?;
+        let pids = aside.pids();
+        if pids.is_empty() {
+            return Ok(None);
+        }
+        aside.hand_over(record).map_err(|error| error.to_string())?;
+        Ok(Some(Left { pids, folder: self.scratch.clone() }))
+    }
+
+    async fn end(&self) {
+        if let Some(aside) = &self.aside {
+            aside.end().await;
+        }
+    }
+}
+
+#[async_trait]
 impl CoreSession for InProcessSession {
     /// A started thread's feed is attached before the call returns: the client folds a thread's notifications only after its
     /// snapshot, and the exec's observations (`ExecLifecycle`'s callbacks in Node) all ride that feed. Header-only: the run
@@ -285,6 +311,10 @@ impl CoreSession for InProcessSession {
             .map_err(|error| format!("{error:?}"))?
             .await
             .map_err(|error| format!("{error:?}"))
+    }
+
+    fn take_unawaited(&self) -> Vec<Box<dyn Unawaited>> {
+        self.core.set_commands_aside().into_iter().map(|command| Box::new(command) as Box<dyn Unawaited>).collect()
     }
 
     /// The extension host and the core's services stopped with the core (`close`).

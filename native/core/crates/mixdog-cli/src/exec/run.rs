@@ -1,6 +1,7 @@
 //! The exec flow (`runHeadlessExec`): validate, build the pristine boundary, start the core on it,
 //! ask once, follow the turns the session's background work starts (up to [`BACKGROUND_CEILING`]), shut down in order,
-//! report.
+//! report. The run waits for what the session's turn loop waits for, as an interactive session does; a command that still runs
+//! and holds no loop is left running at a normal end, and ends with every other one.
 
 use std::collections::BTreeMap;
 use std::collections::HashSet;
@@ -37,6 +38,7 @@ use super::route::clean;
 use super::route::validate_explicit_route;
 use super::seams::CoreLauncher;
 use super::seams::CoreSession;
+use super::seams::Unawaited;
 use super::usage::SessionStats;
 use super::usage::UsageDelta;
 use super::usage::UsageSession;
@@ -45,8 +47,8 @@ use super::usage::write_usage_document;
 
 /// What the run has from a signal on to settle its startup and finish its shutdown (`installProcessSignalCleanup` in exec).
 pub(super) const SIGNAL_CLEANUP_BUDGET: Duration = Duration::from_secs(20);
-/// How long the run waits for the background work its session launched once the ask is answered; what still runs then is
-/// cancelled with the session.
+/// How long the run waits for the background work that holds its session's turn loop once the ask is answered; what still runs
+/// then, waited for or not, is cancelled with the session.
 pub(super) const BACKGROUND_CEILING: Duration = Duration::from_secs(60 * 60);
 
 /// Everything outside the exec the flow depends on.
@@ -112,6 +114,8 @@ struct RunState {
     turn_running: bool,
     /// The session's open turn loop while background work it launched still runs (`Obs::Background`).
     background: Option<Value>,
+    /// The run stopped waiting at [`BACKGROUND_CEILING`].
+    ceiling_reached: bool,
     /// The session's id and model, once the session exists.
     session_id: String,
     session_model: String,
@@ -254,6 +258,7 @@ async fn ask(
                             still_running(state.background.as_ref().unwrap_or(&Value::Null)),
                             BACKGROUND_CEILING.as_secs() / 60
                         ));
+                        state.ceiling_reached = true;
                         break;
                     }
                 }
@@ -381,13 +386,55 @@ async fn execute(
     }
 }
 
-/// The one shutdown: close the session (in-flight writes drained, ledger released), stop the services the run started,
-/// remove the root, which stays when the services did not stop or the startup did not settle (`preserve`): what is
-/// still running may be using it.
-async fn shutdown(handles: &Handles, sink: &dyn Sink, preserve: bool) -> Result<(), String> {
+/// How the run ended, for its shutdown.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// With its answer: the commands no one waits for go on.
+    Answered,
+    Failed,
+    /// With the startup still running, which may be using the root.
+    Unsettled,
+}
+
+/// Leaves each of `commands` running, or ends it with the run when `leave` is false, `stop` came or it cannot be left, and tells
+/// `sink` which. The folders those left may be using.
+async fn settle_commands(commands: &[Box<dyn Unawaited>], boundary: &Boundary, sink: &dyn Sink, leave: bool, stop: &CancellationToken) -> Vec<PathBuf> {
+    let mut kept = Vec::new();
+    for command in commands {
+        // Lets a signal that came meanwhile reach `stop` (`drive`).
+        tokio::task::yield_now().await;
+        if !leave || stop.is_cancelled() {
+            command.end().await;
+            continue;
+        }
+        match command.leave(&mut |processes| boundary.record_users(processes)) {
+            Ok(Some(left)) => {
+                let pids: Vec<String> = left.pids.iter().map(u32::to_string).collect();
+                sink.err(&format!("mixdog: left running: {} (pid {})\n", command.shown(), pids.join(", ")));
+                kept.extend(left.folder);
+            }
+            Ok(None) => {}
+            Err(reason) => {
+                command.end().await;
+                sink.err(&format!("mixdog: ended with the run: {} ({reason})\n", command.shown()));
+            }
+        }
+    }
+    kept
+}
+
+/// The one shutdown: close the session (in-flight writes drained, ledger released), stop the services the run started, leave the
+/// commands an answered run leaves ([`settle_commands`]), remove the root but for the folders those use. The root stays when the
+/// services did not stop or the startup did not settle: what is still running may be using it.
+async fn shutdown(handles: &Handles, sink: &dyn Sink, ending: Ending, stop: &CancellationToken) -> Result<(), String> {
     let mut errors: Vec<String> = Vec::new();
     let mut services_failed = false;
-    if let Some(session) = held(&handles.session) {
+    let (session, boundary) = (held(&handles.session), held(&handles.boundary));
+    let mut unawaited = Vec::new();
+    if let Some(session) = session {
+        if matches!(ending, Ending::Answered) {
+            unawaited = session.take_unawaited();
+        }
         if let Err(error) = session.close().await {
             errors.push(error);
         }
@@ -396,9 +443,10 @@ async fn shutdown(handles: &Handles, sink: &dyn Sink, preserve: bool) -> Result<
             services_failed = true;
         }
     }
-    if let Some(boundary) = held(&handles.boundary) {
-        let how = if services_failed || preserve { Cleanup::PRESERVE } else { Cleanup::AFTER_ANSWER };
-        match boundary.cleanup(how).await {
+    if let Some(boundary) = boundary {
+        let kept = settle_commands(&unawaited, &boundary, sink, errors.is_empty(), stop).await;
+        let how = if services_failed || matches!(ending, Ending::Unsettled) { Cleanup::PRESERVE } else { Cleanup::AFTER_ANSWER };
+        match boundary.cleanup(how, &kept).await {
             Ok(None) => {}
             Ok(Some(error)) => sink.err(&format!("mixdog: shutdown cleanup failed (result unaffected): {error}\n")),
             Err(error) => errors.push(error.to_string()),
@@ -419,18 +467,20 @@ async fn drive<T>(work: impl Future<Output = T>, signal: &mut First, interrupt: 
     tokio::pin!(work);
     let arrived = match *interrupt {
         Some(arrived) => arrived,
+        // A signal first: one that is there when the work goes on is known to it.
         None => tokio::select! {
+            biased;
+            arrived = &mut *signal => {
+                stop.cancel();
+                *interrupt = Some(arrived);
+                arrived
+            }
             done = &mut work => {
                 *interrupt = published(signal);
                 if interrupt.is_some() {
                     stop.cancel();
                 }
                 return Ok(done);
-            }
-            arrived = &mut *signal => {
-                stop.cancel();
-                *interrupt = Some(arrived);
-                arrived
             }
         },
     };
@@ -483,6 +533,7 @@ pub async fn run_exec(opts: ExecOptions, host: Host<'_>, mut signal: Signal) -> 
         messages: HashSet::new(),
         turn_running: false,
         background: None,
+        ceiling_reached: false,
         session_id: String::new(),
         session_model: String::new(),
         usage_log: opts.usage_log.clone(),
@@ -492,7 +543,6 @@ pub async fn run_exec(opts: ExecOptions, host: Host<'_>, mut signal: Signal) -> 
     let mut interrupt = None;
 
     let finished = drive(execute(&mut state, &host, &handles, &opts, &prompt, &route, &stop), &mut signal.first, &mut interrupt, &stop).await;
-    // A startup still running at the deadline may be using the root.
     let settled = finished.is_ok();
     let outcome = match (finished, interrupt) {
         (Ok(outcome), None) => outcome,
@@ -520,7 +570,12 @@ pub async fn run_exec(opts: ExecOptions, host: Host<'_>, mut signal: Signal) -> 
     }
     // A signal during the shutdown gives it the signal's deadline and ends the run with the signal's code once it is over, as
     // Node's signal path does with the cleanup the exit path already began; the exit path records its outcome first.
-    let shut = drive(shutdown(&handles, sink.as_ref(), !settled), &mut signal.first, &mut interrupt, &stop).await;
+    let ending = match error {
+        _ if !settled => Ending::Unsettled,
+        None if !state.ceiling_reached => Ending::Answered,
+        _ => Ending::Failed,
+    };
+    let shut = drive(shutdown(&handles, sink.as_ref(), ending, &stop), &mut signal.first, &mut interrupt, &stop).await;
     // A signal the handlers took before they were retired came during the shutdown, published or not.
     if interrupt.is_none() && !(signal.retire)() {
         interrupt = Some(signal.first.as_mut().await);

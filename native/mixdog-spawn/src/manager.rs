@@ -52,6 +52,9 @@ use crate::contain::ShutdownOutcome;
 use crate::feed::Feed;
 use crate::launch::Launch;
 use crate::launch::environment;
+use crate::left::SetAside;
+use crate::left::Tap;
+use crate::left::Tied;
 use crate::pty;
 use crate::pty::Pty;
 use crate::pty::Root;
@@ -580,6 +583,8 @@ struct OwnedProc {
     proc: Weak<Proc>,
     containment: Arc<Containment>,
     done: watch::Receiver<Option<bool>>,
+    root: u32,
+    taps: Vec<Arc<Tap>>,
 }
 
 #[derive(Default)]
@@ -899,6 +904,7 @@ struct Started {
     root: Root,
     pty: Option<Pty>,
     readers: Vec<(OutputStream, Box<dyn Read + Send>)>,
+    taps: Vec<Arc<Tap>>,
     writer: Option<Box<dyn Write + Send>>,
 }
 
@@ -917,13 +923,15 @@ fn start_piped(
     }
     let stdin = if request.stdin_piped { Some(std::io::pipe()?) } else { None };
     let (out_read, out_write) = std::io::pipe()?;
-    let mut readers: Vec<(OutputStream, Box<dyn Read + Send>)> = Vec::new();
-    readers.push((OutputStream::Stdout, Box::new(out_read)));
+    let (reader, tap) = Tap::on(out_read);
+    let (mut readers, mut taps) = (vec![(OutputStream::Stdout, reader)], vec![tap]);
     let err_write = match request.output {
         OutputMode::Merged => None,
         OutputMode::Separate => {
             let (err_read, err_write) = std::io::pipe()?;
-            readers.push((OutputStream::Stderr, Box::new(err_read)));
+            let (reader, tap) = Tap::on(err_read);
+            readers.push((OutputStream::Stderr, reader));
+            taps.push(tap);
             Some(err_write)
         }
     };
@@ -953,7 +961,7 @@ fn start_piped(
     drop(out_write);
     drop(err_write);
     let writer = stdin.map(|(_, write)| Box::new(write) as Box<dyn Write + Send>);
-    Ok(Started { root: Root::Win(Arc::new(process)), pty: None, readers, writer })
+    Ok(Started { root: Root::Win(Arc::new(process)), pty: None, readers, taps, writer })
 }
 
 #[cfg(unix)]
@@ -970,19 +978,20 @@ fn start_piped(
     let mut cmd = launch.command(request.cwd.as_path(), env);
     cmd.stdin(if request.stdin_piped { Stdio::piped() } else { Stdio::null() });
     let (out_read, out_write) = std::io::pipe()?;
-    let mut readers: Vec<(OutputStream, Box<dyn Read + Send>)> = Vec::new();
+    let (reader, tap) = Tap::on(out_read);
+    let (mut readers, mut taps) = (vec![(OutputStream::Stdout, reader)], vec![tap]);
     match request.output {
         OutputMode::Merged => {
             cmd.stdout(out_write.try_clone()?);
             cmd.stderr(out_write);
-            readers.push((OutputStream::Stdout, Box::new(out_read)));
         }
         OutputMode::Separate => {
             let (err_read, err_write) = std::io::pipe()?;
             cmd.stdout(out_write);
             cmd.stderr(err_write);
-            readers.push((OutputStream::Stdout, Box::new(out_read)));
-            readers.push((OutputStream::Stderr, Box::new(err_read)));
+            let (reader, tap) = Tap::on(err_read);
+            readers.push((OutputStream::Stderr, reader));
+            taps.push(tap);
         }
     }
     {
@@ -1000,7 +1009,7 @@ fn start_piped(
     drop(cmd);
     containment.adopt(child.id());
     let writer = child.stdin.take().map(|stdin| Box::new(stdin) as Box<dyn Write + Send>);
-    Ok(Started { root: Root::Child(child), pty: None, readers, writer })
+    Ok(Started { root: Root::Child(child), pty: None, readers, taps, writer })
 }
 
 /// The output pipes that have not reached their end yet, and the signal for the last one.
@@ -1253,7 +1262,7 @@ fn launch_process(
     };
     let (started, mut commit) = start_under_scope(inner, &launch, &request, &env, &containment, scope.as_deref(), gone, abandoned)?;
 
-    let Started { root, pty, readers, writer } = started;
+    let Started { root, pty, readers, taps, writer } = started;
     let pid = root.pid();
     let feed = Feed::new(options.ring_bytes.unwrap_or(inner.config.ring_bytes));
     if options.replays_after_exit {
@@ -1296,7 +1305,14 @@ fn launch_process(
     let stopping = {
         let mut table = inner.table();
         table.incomplete_coverage |= !proc.containment.covers_all_descendants();
-        table.owned.push(OwnedProc { handle: None, proc: Arc::downgrade(&proc), containment: Arc::clone(&proc.containment), done: proc.done.subscribe() });
+        table.owned.push(OwnedProc {
+            handle: None,
+            proc: Arc::downgrade(&proc),
+            containment: Arc::clone(&proc.containment),
+            done: proc.done.subscribe(),
+            root: pid,
+            taps,
+        });
         table.stopping
     };
     if stopping {
@@ -1384,6 +1400,7 @@ fn start_under_scope<'a>(
                 root: parts.root,
                 pty: Some(parts.pty),
                 readers: vec![(OutputStream::Pty, parts.reader)],
+                taps: vec![parts.tap],
                 writer: Some(parts.writer),
             }),
             None => start_piped(launch, request, env, containment, abandoned),
@@ -1540,6 +1557,26 @@ impl LocalProcessManager {
             }
         }
         outcome
+    }
+
+    /// Takes the command of `handle`, or what it left running, out of this manager: from here no kill, run limit or shutdown of
+    /// the manager reaches it, and its handle names nothing. An error changes nothing.
+    pub fn set_aside(&self, handle: &ProcessHandle) -> Result<SetAside, Tied> {
+        let mut table = self.inner.table();
+        let at = table.owned.iter().position(|owned| owned.handle.as_ref() == Some(handle)).ok_or(Tied::Ending)?;
+        if let Some(proc) = &table.owned[at].proc.upgrade() {
+            let mut life = proc.life();
+            if life.killed.is_some() {
+                return Err(Tied::Ending);
+            }
+            if cfg!(windows) && proc.pty.is_some() {
+                return Err(Tied::Console);
+            }
+            life.finalized = true;
+        }
+        let owned = table.owned.remove(at);
+        table.slots.remove(handle);
+        Ok(SetAside { root: owned.root, containment: owned.containment, taps: owned.taps })
     }
 
     /// [`ProcessManager::spawn`] with the options only in-process callers (the terminal tabs) use.

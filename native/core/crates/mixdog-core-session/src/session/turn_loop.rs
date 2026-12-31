@@ -6,8 +6,7 @@
 //!   then its report's, carried into the owner's queue; the work a pooled worker runs on its assignment included) or an
 //!   automatic continuation is owed (a queue entry that runs with no new decision, a completion that will wake a turn
 //!   included). A background command, the session's own or a worker's, is such work only while the model that started it waits
-//!   for it ([`Holding::holds_loops`]), or in a one-shot run ([`waits_for_commands`]): what the end of any other, or a check-in
-//!   on it, wakes is a loop of its own;
+//!   for it ([`Holding::holds_loops`]): what the end of any other, or a check-in on it, wakes is a loop of its own;
 //! - closes: once no turn runs and neither holds it, as of the latest of its turns' ends and its work's settlements; nothing
 //!   opens it again, and what is started after it opens a loop of its own.
 //!
@@ -120,12 +119,6 @@ pub(crate) fn stamp(row: &mut Map<String, Value>, end: LoopEnd) {
 /// The row `id` that closes a loop between turns.
 pub(crate) fn done_row(id: &str, closing: &Closing) -> Value {
     json!({ "kind": LOOP_DONE, "id": id, LOOP_STARTED_AT: closing.started_at, LOOP_SETTLED_AT: closing.settled_at, LOOP_TURN: closing.turn })
-}
-
-/// Whether every background command holds the loop of the session of `header`: the process of a one-shot run (`mixdog exec`) ends
-/// with its loop, so what a command delivers is answered first.
-pub(crate) fn waits_for_commands(header: &Header) -> bool {
-    super::session_options::header_tool_profile(header) == Some(mixdog_app_protocol::v2::thread::ToolProfile::Headless)
 }
 
 /// The loop the header keeps open.

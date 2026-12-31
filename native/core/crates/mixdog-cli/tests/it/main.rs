@@ -12,6 +12,8 @@ mod crash_record;
 mod graph_worker;
 #[path = "../helpers.rs"]
 mod helpers;
+#[path = "../left_running.rs"]
+mod left_running;
 #[cfg(target_os = "macos")]
 #[path = "../nano_zone.rs"]
 mod nano_zone;

@@ -180,10 +180,14 @@ fn main() -> ExitCode {
             // Prints its own result lines; the status is 0 or 3.
             ExitCode::from(mixdog_app_server_daemon::server_ensure::main(&argument) as u8)
         }
-        Command::Exec(args) => match tie_children() {
-            Ok(()) => exec_command(args),
-            Err(code) => code,
-        },
+        Command::Exec(args) => {
+            #[cfg(target_os = "linux")]
+            mixdog_spawn::left::keep_inherited_descriptors();
+            match tie_children() {
+                Ok(()) => exec_command(args),
+                Err(code) => code,
+            }
+        }
         Command::Helper(helper) => mixdog_cli::helpers::run(helper),
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         Command::Warden => mixdog_spawn::warden::serve(),

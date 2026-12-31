@@ -8,8 +8,7 @@ impl SessionActor {
     /// The work with a live lease that holds this session's loop.
     pub(super) fn loop_work(&self) -> Vec<Holding> {
         let leased = self.provenance().map(|provenance| provenance.holding(self.id.as_str())).unwrap_or_default();
-        let all = super::super::turn_loop::waits_for_commands(&self.projected.header);
-        leased.into_iter().filter(|held| all || held.holds_loops()).collect()
+        leased.into_iter().filter(Holding::holds_loops).collect()
     }
 
     /// What holds the open loop while no turn runs ([`super::super::turn_loop`]): the work of this session's that holds it, and the
@@ -241,7 +240,6 @@ impl SessionActor {
         let holds = self.loop_holds();
         let held = holds.work_ids();
         let provenance = self.provenance();
-        let commands = super::super::turn_loop::waits_for_commands(&self.projected.header);
         let open = self.turn_loop.as_mut()?;
         // Work it waited on when it was last written that holds it no more let go meanwhile, whether or not this thread was told
         // (a reload, a release while it loaded). A header of a version whose loops every command held may name one nobody waits
@@ -252,7 +250,7 @@ impl SessionActor {
             .filter(|task| !held.contains(task))
             .filter_map(|task| {
                 let provenance = provenance.as_ref()?;
-                provenance.get(task).filter(|work| commands || work.may_hold_loops())?;
+                provenance.get(task).filter(|work| work.may_hold_loops())?;
                 provenance.released_at(task)
             })
             .map(|at| i64::try_from(at).unwrap_or(i64::MAX))

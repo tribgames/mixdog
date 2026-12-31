@@ -228,6 +228,11 @@ fn system_directory(get: unsafe extern "system" fn(*mut u16, u32) -> u32) -> Opt
     }
 }
 
+/// The folder of the system's own programs.
+pub(crate) fn system_folder() -> Option<PathBuf> {
+    system_directory(GetSystemDirectoryW)
+}
+
 /// The executable `CreateProcessW` is given, resolved as std's `Command` does (a null application
 /// name would search this process's current directory, which std never does). A program with a
 /// separator is a path; a bare name is looked for in the child's `PATH` when its environment is

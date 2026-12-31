@@ -8,6 +8,7 @@ use std::io::Write;
 use std::path::Path;
 #[cfg(unix)]
 use std::process::Child;
+use std::sync::Arc;
 
 use mixdog_core_api::domain::process::ExitStatus;
 use mixdog_core_api::domain::process::PtySize;
@@ -15,6 +16,7 @@ use mixdog_core_api::domain::process::PtySize;
 use crate::contain::Containment;
 use crate::contain::exit_status;
 use crate::launch::Launch;
+use crate::left::Tap;
 
 /// The process a handle stands for: the root of its tree.
 pub(crate) enum Root {
@@ -91,6 +93,7 @@ pub(crate) struct PtyParts {
     pub root: Root,
     pub pty: Pty,
     pub reader: Box<dyn Read + Send>,
+    pub tap: Arc<Tap>,
     pub writer: Box<dyn Write + Send>,
 }
 
@@ -239,7 +242,8 @@ mod windows {
                 observe,
                 abandoned,
             )?;
-            Ok(PtyParts { root: Root::Win(std::sync::Arc::new(process)), pty, reader: Box::new(reader), writer: Box::new(writer) })
+            let (reader, tap) = Tap::on(reader);
+            Ok(PtyParts { root: Root::Win(std::sync::Arc::new(process)), pty, reader, tap, writer: Box::new(writer) })
         }
     }
 }
@@ -336,8 +340,8 @@ mod unix {
         // The slave ends held by `cmd` close here, so the master sees the end of the session.
         drop(cmd);
         containment.adopt(child.id());
-        let reader = File::from(master.try_clone()?);
+        let (reader, tap) = Tap::on(File::from(master.try_clone()?));
         let writer = File::from(master.try_clone()?);
-        Ok(PtyParts { root: Root::Child(child), pty: Pty { master }, reader: Box::new(reader), writer: Box::new(writer) })
+        Ok(PtyParts { root: Root::Child(child), pty: Pty { master }, reader, tap, writer: Box::new(writer) })
     }
 }

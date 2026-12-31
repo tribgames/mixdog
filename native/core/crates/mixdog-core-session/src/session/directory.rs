@@ -1102,7 +1102,7 @@ impl SessionDirectory {
             for thread in threads {
                 // Work that never held the loop dates no closing of it.
                 if let Some(handle) = directory.loaded(&ThreadId::from(thread.as_str()))
-                    && (work.may_hold_loops() || super::turn_loop::waits_for_commands(&handle.cell.header.load()))
+                    && work.may_hold_loops()
                 {
                     tell_loop(&handle, at.map(|at| i64::try_from(at).unwrap_or(i64::MAX)));
                 }

@@ -488,24 +488,22 @@ async fn a_silent_check_in_leaves_the_finished_loop_as_it_was() {
     assert_eq!(quiet_ends(&handle), (vec![false, true, false], Some(700_000), Some(1_900_000)));
 }
 
-/// The process of a one-shot run ends with its loop: its commands hold it until what they deliver was answered, or they ended
-/// with nothing to tell.
+/// The process of a one-shot run ends with its loop: it waits for the build its model awaits, not for the server beside it.
 #[tokio::test(start_paused = true)]
-async fn a_one_shot_runs_commands_hold_its_loop() {
+async fn a_one_shot_runs_loop_waits_for_its_awaited_command_alone() {
     let (rig, directory, provenance) = rigged();
     let next = launching(&rig, &provenance);
     let handle = start_with_session(&directory, json!({ "toolProfile": "headless", "approvalMode": "implicit" })).await;
-    plan(&next, &[("s1", SHELL, false), ("s2", SHELL, false)]);
+    plan(&next, &[("build", SHELL, false), ("server", SHELL, false)]);
+    lock(&next).marks = vec![("build", true)];
     at(&rig, 1_000);
-    turn(&handle, "start two builds", "op-1").await;
+    turn(&handle, "start a build and a server", "op-1").await;
     assert_eq!(shown(&handle, 1).await, [end(1_000, None)]);
-    assert_eq!(shown_loop(&handle).expect("open")["shells"], json!(2));
+    assert_eq!(shown_loop(&handle).expect("open")["shells"], json!(1));
     at(&rig, 5_000);
-    reported(&directory, &provenance, &next, &handle.id, "s1", WorkState::Completed, 4_000).await;
-    assert_eq!(shown(&handle, 2).await[1], end(1_000, None));
-    at(&rig, 8_000);
-    ended(&next, &provenance, "s2", WorkState::Cancelled, 7_000).await;
-    assert_eq!(shown(&handle, 3).await[2], done(1_000, 7_000));
+    reported(&directory, &provenance, &next, &handle.id, "build", WorkState::Completed, 4_000).await;
+    assert_eq!(shown(&handle, 2).await[1], end(1_000, Some(5_000)));
+    assert_eq!(held(&provenance, &handle.id), [("server".to_owned(), true)], "the server runs on");
 }
 
 /// A cancel that reports continues the loop through its report's turn; one told to nobody lets the loop go at its settlement.

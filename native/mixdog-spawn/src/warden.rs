@@ -147,6 +147,15 @@ pub fn tie(pid: u32, end: End) -> io::Result<()> {
     write_name(fd, &line[..len])
 }
 
+/// Lets go of the session `pid` leads: it goes on when this process ends.
+pub(crate) fn untie(pid: u32) -> io::Result<()> {
+    let fd = TIE.load(Ordering::Acquire);
+    if fd < 0 {
+        return Ok(());
+    }
+    write_name(fd, format!("-{pid}\n").as_bytes())
+}
+
 /// One write of a name to the warden's input, again when interrupted. A name is at most PIPE_BUF bytes, so the write is whole
 /// or fails, whatever other processes write at the same time. Async-signal-safe.
 fn write_name(fd: i32, name: &[u8]) -> io::Result<()> {
@@ -195,6 +204,8 @@ fn put_decimal(n: u32, out: &mut [u8], at: usize) -> usize {
     at + count
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) use watch::Followed;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use watch::install;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -282,6 +293,22 @@ mod watch {
         interrupt: Option<Duration>,
     }
 
+    /// Sessions followed by a process that ends none of them.
+    pub(crate) struct Followed(Vec<Session>);
+
+    impl Followed {
+        /// Each by its id and its leader's start token, if that was read when it was recorded.
+        pub(crate) fn of(sessions: impl Iterator<Item = (u32, Option<String>)>) -> Self {
+            Self(sessions.map(|(sid, token)| Session { sid, token, interrupt: None }).collect())
+        }
+
+        /// Whether any still holds a process, looked at now.
+        pub(crate) fn any_left(&mut self) -> bool {
+            look(&mut self.0);
+            !self.0.is_empty()
+        }
+    }
+
     pub(super) fn watch(mut input: impl Read + AsFd) -> io::Result<()> {
         let mut followed: Vec<Session> = Vec::new();
         let mut line: Vec<u8> = Vec::new();
@@ -311,14 +338,19 @@ mod watch {
         end(&followed)
     }
 
-    /// Follows the session named by each line `bytes` ends; `line` holds what came of a line not ended yet.
+    /// Follows the session named by each line `bytes` ends, or lets go of the one a `-` stands before ([`untie`]); `line` holds
+    /// what came of a line not ended yet.
     fn named(bytes: &[u8], line: &mut Vec<u8>, followed: &mut Vec<Session>) {
         for &byte in bytes {
             if byte != b'\n' {
                 line.push(byte);
                 continue;
             }
-            let parsed = std::str::from_utf8(line).ok().and_then(|text| {
+            let text = std::str::from_utf8(line).ok();
+            if let Some(untied) = text.and_then(|text| text.strip_prefix('-')?.parse::<u32>().ok()) {
+                followed.retain(|session| session.sid != untied);
+            }
+            let parsed = text.and_then(|text| {
                 let (pid, wait_ms) = match text.split_once(' ') {
                     Some((pid, wait_ms)) => (pid, Some(wait_ms.parse::<u64>().ok()?)),
                     None => (text, None),
@@ -523,6 +555,39 @@ mod tests {
             panic!("the tied session outlived its owner");
         }
         assert_eq!(shell.wait().unwrap().signal(), Some(libc::SIGKILL), "the session's leader was killed");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_session_let_go_of_goes_on_after_its_owner() {
+        use std::os::fd::IntoRawFd;
+        use std::os::unix::process::CommandExt;
+        use std::os::unix::process::ExitStatusExt;
+
+        let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (input, tie_end) = std::io::pipe().unwrap();
+        TIE.store(tie_end.into_raw_fd(), Ordering::Release);
+        let warden = std::thread::spawn(move || watch::watch(input));
+        let start = || {
+            let mut sleep = std::process::Command::new("sleep");
+            // SAFETY: the hook is enter_session, async-signal-safe.
+            unsafe { sleep.arg("600").pre_exec(enter_session) };
+            sleep.spawn().unwrap()
+        };
+        let (mut left, mut tied) = (start(), start());
+        untie(left.id()).unwrap();
+        // The owner's end: the last writer of the warden's input closes.
+        // SAFETY: the descriptor is the write end stored above, closed once.
+        unsafe { libc::close(TIE.swap(-1, Ordering::AcqRel)) };
+        warden.join().unwrap().unwrap();
+        assert_eq!(tied.wait().unwrap().signal(), Some(libc::SIGKILL));
+        let running = left.try_wait().unwrap().is_none();
+        let mut followed = watch::Followed::of(std::iter::once((left.id(), crate::osproc::OsReader::identity(left.id()))));
+        let seen = followed.any_left();
+        left.kill().unwrap();
+        left.wait().unwrap();
+        assert!(running && seen, "the session let go of still runs, and is followed");
+        assert!(!followed.any_left(), "a session that ended is followed no longer");
     }
 
     /// The defect this catches: on macOS (`pre_exec` disables `posix_spawn` and there is no `pipe2`), a sibling spawn's

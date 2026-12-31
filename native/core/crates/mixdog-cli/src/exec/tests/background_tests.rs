@@ -142,7 +142,8 @@ fn answer(seen: [usize; 2]) -> String {
     if seen == [0, 0] { "WAITING".to_owned() } else { format!("REPORT {seen:?}") }
 }
 
-/// The model: it starts both commands in the background, ends the turn, then reports the completions it was given. `asked` keeps
+/// The model: it starts both commands in the background, waits for them (`task await`), ends the turn, then reports the
+/// completions it was given. `asked` keeps
 /// what each request of the run's turns delivered; a title request, which carries no tools, is none.
 async fn serve(listener: TcpListener, asked: Arc<Mutex<Vec<[usize; 2]>>>) {
     let command = if cfg!(windows) {
@@ -156,12 +157,17 @@ async fn serve(listener: TcpListener, asked: Arc<Mutex<Vec<[usize; 2]>>>) {
             continue;
         };
         let turns = body["tools"].as_array().is_some_and(|tools| !tools.is_empty());
-        let started = body["messages"].as_array().into_iter().flatten().any(|message| message["role"] == "tool");
+        let results = body["messages"].as_array().into_iter().flatten().filter(|message| message["role"] == "tool").count();
         let seen = delivered(&body);
         if turns {
             asked.lock().unwrap().push(seen);
         }
-        let (deltas, finish) = if turns && !started {
+        let (deltas, finish) = if turns && results == CALLS.len() {
+            let ids = CALLS.map(|call| mixdog_protocol::short_note::short_id(&format!("task-{call}"))).join(" ");
+            let arguments = json!({ "action": "await", "task_id": ids }).to_string();
+            let call = json!([{ "index": 0, "id": "call_await", "type": "function", "function": { "name": "task", "arguments": arguments } }]);
+            (vec![json!({ "role": "assistant", "tool_calls": call })], "tool_calls")
+        } else if turns && results == 0 {
             let arguments = json!({ "command": command, "background": true }).to_string();
             let calls: Vec<Value> = CALLS
                 .iter()
@@ -181,10 +187,10 @@ async fn serve(listener: TcpListener, asked: Arc<Mutex<Vec<[usize; 2]>>>) {
     }
 }
 
-/// `mixdog exec --json` whose turn ends while its background commands run: each completion is delivered to the model once, in
+/// `mixdog exec --json` whose turn ends while the background commands it waits for run: each completion is delivered to the model once, in
 /// a turn that has one to report, and the last such turn's text is the run's result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_background_command_that_ends_after_the_turn_is_reported_by_a_follow_up_turn() {
+async fn an_awaited_command_that_ends_after_the_turn_is_reported_by_a_follow_up_turn() {
     let dir = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -209,12 +215,12 @@ async fn a_background_command_that_ends_after_the_turn_is_reported_by_a_follow_u
     assert_eq!(types(&ends(&events)), ["turn.completed", "result"], "{lines}");
     let result = events.last().unwrap();
     assert_eq!((&result["subtype"], &result["result"]), (&json!("success"), &json!("REPORT [1, 1]")), "asked {asked:?}: {lines}");
-    assert_eq!(asked[..2], [[0, 0], [0, 0]], "the turn that started the commands");
-    assert!(asked[1..].windows(2).all(|pair| pair[0] != pair[1]), "a follow-up request with nothing new to report: {asked:?}");
+    assert_eq!(asked[..3], [[0, 0]; 3], "the turn that started the commands and marked them waited for");
+    assert!(asked[2..].windows(2).all(|pair| pair[0] != pair[1]), "a follow-up request with nothing new to report: {asked:?}");
     assert_eq!(result["provider_requests"], json!(asked.len()), "{lines}");
-    assert_eq!(result["tool_calls"], json!(CALLS.len()), "a completion's card is no call: {lines}");
+    assert_eq!(result["tool_calls"], json!(CALLS.len() + 1), "a completion's card is no call: {lines}");
     let messages: Vec<&str> =
         events.iter().filter(|event| event["item"]["type"] == "agent_message").map(|event| event["item"]["text"].as_str().unwrap()).collect();
-    let written: Vec<String> = std::iter::once(STARTING.to_owned()).chain(asked[1..].iter().map(|seen| answer(*seen))).collect();
+    let written: Vec<String> = std::iter::once(STARTING.to_owned()).chain(asked[2..].iter().map(|seen| answer(*seen))).collect();
     assert_eq!(messages, written, "each message once, in order: {lines}");
 }

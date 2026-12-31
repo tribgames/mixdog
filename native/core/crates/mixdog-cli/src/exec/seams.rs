@@ -2,6 +2,7 @@
 //! in-process one, started on the pristine root and spoken to over the app protocol like any other
 //! client; the composition root implements these (it alone knows how a core is assembled).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -11,6 +12,28 @@ use mixdog_rt::CancellationToken;
 use serde_json::Value;
 
 use super::boundary::Boundary;
+
+/// A command that still runs and no model waits for, taken out of its session. It ends with this process unless it is left.
+#[async_trait]
+pub trait Unawaited: Send + Sync {
+    /// What a person is shown it as.
+    fn shown(&self) -> &str;
+
+    /// Lets it go on after this process: the artifact the caller asked for may be its server. `record` keeps the processes given to
+    /// it, as `mixdog_spawn::left::still_run` takes them, before it is let go. `None`: it has ended. After an error it is still to
+    /// be ended.
+    fn leave(&self, record: &mut dyn FnMut(&str) -> std::io::Result<()>) -> Result<Option<Left>, String>;
+
+    async fn end(&self);
+}
+
+/// A command left running.
+pub struct Left {
+    /// What to end it by.
+    pub pids: Vec<u32>,
+    /// The folder it may be using: its session's scratch folder.
+    pub folder: Option<PathBuf>,
+}
 
 /// One connection to the exec's core.
 #[async_trait]
@@ -22,9 +45,12 @@ pub trait CoreSession: Send + Sync {
     async fn lost(&self) -> String;
 
     /// Closes the session: the connection, then everything still in flight to disk (agent trace,
-    /// session log) and the usage ledger, so the root can be removed. Background work the model
-    /// left running is detached, never reaped: the artifact the caller asked for may be its server.
+    /// session log) and the usage ledger, so the root can be removed. Ends every command that still runs and was not
+    /// taken out ([`Self::take_unawaited`]).
     async fn close(&self) -> Result<(), String>;
+
+    /// Before a normal end's `close`: the commands that still run and no model waits for, which `close` then does not end.
+    fn take_unawaited(&self) -> Vec<Box<dyn Unawaited>>;
 
     /// Stops the services the run itself started (extension host, child daemons).
     async fn stop_services(&self) -> Result<(), String>;

@@ -885,6 +885,26 @@ impl ExecRuntime {
         jobs
     }
 
+    /// The background commands no model waits for, in the order they started, each with what a person is shown it as and its
+    /// session's scratch folder: those that run and those whose processes do. Not one still waiting for its slot, nor one whose cancel was asked for.
+    pub fn unawaited(&self) -> Vec<(Arc<Job>, String, Option<PathBuf>)> {
+        let provenance = self.provenance();
+        let awaited = |job: &Job| !job.survivors && provenance.as_ref().and_then(|provenance| provenance.get(&job.id)).is_some_and(|work| work.awaited);
+        let mut jobs = self.background_jobs(|_| true);
+        jobs.retain(|job| {
+            let state = job.state();
+            (state.spawned_ms.is_some() || job.survivors) && !state.cancel_asked && !state.out_of_reach
+        });
+        jobs.retain(|job| !awaited(job));
+        jobs.into_iter()
+            .map(|job| {
+                let shown = self.title(&job.owner, None, job.written.as_ref().unwrap_or(&job.command));
+                let scratch = self.config.data_dir.as_deref().and_then(|data| crate::exec::session_scratch_dir(data, job.owner.as_str()));
+                (job, shown, scratch)
+            })
+            .collect()
+    }
+
     /// The jobs of every owner but `owner` that `given` names.
     pub(crate) fn named_elsewhere(&self, owner: &ThreadId, given: &str) -> Vec<Arc<Job>> {
         self.jobs_of(|job| &job.owner != owner && mixdog_protocol::short_note::names_task(&job.id, given))

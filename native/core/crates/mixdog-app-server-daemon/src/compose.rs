@@ -1116,6 +1116,16 @@ pub(crate) async fn flush_at_exit(log: &crate::daemon_log::DaemonLog, usage: &mi
     usage.flush_final().await;
     log.flush().await;
 }
+/// A background command no model waits for ([`ComposedCore::set_commands_aside`]).
+pub struct UnawaitedCommand {
+    /// What a person is shown it as.
+    pub shown: String,
+    /// Its session's scratch folder.
+    pub scratch: Option<std::path::PathBuf>,
+    /// `None` for one in a Windows pseudo-console, which stays the core's and ends with it.
+    pub aside: Option<mixdog_spawn::left::SetAside>,
+}
+
 impl ComposedCore {
     /// The wire limits this core was composed with.
     pub fn limits(&self) -> &Limits {
@@ -1142,6 +1152,24 @@ impl ComposedCore {
     /// The shell/task runtime; Exec::wakes is the hub SessionDeps::wakes shares.
     pub fn exec(&self) -> &Exec {
         &self.exec
+    }
+
+    /// Takes the background commands no model waits for, and the processes they left, out of this core, whose stop then ends none
+    /// of them. For a process that ends with its one run (`mixdogd exec`); a daemon's commands end with it.
+    pub fn set_commands_aside(&self) -> Vec<UnawaitedCommand> {
+        let runtime = &self.exec.runtime;
+        let set_aside = |(job, shown, scratch): (Arc<mixdog_tools::exec::Job>, String, Option<std::path::PathBuf>)| {
+            let aside = match self.local_processes.set_aside(&job.handle) {
+                Ok(aside) => Some(aside),
+                Err(mixdog_spawn::left::Tied::Console) => None,
+                Err(mixdog_spawn::left::Tied::Ending) => return None,
+            };
+            if aside.is_some() {
+                runtime.release(&job);
+            }
+            Some(UnawaitedCommand { shown, scratch, aside })
+        };
+        runtime.unawaited().into_iter().filter_map(set_aside).collect()
     }
 
     /// The one file service the tools and `WriteHost` share.

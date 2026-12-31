@@ -15,6 +15,7 @@ mod contain;
 pub mod detached;
 mod feed;
 mod launch;
+pub mod left;
 pub mod manager;
 #[cfg(unix)]
 mod osproc;

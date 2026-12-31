@@ -37,6 +37,8 @@ use super::run::Signal;
 use super::run::run_exec;
 use super::seams::CoreLauncher;
 use super::seams::CoreSession;
+use super::seams::Left;
+use super::seams::Unawaited;
 
 mod acp_tests;
 mod background_tests;
@@ -169,6 +171,27 @@ struct CloseHold {
     seen: oneshot::Receiver<()>,
 }
 
+struct FakeCommand {
+    order: Arc<Mutex<Vec<&'static str>>>,
+    leave_error: Option<String>,
+    scratch: PathBuf,
+}
+
+#[async_trait]
+impl Unawaited for FakeCommand {
+    fn shown(&self) -> &str {
+        "serve"
+    }
+    fn leave(&self, record: &mut dyn FnMut(&str) -> std::io::Result<()>) -> Result<Option<Left>, String> {
+        self.order.lock().unwrap().push("left");
+        record("7 token\n").unwrap();
+        self.leave_error.clone().map_or_else(|| Ok(Some(Left { pids: vec![7, 8], folder: Some(self.scratch.clone()) })), Err)
+    }
+    async fn end(&self) {
+        self.order.lock().unwrap().push("ended");
+    }
+}
+
 struct FakeSession {
     feed: Arc<dyn ThreadReducer>,
     thread_id: String,
@@ -177,6 +200,9 @@ struct FakeSession {
     order: Arc<Mutex<Vec<&'static str>>>,
     close_error: Option<String>,
     services_error: Option<String>,
+    unawaited: bool,
+    leave_error: Option<String>,
+    data_dir: PathBuf,
     probes: Arc<Mutex<Vec<Option<String>>>>,
     hold_close: Mutex<Option<CloseHold>>,
     signal_on_close: Mutex<Option<oneshot::Sender<()>>>,
@@ -236,6 +262,14 @@ impl CoreSession for FakeSession {
         self.close_error.clone().map_or(Ok(()), Err)
     }
 
+    fn take_unawaited(&self) -> Vec<Box<dyn Unawaited>> {
+        let scratch = self.data_dir.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("in-use"), "").unwrap();
+        let command = FakeCommand { order: self.order.clone(), leave_error: self.leave_error.clone(), scratch };
+        self.unawaited.then(|| Box::new(command) as Box<dyn Unawaited>).into_iter().collect()
+    }
+
     async fn stop_services(&self) -> Result<(), String> {
         self.order.lock().unwrap().push("services");
         self.services_error.clone().map_or(Ok(()), Err)
@@ -253,6 +287,9 @@ struct FakeLauncher {
     thread_id: String,
     close_error: Option<String>,
     services_error: Option<String>,
+    /// The session still runs commands no model waits for when it ends.
+    unawaited: bool,
+    leave_error: Option<String>,
     order: Arc<Mutex<Vec<&'static str>>>,
     session: Mutex<Option<Arc<FakeSession>>>,
     captured: Mutex<Option<Captured>>,
@@ -273,6 +310,8 @@ impl FakeLauncher {
             thread_id: thread_id.into(),
             close_error: None,
             services_error: None,
+            unawaited: false,
+            leave_error: None,
             order: Arc::default(),
             session: Mutex::default(),
             captured: Mutex::default(),
@@ -336,6 +375,9 @@ impl CoreLauncher for FakeLauncher {
             order: self.order.clone(),
             close_error: self.close_error.clone(),
             services_error: self.services_error.clone(),
+            unawaited: self.unawaited,
+            leave_error: self.leave_error.clone(),
+            data_dir: boundary.data_dir.clone(),
             probes: self.probes.clone(),
             hold_close: Mutex::new(self.hold_close.lock().unwrap().take()),
             signal_on_close: Mutex::new(self.signal_on_close.lock().unwrap().take()),
@@ -554,7 +596,8 @@ async fn a_follow_up_turn_that_does_not_complete_fails_the_run() {
 async fn background_work_past_the_ceiling_is_named_and_cancelled_with_the_session() {
     let dir = tempfile::tempdir().unwrap();
     let open = turn_loop(Some(json!({ "startedAt": T, "turnId": "turn_1", "running": 1, "queued": 0, "shells": 2, "reports": 0 })));
-    let launcher = FakeLauncher::new("sess_ceiling", vec![Turn::Events(vec![open, assistant("started"), completed()])]);
+    let mut launcher = FakeLauncher::new("sess_ceiling", vec![Turn::Events(vec![open, assistant("started"), completed()])]);
+    launcher.unawaited = true;
     let started = tokio::time::Instant::now();
     let (code, sink) = run_with(options(dir.path()), &launcher, dir.path(), never()).await;
 
@@ -563,7 +606,148 @@ async fn background_work_past_the_ceiling_is_named_and_cancelled_with_the_sessio
     assert_eq!(sink.stderr(), ["mixdog: 1 agent(s) at work, 2 shell job(s) still running after 60 minutes; cancelling it and exiting\n"]);
     assert_eq!(sink.stdout(), ["started\n"]);
     assert_eq!(launcher.prompts(), ["fix it"]);
-    assert!(launcher.order.lock().unwrap().contains(&"close"), "the shutdown closed the session");
+    assert_eq!(*launcher.order.lock().unwrap(), ["close", "services"], "the shutdown closed the session with every command");
+}
+
+/// An answered run leaves the commands nothing waits for once everything else has ended, names each, and keeps of its root only
+/// the folder they may be using. One that cannot be left ends with the run and is named.
+#[tokio::test]
+async fn an_answered_run_leaves_its_unawaited_commands_and_only_their_folder() {
+    for leave_error in [None, Some("no reader".to_owned())] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = FakeLauncher::new("sess_leaves", vec![Turn::Events(vec![assistant("serving"), completed()])]);
+        launcher.unawaited = true;
+        launcher.leave_error = leave_error.clone();
+        let (code, sink) = run_with(options(dir.path()), &launcher, dir.path(), never()).await;
+
+        assert_eq!((code, sink.stdout()), (0, vec!["serving\n".to_owned()]));
+        let order = launcher.order.lock().unwrap().clone();
+        let root = launcher.root();
+        if leave_error.is_none() {
+            assert_eq!(order, ["close", "services", "left"]);
+            assert_eq!(sink.stderr(), ["mixdog: left running: serve (pid 7, 8)\n"]);
+            let names = |dir: &Path| {
+                let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+                names.sort();
+                names
+            };
+            assert_eq!((names(&root), names(&root.join("data"))), (vec!["data".to_owned(), "users".into()], vec!["scratch".to_owned()]));
+            assert!(root.join("data/scratch/in-use").is_file());
+        } else {
+            assert_eq!(order, ["close", "services", "left", "ended"]);
+            assert_eq!(sink.stderr(), ["mixdog: ended with the run: serve (no reader)\n"]);
+            assert!(!root.exists());
+        }
+    }
+}
+
+/// A run removes the roots of earlier runs once nothing recorded in them runs, and touches no other folder.
+#[test]
+fn a_root_is_swept_once_nothing_that_uses_it_runs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = |name: &str, users: Option<String>| {
+        let root = temp.path().join(name);
+        std::fs::create_dir_all(root.join("data/scratch")).unwrap();
+        std::fs::write(root.join("data/scratch/file"), "").unwrap();
+        if let Some(users) = users {
+            std::fs::write(root.join("users"), users).unwrap();
+        }
+        root
+    };
+    let me = mixdog_spawn::left::this_process();
+    let earlier = format!("{} 1\n", std::process::id());
+    let used = root("mixdog-headless-pristine-used", Some(format!("{earlier}{me}")));
+    let unused = root("mixdog-headless-pristine-unused", Some(earlier.clone()));
+    let unknown = root("mixdog-headless-pristine-unknown", None);
+    let other = root("other", Some(earlier));
+    super::boundary::sweep(temp.path());
+    assert_eq!([used, unused, unknown, other].map(|root| root.exists()), [true, false, true, true]);
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 3, "the sweep leaves no folder of its own");
+}
+
+/// A record that is not whole keeps its root, and neither a link in place of a root nor one in place of the record is followed.
+#[test]
+fn a_sweep_keeps_what_it_cannot_judge_and_follows_no_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let ended = format!("{} 1\n", std::process::id());
+    let root = |name: &str, users: &str| {
+        let root = temp.path().join(format!("mixdog-headless-pristine-{name}"));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("users"), users).unwrap();
+        root
+    };
+    let unread = ["", "\n", "no process\n", "12", "12 3", &format!("{ended}x"), &format!("{ended}\n"), &format!("{ended}x 1\n")];
+    let mut kept: Vec<PathBuf> = unread.iter().enumerate().map(|(index, users)| root(&index.to_string(), users)).collect();
+    let bytes = root("bytes", "");
+    std::fs::write(bytes.join("users"), [ended.as_bytes(), &[0xff, b'\n']].concat()).unwrap();
+    kept.push(bytes);
+
+    let target = elsewhere.path().join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("users"), &ended).unwrap();
+    let link = temp.path().join("mixdog-headless-pristine-link");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let linked = root("record", "");
+        std::fs::remove_file(linked.join("users")).unwrap();
+        std::os::unix::fs::symlink(target.join("users"), linked.join("users")).unwrap();
+        kept.push(linked);
+    }
+    // A junction needs no privilege, as a symbolic link does.
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&target).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    // One that goes, with a link in it to what stays.
+    let gone = root("gone", &ended);
+    std::fs::rename(&link, gone.join("inner")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&target).output().unwrap().status.success());
+    kept.push(link);
+
+    super::boundary::sweep(temp.path());
+    assert!(!gone.exists());
+    for root in kept {
+        assert!(root.symlink_metadata().is_ok(), "{}", root.display());
+    }
+    assert_eq!(std::fs::read_to_string(target.join("users")).unwrap(), ended);
+}
+
+/// A failed turn, a failed shutdown and a signal, even one that only the end of the shutdown shows, leave no command running.
+#[tokio::test]
+async fn a_run_that_fails_or_is_signalled_leaves_no_command_running() {
+    let answered = || vec![Turn::Events(vec![assistant("serving"), completed()])];
+    let failed = || vec![Turn::Events(vec![turn_done("failed", Some("boom"), None, None)])];
+    let cases: [(Vec<Turn>, Option<&str>, bool, i32, &[&str]); 3] = [
+        (failed(), None, false, 1, &["close", "services"]),
+        (answered(), Some("store stuck"), false, 1, &["close", "services", "ended"]),
+        (answered(), None, true, 143, &["close", "services", "ended"]),
+    ];
+    for (turns, close_error, signalled, expected, order) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut launcher = FakeLauncher::new("sess_ends", turns);
+        launcher.unawaited = true;
+        launcher.close_error = close_error.map(str::to_owned);
+        let signal = if signalled {
+            let (publish, published) = oneshot::channel();
+            *launcher.signal_on_close.lock().unwrap() = Some(publish);
+            signal_when(async move {
+                let _ = published.await;
+                Interrupt { code: 143, at: Instant::now() }
+            })
+        } else {
+            never()
+        };
+        let (code, _) = run_with(options(dir.path()), &launcher, dir.path(), signal).await;
+        assert_eq!(code, expected);
+        assert_eq!(*launcher.order.lock().unwrap(), order);
+        assert!(!launcher.root().exists());
+    }
 }
 
 fn lifecycle_script() -> Vec<RpcNotification> {

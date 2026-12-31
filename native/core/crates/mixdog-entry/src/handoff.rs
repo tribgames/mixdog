@@ -2,7 +2,7 @@
 //! subcommands a core starts its own program with. The run is `mixdogd`'s with this process's standard streams, console, working
 //! folder and environment, and its exit status is this program's: on Unix this process becomes `mixdogd`; on Windows it waits for
 //! it, leaves Ctrl+C and Ctrl+Break to it (an exec's, the console's close too), as it shares this console, and ends it when this
-//! process is ended. No other `mixdogd` stands in for the one beside this program: a missing one, or one of another version, is
+//! process is ended; what an exec that succeeded left running goes on. No other `mixdogd` stands in for the one beside this program: a missing one, or one of another version, is
 //! refused.
 #![allow(
     clippy::disallowed_methods,
@@ -78,11 +78,15 @@ fn run(daemon: &Path, words: &[OsString], exec: bool) -> Result<i32, String> {
     let mut child = command.spawn().map_err(|error| cannot_run(&error))?;
     job::start_bound(&mut child).map_err(|error| cannot_run(&error))?;
     let status = child.wait().map_err(|error| cannot_run(&error))?;
+    if exec && status.success() {
+        job::let_go();
+    }
     Ok(status.code().unwrap_or(1))
 }
 
 /// Ending this process ends the `mixdogd` it handed its run to, as it ended the run this program once made in its own process;
-/// on an exec's console close, what the run left ends with `mixdogd` instead.
+/// on an exec's console close, what the run left ends with `mixdogd` instead. What an exec that succeeded left running goes on
+/// ([`let_go`]).
 #[cfg(windows)]
 mod job {
     use std::ffi::c_void;
@@ -142,6 +146,19 @@ mod job {
             return Err(format!("it could not be resumed (NTSTATUS 0x{resumed:08x})"));
         }
         Ok(())
+    }
+
+    /// What is still in the job goes on after this process.
+    pub(super) fn let_go() {
+        let job = JOB.load(Ordering::SeqCst);
+        if job.is_null() {
+            return;
+        }
+        // SAFETY: plain data, valid zeroed: a job without limits.
+        let info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
+        // SAFETY: sets the limits of this process's open job from `info`, which outlives the call.
+        unsafe { SetInformationJobObject(job, JobObjectExtendedLimitInformation, std::ptr::from_ref(&info).cast::<c_void>(), size) };
     }
 
     /// The console's close: `mixdogd` holds the job too, so the system's end of this process does not end it before its own
