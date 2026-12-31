@@ -3,9 +3,10 @@ import { useEffect, useRef, useState } from 'react';
 import type { DesktopApi, DesktopBrowserImportProfile, DesktopCookieAutoImportStatus } from '../../shared/contract';
 import { ErrorNotice } from '../ErrorNotice';
 import { t, uiFormatLocale } from '../i18n';
+import { momentText } from '../time-format-preference';
 import { SelectRow, ToggleRow } from './capability-controls';
 import { watchSettingsRead } from './read-recovery';
-import { Group } from '../ui/group';
+import { Group, Row } from '../ui/group';
 import { Button } from '../ui/primitives';
 
 type CookieAutoImportApi = Partial<
@@ -19,7 +20,7 @@ type CookieAutoImportApi = Partial<
   >
 >;
 
-/** The one-line state of the last run; empty until there is one to report. */
+/** How the last run went; empty until there is one to report. */
 function cookieAutoImportSummary(status: DesktopCookieAutoImportStatus): string {
   if (status.running) return t('In progress');
   // A skip is reported only while it is the latest attempt, so it outranks an earlier recorded failure.
@@ -37,8 +38,8 @@ function cookieAutoImportSummary(status: DesktopCookieAutoImportStatus): string 
   const last =
     status.lastImportAt === undefined
       ? ''
-      : t('Last imported {{time}} · {{total}} cookies', {
-          time: new Date(status.lastImportAt).toLocaleString(uiFormatLocale()),
+      : t('Imported {{total}} cookies on {{time}}', {
+          time: momentText(status.lastImportAt, uiFormatLocale()),
           total: (status.lastCount ?? 0).toLocaleString(uiFormatLocale()),
         });
   return [state, last].filter(Boolean).join(' ');
@@ -143,15 +144,20 @@ export function CookieAutoImportGroup({
     <Group>
       <ToggleRow
         title={t('Import cookies automatically')}
-        description={t('Re-imports on app start and Chrome exit, no approval.')}
+        description={
+          status.keyStorageAvailable
+            ? t('Imports again when the app starts or Chrome closes. Sites you signed out of are left out.')
+            : t('This PC can’t protect a saved key; imports need approval (auto off).')
+        }
         showDescription
         disabled={busy}
         checked={status.enabled}
         onChange={(next) => run(() => api.browserCookieAutoImportConfigure?.({ enabled: next, profileId: selected }))}
       />
-      <p className="settings-empty">{t('Signed-out sites are skipped automatically; import manually.')}</p>
       <SelectRow
-        title={t('Chrome profile to import')}
+        title={t('Chrome profile')}
+        description={summary && <span role="status">{summary}</span>}
+        showDescription
         disabled={busy}
         value={selected}
         options={[
@@ -165,30 +171,21 @@ export function CookieAutoImportGroup({
           void run(() => api.browserCookieAutoImportConfigure?.({ enabled: status.enabled, profileId: value }));
         }}
       />
-      {summary && (
-        <p className="settings-empty" role="status">
-          {summary}
-        </p>
-      )}
       {status.keySaved && (
-        <div className="mixdog-settings__row">
-          <div className="mixdog-settings__copy">
-            <span className="mixdog-settings__row-desc">{t('Chrome key saved on this PC (encrypted).')}</span>
-          </div>
-          <div className="settings-row-control">
-            <Button
-              variant="quiet-danger"
-              size="sm"
-              disabled={busy}
-              onClick={() => void run(() => api.browserCookieAutoImportForgetKey?.())}
-            >
-              {t('Forget saved key')}
-            </Button>
-          </div>
-        </div>
-      )}
-      {!status.keyStorageAvailable && (
-        <p className="settings-empty">{t('This PC can’t protect a saved key; imports need approval (auto off).')}</p>
+        <Row
+          title={t('Saved Chrome key')}
+          description={t('Kept encrypted on this PC. If you forget it, you need to import once by hand.')}
+          layout="auto"
+        >
+          <Button
+            variant="quiet-danger"
+            size="sm"
+            disabled={busy}
+            onClick={() => void run(() => api.browserCookieAutoImportForgetKey?.())}
+          >
+            {t('Forget')}
+          </Button>
+        </Row>
       )}
       {error && <ErrorNotice error={error} />}
     </Group>

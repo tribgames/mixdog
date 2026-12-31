@@ -52,7 +52,7 @@ export function SelectRow({
   onChange,
 }: {
   title: string;
-  description?: string;
+  description?: ReactNode;
   /** Render `description` under the title. Off by default: existing pages pass one that stays hidden. */
   showDescription?: boolean;
   value: string;

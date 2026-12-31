@@ -403,13 +403,13 @@ test('automatic cookie import: toggle, status line and forget-key act on the hos
   await settle();
   assert.deepEqual(configured, [{ enabled: true, profileId: 'Default' }], 'the first listed profile is used');
   assert.equal(toggle().checked, true);
-  assert.ok(doc.body.textContent.includes('Chrome key saved on this PC'), 'the saved key is shown');
-  const forget = [...doc.querySelectorAll('button')].find((button) => button.textContent === 'Forget saved key');
+  assert.ok(doc.body.textContent.includes('Saved Chrome key'), 'the saved key is shown');
+  const forget = [...doc.querySelectorAll('button')].find((button) => button.textContent === 'Forget');
   await act(async () => forget.click());
   await settle();
   assert.equal(forgotten, 1);
   assert.ok(doc.body.textContent.includes('Needs one manual import'), 'the status line asks for one manual import');
-  assert.ok(![...doc.querySelectorAll('button')].some((button) => button.textContent === 'Forget saved key'));
+  assert.ok(!doc.body.textContent.includes('Saved Chrome key'));
 });
 
 const COOKIE_STATUS_WITH_HISTORY = {
@@ -433,13 +433,13 @@ async function cookieStatusLine(t, status) {
     browserCookieAutoImportStatus: async () => status,
     browserCookieAutoImportConfigure: async () => status,
   });
-  return dom.window.document.querySelector('.settings-empty[role="status"]')?.textContent ?? '';
+  return dom.window.document.querySelector('.mixdog-settings__row-desc > [role="status"]')?.textContent ?? '';
 }
 
 test('automatic cookie import that needs one manual import never asks to save a key already saved', async (t) => {
   assert.match(
     await cookieStatusLine(t, { ...COOKIE_STATUS_WITH_HISTORY, keySaved: true }),
-    /^Press Import once\. Last imported .* · 7 cookies$/
+    /^Press Import once\. Imported 7 cookies on \S/
   );
 });
 

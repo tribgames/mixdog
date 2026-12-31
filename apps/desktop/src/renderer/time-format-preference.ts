@@ -51,6 +51,19 @@ export function clockText(date: Date, locale: string): string {
   return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', ...timeFormatOptions() });
 }
 
+/** A day and its time of day, for a sentence: "1월 2일 오후 3:12". The year only where it is another than now. */
+export function momentText(at: number, locale: string): string {
+  const date = new Date(at);
+  return date.toLocaleString(locale, {
+    ...(date.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+    month: 'long',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    ...timeFormatOptions(),
+  });
+}
+
 /** Intl options to merge into a time-of-day format; read at format time. */
 export function timeFormatOptions(): Pick<Intl.DateTimeFormatOptions, 'hourCycle'> {
   const format = getTimeFormat();
