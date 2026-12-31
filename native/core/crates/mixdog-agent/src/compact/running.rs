@@ -180,23 +180,27 @@ pub fn apply(previous: &RunningSummary, reply: &str, leaving: &[Recap], user_mes
     let said: Vec<(&str, String)> = user_messages.iter().filter(|row| row.user).map(|row| (row.id.as_str(), normalised(&row.text))).collect();
     let merged: Vec<String> = leaving.iter().map(|recap| recap.text.as_str()).chain([previous.history.as_str()]).map(normalised).collect();
 
-    for removal in changes.iter().filter_map(|line| change(line, "REMOVE:")) {
-        let (Some(quote), Some(evidence)) = (field(&removal, "quote"), field(&removal, "evidence")) else { continue };
-        let (quote, evidence) = (normalised(quote), normalised(evidence));
-        let mut named: Vec<usize> = (0..rules.len()).filter(|&i| normalised(&rules[i].quote) == quote).collect();
-        // The scope is the model's wording: it only tells entries of the same words apart.
-        if named.len() > 1 {
-            let scope = field(&removal, "scope").map(normalised);
-            named.retain(|&i| scope.as_ref() == Some(&normalised(&rules[i].scope)));
+    // In the order of the reply: a rule given and lifted within one batch is added first and then removed.
+    for line in changes {
+        if let Some(removal) = change(line, "REMOVE:") {
+            let (Some(quote), Some(evidence)) = (field(&removal, "quote"), field(&removal, "evidence")) else { continue };
+            let (quote, evidence) = (normalised(quote), normalised(evidence));
+            let mut named: Vec<usize> = (0..rules.len()).filter(|&i| normalised(&rules[i].quote) == quote).collect();
+            // The scope is the model's wording: it only tells entries of the same words apart.
+            if named.len() > 1 {
+                let scope = field(&removal, "scope").map(normalised);
+                named.retain(|&i| scope.as_ref() == Some(&normalised(&rules[i].scope)));
+            }
+            let [only] = named[..] else { continue };
+            // What was said before a rule cannot end it.
+            let given = said.iter().position(|(id, _)| rules[only].source.as_deref() == Some(*id)).map_or(0, |at| at + 1);
+            let by_the_user = said[given..].iter().any(|(_, text)| text.contains(&evidence));
+            if !evidence.is_empty() && (by_the_user || (rules[only].once && merged.iter().any(|text| text.contains(&evidence)))) {
+                rules.remove(only);
+            }
+            continue;
         }
-        let [only] = named[..] else { continue };
-        let by_the_user = said.iter().any(|(_, text)| text.contains(&evidence));
-        if !evidence.is_empty() && (by_the_user || (rules[only].once && merged.iter().any(|text| text.contains(&evidence)))) {
-            rules.remove(only);
-        }
-    }
-
-    for addition in changes.iter().filter_map(|line| change(line, "ADD:")) {
+        let Some(addition) = change(line, "ADD:") else { continue };
         let (Some(quote), Some(scope)) = (field(&addition, "quote"), field(&addition, "scope")) else { continue };
         let (quote, scope) = (quote.trim(), scope.trim());
         let wanted = normalised(quote);
@@ -206,10 +210,12 @@ pub fn apply(previous: &RunningSummary, reply: &str, leaving: &[Recap], user_mes
         let Some((source, _)) = said.iter().rev().find(|(_, text)| text.contains(&wanted)) else { continue };
         // The same words in a later message about something else ("yes") are another rule.
         let held = rules
-            .iter()
-            .any(|rule| normalised(&rule.quote) == wanted && (normalised(&rule.scope) == normalised(scope) || rule.source.as_deref() == Some(*source)));
-        if !held {
-            rules.push(RuleEntry { quote: quote.to_owned(), scope: scope.to_owned(), source: Some((*source).to_owned()), once: once(&addition) });
+            .iter_mut()
+            .find(|rule| normalised(&rule.quote) == wanted && (normalised(&rule.scope) == normalised(scope) || rule.source.as_deref() == Some(*source)));
+        match held {
+            // Given again, it stands from there on.
+            Some(rule) => rule.source = Some((*source).to_owned()),
+            None => rules.push(RuleEntry { quote: quote.to_owned(), scope: scope.to_owned(), source: Some((*source).to_owned()), once: once(&addition) }),
         }
     }
 
@@ -316,6 +322,22 @@ mod tests {
         ];
         let merged = apply(&previous, &reply("h", &changes), &done, &[], true).unwrap();
         assert_eq!(merged.rules, [previous.rules[0].clone(), previous.rules[2].clone()]);
+    }
+
+    #[test]
+    fn a_rule_given_and_lifted_in_one_batch_is_gone_and_none_ends_by_what_was_said_before_it() {
+        let users = [said("1", "you may push"), said("2", "stop, never push"), said("3", "go on, push again")];
+        let add = r#"ADD: {"quote":"never push","scope":"git"}"#;
+        let lifted = |evidence: &str| {
+            let remove = format!(r#"REMOVE: {{"quote":"never push","scope":"git","evidence":"{evidence}"}}"#);
+            apply(&RunningSummary::default(), &reply("h", &[add, &remove]), &[], &users, true).unwrap().rules.is_empty()
+        };
+        assert!(lifted("push again"));
+        assert!(!lifted("you may push") && !lifted("never push"));
+
+        let before = RunningSummary { rules: vec![rule("never push", "git")], history: String::new() };
+        let again = reply("h", &[add, r#"REMOVE: {"quote":"never push","scope":"git","evidence":"you may push"}"#]);
+        assert_eq!(apply(&before, &again, &[], &users[..2], true).unwrap().rules.len(), 1);
     }
 
     #[test]
