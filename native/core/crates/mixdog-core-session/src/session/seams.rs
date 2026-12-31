@@ -626,6 +626,9 @@ pub fn header_fields<'a>(header: impl IntoIterator<Item = (&'a String, &'a serde
     Some(picked)
 }
 
+/// Whom [`ThreadStore::watch_context_damage`] tells of a damaged thread.
+pub type DamageWatch = Arc<dyn Fn(&ThreadId) + Send + Sync>;
+
 /// The thread store's open and create paths (FORMAT.md §6.3, SPEC R28).
 pub trait ThreadStore: Send + Sync + 'static {
     /// J1. `threadNotFound` for an unknown id.
@@ -922,7 +925,7 @@ pub trait ThreadStore: Send + Sync + 'static {
     }
 
     /// `told` hears of every thread one of whose context reads met damage of its log. The newest watcher is the one told.
-    fn watch_context_damage(&self, _told: Arc<dyn Fn(&ThreadId) + Send + Sync>) {}
+    fn watch_context_damage(&self, _told: DamageWatch) {}
 
     /// One index read of a session's metadata; `None` when the catalog does not list it.
     fn session_meta(&self, id: &ThreadId) -> futures::future::BoxFuture<'static, Result<Option<SessionMeta>, CoreError>>;

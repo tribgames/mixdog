@@ -523,10 +523,13 @@ fn fold_members(
     }
 }
 
+/// The records of [`parse_committed`] with their frames, and where the damage starts: its offset and ordinal.
+type ParsedFrames<'a> = (Vec<(Record, &'a framing::Committed)>, Option<(usize, u64)>);
+
 /// The records of the committed `frames` of `buf` up to the first that is no valid record, and where that is damage of the
 /// record layer (FORMAT.md §3.2): its offset and ordinal, or those of the group it is a member of, which is used whole or
 /// not at all (§3.6).
-fn parse_committed<'a>(frames: &'a [framing::Committed], buf: &[u8]) -> (Vec<(Record, &'a framing::Committed)>, Option<(usize, u64)>) {
+fn parse_committed<'a>(frames: &'a [framing::Committed], buf: &[u8]) -> ParsedFrames<'a> {
     let mut records = Vec::with_capacity(frames.len());
     for frame in frames {
         let Ok(record) = parse_record(frame.payload(buf)) else {

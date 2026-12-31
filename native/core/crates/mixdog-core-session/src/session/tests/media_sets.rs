@@ -240,8 +240,8 @@ async fn next_core(rig: &Rig, cut: LaunchProvenance) -> (SessionDirectory, Arc<m
 async fn settled(provenance: &mixdog_store::work_provenance::WorkProvenanceStore, task: &str) {
     let done = async {
         while provenance.get(task).expect("the record").state != WorkState::Failed {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), done).await.expect("the record is settled");
+    mixdog_rt::time::timeout(Duration::from_secs(10), done).await.expect("the record is settled");
 }

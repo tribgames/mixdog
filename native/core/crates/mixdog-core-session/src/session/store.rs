@@ -61,6 +61,7 @@ use super::seams::BarrierError;
 use super::seams::CommitRecord;
 use super::seams::ContextRead;
 use super::seams::ContextStep;
+use super::seams::DamageWatch;
 use super::seams::EncodedRecord;
 use super::seams::HeadRead;
 use super::seams::OpenedLog;
@@ -1994,7 +1995,7 @@ pub struct StoreThreads {
     /// Per-thread read caches (`shapes`, `picked`) and the lifecycles (`retained`, `open_logs`) that keep them populated.
     read_cache: Arc<std::sync::Mutex<ReadCache>>,
     /// Whom a context read that meets damage of a log tells ([`ThreadStore::watch_context_damage`]).
-    context_damage: std::sync::Mutex<Option<Arc<dyn Fn(&ThreadId) + Send + Sync>>>,
+    context_damage: std::sync::Mutex<Option<DamageWatch>>,
     unrebuilt: Arc<Unrebuilt>,
     /// The length of each thread's model context, followed in memory through the thread's own commits.
     context_lens: Arc<super::context_lens::ContextLens>,
@@ -3618,7 +3619,7 @@ impl StoreThreads {
 #[derive(Default)]
 struct Unrebuilt {
     sessions: std::sync::Mutex<std::collections::HashSet<String>>,
-    /// One rebuild at a time.
+    #[allow(clippy::disallowed_types, reason = "one rebuild at a time, across the index's rebuild it awaits")]
     rebuilding: tokio::sync::Mutex<()>,
     /// Where each repair not yet answered as done cuts its log, kept past the rebuild for the next repair to answer with.
     cuts: std::sync::Mutex<std::collections::HashMap<String, u64>>,
@@ -4601,7 +4602,7 @@ impl ThreadStore for StoreThreads {
         Ok(ContextRead(Box::new(self.context_start(lane, id, *gate, 0, true)?)))
     }
 
-    fn watch_context_damage(&self, told: Arc<dyn Fn(&ThreadId) + Send + Sync>) {
+    fn watch_context_damage(&self, told: DamageWatch) {
         *self.context_damage.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
     }
 

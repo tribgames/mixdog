@@ -1450,7 +1450,7 @@ impl Writer {
                 skipped.insert(session);
                 continue;
             }
-            remove_session_files(lane, &data, &session)?;
+            remove_session_files(lane, data, &session)?;
             while !self.purge_rows(&session, false)? {}
             forget_keys(&self.conn, &session)?;
             crate::blob_gc::note_reclaimable();
