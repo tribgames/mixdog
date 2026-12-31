@@ -1,13 +1,15 @@
 import type { DesktopSessionSummary } from '../../shared/contract';
 import type { WorkspaceSelection } from '../nav-types';
 import { tabMenuItem } from '../separate/part-menu';
-import type { ReleasePlace } from '../settings/changelog';
+import { postSlug, type ReleasePlace } from '../settings/changelog';
+import { openExternalUrl } from '../settings/desktop-bridge';
 import type { SettingsCategory } from '../settings/settings-items';
 import { useSettingsPages } from '../settings/use-settings-pages';
+import { websiteUrl } from '../settings/website';
 
 type Way = (() => void) | null;
 
-/** The ways to the places besides the settings pages; null where this device, or the work on it, has no such place. */
+/** The ways to the places besides the settings pages and posts; null where this device, or the work on it, has no such place. */
 export type ReleaseWays = Record<ReleasePlace, () => Way>;
 
 export function releaseWays({
@@ -46,6 +48,8 @@ export function useReleasePlaces(
 ): (open: string | undefined) => Way {
   const { has } = useSettingsPages();
   return (open = '') => {
+    const post = postSlug(open);
+    if (post) return () => openExternalUrl(websiteUrl(`blog/${post}`));
     const page = open.startsWith('settings:') ? open.slice('settings:'.length) : '';
     return has(page) ? () => openSettings(page) : (ways[open as ReleasePlace]?.() ?? null);
   };

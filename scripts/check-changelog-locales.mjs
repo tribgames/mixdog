@@ -7,6 +7,7 @@ import { parseEncodedImageDimensions } from '../apps/desktop/src/main/capture-im
 import {
   DRAWN_PICTURES,
   drawnName,
+  postSlug,
   RELEASE_PLACES,
   readBanner,
 } from '../apps/desktop/src/renderer/settings/changelog.ts';
@@ -162,7 +163,7 @@ const BANNER_ITEMS_MAX = 4;
 const BANNER_WIDTHS = { title: 40, text: 100 };
 const WIDE = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
 const widthOf = (text) => [...text].length + (text.match(WIDE)?.length ?? 0);
-/** What an item's `open` can name: the pages Settings lists on the PC, a panel, a window. */
+/** What an item's `open` can name besides a post: the pages Settings lists on the PC, a panel, a window. */
 const PLACES = [...settingsCategoriesForSurface(false).map(({ value }) => `settings:${value}`), ...RELEASE_PLACES];
 
 /** The banner's own rules, alike in every language. */
@@ -241,8 +242,10 @@ export function checkBanners(englishText, { includeUnreleased = false, readPictu
           problems.push(`${at}: ${PICTURES_DIR}/${picture} must be ${PICTURE_SIZE}, its size is ${size}`);
         }
       }
-      if (open && !PLACES.includes(open)) {
-        problems.push(`${at}: unknown shortcut ${JSON.stringify(open)}, expected one of ${PLACES.join(', ')}`);
+      if (open && !PLACES.includes(open) && !postSlug(open)) {
+        problems.push(
+          `${at}: unknown shortcut ${JSON.stringify(open)}, expected blog:<slug> (a-z, 0-9 and single hyphens) or one of ${PLACES.join(', ')}`
+        );
       }
     });
   }

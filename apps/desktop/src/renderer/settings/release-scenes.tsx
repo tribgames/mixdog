@@ -6,6 +6,7 @@ import {
   ChartPie,
   ChevronDown,
   ChevronRight,
+  FileText,
   Folder,
   FolderTree,
   Layers,
@@ -13,9 +14,12 @@ import {
   Plus,
   SquareTerminal,
 } from 'lucide-react';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 
+import { MIXY_AVATAR } from '../../shared/core-src/runtime/shared/agent-avatar.mjs';
+import { MascotAvatar } from '../agent-avatar';
 import { t } from '../i18n';
+import { ProviderIcon } from '../provider-display';
 import { DRAWN_PICTURES, type DrawnPicture, drawnName } from './changelog';
 import './release-scenes.css';
 
@@ -80,7 +84,43 @@ function AppWindow({
   );
 }
 
-// Three acts in one window of the app each: something is held, goes to its place and rests there.
+type Look = ComponentProps<typeof MascotAvatar>['avatar'];
+/** The faces the roles have in the website's post about them. */
+const WORKER: Look = { species: 'labrador', accessory: 'collar', expression: 'calm', color: '#f2c94c' };
+const REVIEWER: Look = { species: 'shiba', accessory: 'glasses', expression: 'calm', color: '#5cc98a' };
+const WEB_SEARCH: Look = { species: 'labrador', accessory: 'none', expression: 'happy', color: '#ef6fb0' };
+
+const Role = ({ look, name, provider, model }: { look: Look; name: string; provider: string; model: string }) => (
+  <div className="art-role">
+    <MascotAvatar avatar={look} />
+    <b>{name}</b>
+    <span>
+      <ProviderIcon provider={provider} width={13} height={13} />
+      {model}
+    </span>
+  </div>
+);
+
+/** What a request carries: the talk before it and `files` files. All but the last `fresh` of them, and then the talk too,
+ *  were in an earlier request. */
+const Request = ({ files, fresh }: { files: number; fresh: number }) => {
+  const again = files > fresh || undefined;
+  return (
+    <span>
+      <i className="is-talk" data-again={again}>
+        <MessageCircle size={11} />
+      </i>
+      {[1, 2, 3].slice(0, files).map((file) => (
+        <i key={file} data-again={file <= files - fresh || undefined}>
+          <FileText size={11} />
+        </i>
+      ))}
+    </span>
+  );
+};
+
+// One act in a window of the app each: something held goes to its place, work goes out to a team, and what was read again
+// and again is read once.
 const SCENES: Record<DrawnPicture, () => ReactNode> = {
   composer: () => (
     <AppWindow>
@@ -164,6 +204,47 @@ const SCENES: Record<DrawnPicture, () => ReactNode> = {
         <Talk />
       </AppWindow>
     </>
+  ),
+  roles: () => (
+    <AppWindow>
+      <div className="art-team">
+        <Role look={MIXY_AVATAR} name="Lead" provider="anthropic" model="Claude Opus 5.6" />
+        <svg
+          className="art-ways"
+          viewBox="0 0 48 81"
+          preserveAspectRatio="xMaxYMid slice"
+          fill="none"
+          stroke="currentColor"
+          aria-hidden="true"
+        >
+          <path d="M0 40.5h48M20 40.5v-32a8 8 0 0 1 8-8h20M20 40.5v32a8 8 0 0 0 8 8h20" />
+        </svg>
+        <Role look={WORKER} name="Worker" provider="openai" model="GPT-6.3 Astra" />
+        <Role look={REVIEWER} name="Reviewer" provider="google" model="Gemini 4 Neon" />
+        <Role look={WEB_SEARCH} name="Web Search" provider="xai" model="Grok 4.7" />
+      </div>
+    </AppWindow>
+  ),
+  reading: () => (
+    <AppWindow>
+      <div className="art-talk">
+        <i className="is-mine" />
+      </div>
+      <div className="art-read">
+        <Bot size={18} />
+        <p>
+          <Request files={1} fresh={1} />
+          <Request files={2} fresh={1} />
+          <Request files={3} fresh={1} />
+        </p>
+      </div>
+      <div className="art-read is-once">
+        <MascotAvatar avatar={MIXY_AVATAR} />
+        <p>
+          <Request files={3} fresh={3} />
+        </p>
+      </div>
+    </AppWindow>
   ),
 };
 

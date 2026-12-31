@@ -4,7 +4,7 @@ import { releasePictureUrl } from '../app-meta';
 import { t } from '../i18n';
 import { Dialog } from '../ui/dialog';
 import { Button } from '../ui/primitives';
-import { type ChangelogRelease, DEFAULT_PICTURE, type ReleaseItem } from './changelog';
+import { type ChangelogRelease, DEFAULT_PICTURE, postSlug, type ReleaseItem } from './changelog';
 import { ReleaseNotesButton, releaseNumber } from './release-notes-button';
 import { turnPages } from './release-pages';
 import { drawnPicture, ReleaseScene } from './release-scenes';
@@ -39,18 +39,15 @@ export function ReleasePopup({
   leaving,
   placeOf,
   onNotes,
-  onFollow,
   onClose,
   onGone,
 }: {
   release: ChangelogRelease;
   /** It fades from over the window, until `onGone`. */
   leaving: boolean;
-  /** The way to an item's `open` from here; null where this device has no such place. */
+  /** Leaves for an item's `open`; null where this device has no such place. */
   placeOf(open: string | undefined): (() => void) | null;
   onNotes(): void;
-  /** Leaves by the way of the item shown. */
-  onFollow(go: () => void): void;
   onClose(): void;
   onGone(): void;
 }) {
@@ -148,9 +145,9 @@ export function ReleasePopup({
               ref={go}
               variant="primary"
               style={reachable ? undefined : { visibility: 'hidden' }}
-              onClick={() => way && onFollow(way)}
+              onClick={() => way?.()}
             >
-              {t('Go there')}
+              {postSlug(items[shown].open) ? t('Read the post') : t('Go there')}
             </Button>
           )}
           {items.length > 1 && (

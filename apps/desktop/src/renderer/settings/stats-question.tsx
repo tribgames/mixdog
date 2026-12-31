@@ -2,14 +2,13 @@ import { Check } from 'lucide-react';
 import { useState } from 'react';
 
 import { caughtNotice, type ScreenNotice } from '../ErrorNotice';
-import { t, uiFormatLocale } from '../i18n';
+import { t } from '../i18n';
 import { usePhoneSurfaceMarked } from '../mobile-surface';
 import { setStatsSharing } from '../shared-stats';
 import { Dialog } from '../ui/dialog';
 import { openExternalUrl } from './desktop-bridge';
+import { websiteUrl } from './website';
 import './stats-question.css';
-
-const privacyPolicyUrl = () => `https://mixdog.ai/${uiFormatLocale() === 'ko' ? 'ko/' : ''}privacy/`;
 
 /** Whether to take part in the shared statistics, asked once (useStatsQuestion). */
 export default function StatsQuestion({
@@ -68,7 +67,7 @@ export default function StatsQuestion({
           </li>
         ))}
       </ul>
-      <button type="button" className="stats-privacy" onClick={() => openExternalUrl(privacyPolicyUrl())}>
+      <button type="button" className="stats-privacy" onClick={() => openExternalUrl(websiteUrl('privacy'))}>
         {t('View the privacy policy ↗')}
       </button>
     </Dialog>

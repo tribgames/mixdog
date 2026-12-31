@@ -39,13 +39,13 @@ GitHub leaves the comment out, in the file and in the release: the notes below
 it already say the same in words. The app takes the comment out of the notes it
 shows.
 
-| Line      | Needed         | What it is                                                                                            |
-| --------- | -------------- | ----------------------------------------------------------------------------------------------------- |
-| `title`   | yes            | What is new, at most 40 characters. Starts the next item.                                             |
-| `text`    | yes            | One sentence on what it gives the user, not on how to operate it, at most 100 characters.             |
-| `picture` | no             | A drawing of the app or a file; see below. An item without one shows the file `release-default.png`.  |
-| `alt`     | with a picture | What the picture shows, for who cannot see it.                                                        |
-| `open`    | no             | The place its “Go there” opens; see below. On a device that lacks the place the item shows no button. |
+| Line      | Needed         | What it is                                                                                           |
+| --------- | -------------- | ---------------------------------------------------------------------------------------------------- |
+| `title`   | yes            | What is new, at most 40 characters. Starts the next item.                                            |
+| `text`    | yes            | One sentence on what it gives the user, not on how to operate it, at most 100 characters.            |
+| `picture` | no             | A drawing of the app or a file; see below. An item without one shows the file `release-default.png`. |
+| `alt`     | with a picture | What the picture shows, for who cannot see it.                                                       |
+| `open`    | no             | The place its button opens; see below. On a device that lacks the place the item shows no button.    |
 
 A Hangul, Han or kana character counts as two. Each entry stays on one line, is
 left out rather than left empty, and never holds `-->`, which would end the
@@ -56,12 +56,19 @@ comment there.
 - `settings:<page>`: a page of Settings.
 - `panel:files`: the files of the project in use.
 - `window:conversation`: a conversation in a window of its own. A phone has none.
+- `blog:<slug>`: a post of the website, where `<slug>` is the last part of its
+  address: `blog:orchestration-models` for
+  `https://mixdog.ai/blog/orchestration-models/`. An app in Korean opens the
+  post under `/ko/`, any other the English one, so publish both first: the check
+  does not look them up. It opens in the default browser, on a phone in a new
+  tab, and the button says “Read the post” in place of “Go there”.
 
 ### Pictures
 
 `drawn:<name>` is a small scene the app draws itself, in the reader's language
 and theme; it plays once as its page comes. There are `drawn:composer`,
-`drawn:panels` and `drawn:windows`
+`drawn:panels`, `drawn:windows`, `drawn:roles` (a team, each with its model) and
+`drawn:reading` (the same files read again and again, and once)
 (`apps/desktop/src/renderer/settings/release-scenes.tsx`).
 
 A file name is a file of `changelog/pictures/`. Files are 4:3, 1024 × 768, as

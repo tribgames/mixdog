@@ -7,7 +7,7 @@ export interface ReleaseItem {
   /** A file of changelog/pictures/, or `drawn:<name>` for one the app draws (release-scenes.tsx). */
   picture?: string;
   alt?: string;
-  /** The place its shortcut opens: `settings:<page>`, or one of RELEASE_PLACES. */
+  /** The place its shortcut opens: `settings:<page>`, `blog:<slug>`, or one of RELEASE_PLACES. */
   open?: string;
 }
 
@@ -22,7 +22,7 @@ export interface ChangelogRelease {
 export const DEFAULT_PICTURE = 'release-default.png';
 
 /** The pictures the app draws itself, in the reader's language and theme. */
-export const DRAWN_PICTURES = ['composer', 'panels', 'windows'] as const;
+export const DRAWN_PICTURES = ['composer', 'panels', 'windows', 'roles', 'reading'] as const;
 export type DrawnPicture = (typeof DRAWN_PICTURES)[number];
 const DRAWN = 'drawn:';
 
@@ -30,9 +30,14 @@ const DRAWN = 'drawn:';
 export const drawnName = (picture = ''): string | null =>
   picture.startsWith(DRAWN) ? picture.slice(DRAWN.length) : null;
 
-/** The places besides the settings pages an item's `open` can name (app-root/release-places.ts). */
+/** The places besides the settings pages and posts an item's `open` can name (app-root/release-places.ts). */
 export const RELEASE_PLACES = ['panel:files', 'window:conversation'] as const;
 export type ReleasePlace = (typeof RELEASE_PLACES)[number];
+
+const POST = /^blog:([a-z0-9]+(?:-[a-z0-9]+)*)$/;
+
+/** The post of the website's blog a `blog:<slug>` names; null for another place. */
+export const postSlug = (open = ''): string | null => POST.exec(open)?.[1] ?? null;
 
 const BANNER = /^<!-- release banner[ \t]*\r?\n([\s\S]*?)^-->[ \t]*(?:\r?\n|$)/m;
 const FIELD = /^(title|text|picture|alt|open):[ \t]*(.*)$/;

@@ -5,7 +5,7 @@ import { deferredModule } from '../deferred-module';
 import { subscribeDrawerDismiss } from '../drawer-intent';
 import { registerElements } from '../element-registry';
 import { t } from '../i18n';
-import type { ChangelogRelease } from '../settings/changelog';
+import { type ChangelogRelease, postSlug } from '../settings/changelog';
 import { hasOpenModal, subscribeModals } from '../settings/dialog-modality';
 import type { SettingsCategory } from '../settings/settings-items';
 import { useReleaseBanner } from '../settings/use-release-banner';
@@ -169,29 +169,33 @@ export function useReleaseNews({
   });
 
   const wayTo = useReleasePlaces(ways, openSettings);
-  const placeOf = (open: string | undefined) => {
+  const placeOf = (open = '') => {
     const go = wayTo(open);
-    return (
-      go &&
-      (() => {
-        setVisiting(open ?? '');
-        want();
-        go();
-      })
-    );
-  };
-  const follow = (go: () => void) => {
-    leave();
-    // The popup gives the page and the keyboard back first.
-    setTimeout(go);
+    if (!go) return null;
+    const follow = () => {
+      setVisiting(open);
+      want();
+      go();
+    };
+    return () => {
+      if (over?.kind === 'popup' && over.leaving) return;
+      // Browsers open a page only within the click; elsewhere the popup gives the page and the keyboard back first.
+      if (postSlug(open)) follow();
+      else setTimeout(follow);
+      leave();
+    };
   };
   useEffect(() => {
     if (!visiting) return undefined;
     const back = () => setVisiting('');
+    // A phone back from another tab or app may tell only that it is seen again.
+    const seen = () => document.visibilityState === 'visible' && back();
     window.addEventListener('focus', back);
+    document.addEventListener('visibilitychange', seen);
     const stop = visiting === 'panel:files' ? onDocksClosed(back) : undefined;
     return () => {
       window.removeEventListener('focus', back);
+      document.removeEventListener('visibilitychange', seen);
       stop?.();
     };
   }, [visiting]);
@@ -230,7 +234,6 @@ export function useReleaseNews({
         leaving={over.leaving}
         placeOf={placeOf}
         onNotes={openNotes}
-        onFollow={follow}
         onClose={closePopup}
         onGone={() => setOver(null)}
       />
