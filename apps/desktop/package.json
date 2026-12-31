@@ -111,7 +111,7 @@
     "d3-shape": "^3.2.1",
     "dompurify": "^3.5.1",
     "echarts": "6.1.0",
-    "electron": "^43.8.13",
+    "electron": "^43.10.1",
     "electron-builder": "^26.18.0",
     "electron-vite": "^5.0.0",
     "esbuild": "^0.28.2",
