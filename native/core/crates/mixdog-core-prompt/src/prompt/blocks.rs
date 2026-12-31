@@ -3,7 +3,7 @@
 //! Each block is one header field, present exactly when its system message exists (a present
 //! empty string is an empty message). In a `messages` array the blocks are the leading `system`
 //! messages, told apart by their `cacheTier` and, for the two untiered ones, by position (the
-//! first is BP1, the second BP2).
+//! first is BP1, the second BP2); BP2 without a BP1 says what it is ([`BLOCK_FIELD`]).
 
 use mixdog_core_api::domain::provider::CacheTier;
 use mixdog_core_api::domain::provider::Content;
@@ -14,7 +14,7 @@ use mixdog_store::schema::record::HeaderChange;
 use serde_json::Map;
 use serde_json::Value;
 
-/// BP1: shared tool policy followed by the route's rules (`composeSystemPrompt.baseRules`).
+/// BP1: a Lead's identity, workflow and role, then the shared rules and the route's (`composeSystemPrompt.baseRules`).
 pub const BASE_KEY: &str = "promptBase";
 /// BP2: Lead meta, skill manifest and deferred-tool manifest (`stableSystemContext`).
 pub const STABLE_KEY: &str = "promptStable";
@@ -26,6 +26,9 @@ pub const ENV_KEY: &str = "promptEnv";
 /// `bp3CoreContext` is only the core and the message is core + `# Session` block + environment
 /// (`refreshSessionBp3Environment`, `prompt-utils.mjs:176-186`), so it needs a field of its own.
 pub const TIER3_KEY: &str = "promptTier3";
+
+/// What a BP2 that no BP1 precedes carries in a `messages` array, with the value [`STABLE_KEY`]: by position it is BP1.
+pub const BLOCK_FIELD: &str = "promptBlock";
 
 /// Node's system messages in request order; `None` is a message that does not exist.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -55,6 +58,11 @@ pub enum ShapeError {
 
 fn slot<'a>(header: &'a Header, key: &str) -> Option<&'a str> {
     header.get(key).and_then(Value::as_str)
+}
+
+/// Whether `message` says that it is BP2 ([`BLOCK_FIELD`]).
+pub fn is_stable(message: &Value) -> bool {
+    message.get(BLOCK_FIELD).and_then(Value::as_str) == Some(STABLE_KEY)
 }
 
 impl SystemBlocks {
@@ -126,12 +134,15 @@ impl SystemBlocks {
         self.slots()
             .into_iter()
             .zip(tiers)
-            .filter_map(|((_, text), tier)| {
+            .filter_map(|((key, text), tier)| {
                 let mut message = Map::new();
                 message.insert("role".to_owned(), Value::String("system".to_owned()));
                 message.insert("content".to_owned(), Value::String(text?.to_owned()));
                 if let Some(tier) = tier {
                     message.insert("cacheTier".to_owned(), Value::String(tier.to_owned()));
+                }
+                if key == STABLE_KEY && self.base.is_none() {
+                    message.insert(BLOCK_FIELD.to_owned(), Value::String(STABLE_KEY.to_owned()));
                 }
                 Some(Value::Object(message))
             })
@@ -151,6 +162,7 @@ impl SystemBlocks {
             }
             let text = message.get("content").and_then(Value::as_str).ok_or(ShapeError::NotText(at))?.to_owned();
             let slot = match message.get("cacheTier") {
+                _ if is_stable(message) => 1,
                 None | Some(Value::Null) => next,
                 Some(Value::String(tier)) if tier.is_empty() => next,
                 Some(Value::String(tier)) if tier == "tier3" => 2,
@@ -230,6 +242,12 @@ mod tests {
         let nodes = full.node_messages();
         assert_eq!(nodes[2], json!({"role": "system", "content": "c", "cacheTier": "tier3"}));
         assert_eq!(SystemBlocks::from_node_messages(&nodes), Ok(full));
+        for blocks in [
+            SystemBlocks { stable: Some("b".into()), ..SystemBlocks::default() },
+            SystemBlocks { stable: Some("b".into()), core: Some("c".into()), env: Some("d".into()), ..SystemBlocks::default() },
+        ] {
+            assert_eq!(SystemBlocks::from_node_messages(&blocks.node_messages()), Ok(blocks), "BP2 stays BP2 without a BP1");
+        }
         // A lone untiered message is the first slot, as Node's `systemIndexes[0]` reads it.
         let lone = vec![json!({"role": "system", "content": "x"}), json!({"role": "system", "content": "c", "cacheTier": "tier3"})];
         assert_eq!(SystemBlocks::from_node_messages(&lone).unwrap().base.as_deref(), Some("x"));

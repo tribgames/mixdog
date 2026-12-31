@@ -67,6 +67,7 @@ use mixdog_core_config::config::harness::serialize_model_rule;
 use mixdog_core_config::config::harness::serialize_project_instruction;
 use mixdog_core_config::config::harness::serialize_system_rule;
 use mixdog_core_config::config::harness::shipped_model_rules_dir;
+use mixdog_core_config::config::harness::sort_shared_rules;
 use mixdog_core_config::config::harness::update_harness_meta;
 use mixdog_core_config::config::harness::update_harness_meta_with;
 use mixdog_core_config::config::harness::user_model_rules_dir;
@@ -434,6 +435,7 @@ fn read_instruction_file(path: &Path) -> Found {
     }
 }
 
+/// The shipped shared rules in their default order.
 #[allow(clippy::disallowed_methods, reason = "body of the lane jobs that list shipped shared rules")]
 fn shipped_shared_ids(shipped_rules: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(shipped_rules.join("shared")) else {
@@ -456,6 +458,7 @@ fn shipped_shared_ids(shipped_rules: &Path) -> Vec<String> {
         }
     }
     ids.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
+    sort_shared_rules(&mut ids, String::as_str);
     ids
 }
 

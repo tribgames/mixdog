@@ -2,6 +2,9 @@
 //!
 //! BP1 `baseRules`, BP2 `stableSystemContext`, BP3 `sessionMarkerCore`, and the volatile
 //! `sessionEnvironment`. An absent slice is the empty string.
+//!
+//! [`compose_system_prompt`] is the default order of the whole prompt; that of the shared rules inside `agent_rules` is
+//! `mixdog_core_config::config::harness::SHARED_RULE_ORDER`.
 
 use mixdog_js::js_trim;
 
@@ -33,6 +36,9 @@ pub struct Slices<'a> {
     pub agent: Option<&'a str>,
     pub provider: Option<&'a str>,
     pub workflow_context: &'a str,
+    /// `LEAD.md`; empty for a sub-agent.
+    pub lead_rules: &'a str,
+    /// A sub-agent's `AGENT.md`.
     pub role_rules: &'a str,
     pub orchestration_context: &'a str,
     pub agent_catalog_context: &'a str,
@@ -90,6 +96,7 @@ pub fn persona_agent(skip_persona: bool, agent: Option<&str>) -> Option<&str> {
 }
 
 pub fn compose_system_prompt(slices: &Slices, sources: &dyn PromptSources) -> Composed {
+    let base = join(&[slices.identity_context, trimmed(slices.workflow_context), slices.lead_rules, slices.mixy_rules, slices.agent_rules]);
     let stable =
         join(&[trimmed(slices.meta_context), if slices.skip.skills { "" } else { trimmed(slices.skill_manifest) }, trimmed(slices.deferred_tool_manifest)]);
 
@@ -110,13 +117,10 @@ pub fn compose_system_prompt(slices: &Slices, sources: &dyn PromptSources) -> Co
     };
     let memory_block = if memory.is_empty() { String::new() } else { format!("# Core Memory\n{memory}") };
     let core = join(&[
-        trimmed(slices.workflow_context),
         slices.role_rules,
         trimmed(slices.orchestration_context),
         trimmed(slices.agent_catalog_context),
-        slices.mixy_rules,
         trimmed(slices.contact_catalog_context),
-        slices.identity_context,
         slices.user_prompt,
         &role_instructions,
         &persona,
@@ -125,5 +129,5 @@ pub fn compose_system_prompt(slices: &Slices, sources: &dyn PromptSources) -> Co
         &memory_block,
     ]);
     let environment = join(&[trimmed(slices.session_start_context), trimmed(slices.environment_context), trimmed(slices.language_context)]);
-    Composed { base_rules: slices.agent_rules.to_owned(), stable_system_context: stable, session_marker_core: core, session_environment: environment }
+    Composed { base_rules: base, stable_system_context: stable, session_marker_core: core, session_environment: environment }
 }

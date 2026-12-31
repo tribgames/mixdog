@@ -576,8 +576,9 @@ mod tests {
         let lead = composed[0].1.blocks.core.as_deref().unwrap_or_default();
         assert!(lead.contains("Project agents.") && lead.contains("Global claude."), "{lead}");
         assert!(composed[0].1.environment_tail.contains("on branch main"), "{}", composed[0].1.environment_tail);
-        let bot = composed[1].1.blocks.core.as_deref().unwrap_or_default();
-        assert!(bot.contains("You are Helper Bot. Your role: Helps out.") && bot.contains("Kind."), "{bot}");
+        let bot = &composed[1].1.blocks;
+        let (base, core) = (bot.base.as_deref().unwrap_or_default(), bot.core.as_deref().unwrap_or_default());
+        assert!(base.contains("You are Helper Bot. Your role: Helps out.") && core.contains("Kind."), "{bot:?}");
         assert!(composed[3].1.blocks.core.as_deref().unwrap_or_default().contains("Warm."));
         assert_eq!(composed[4].1.environment_tail, "");
     }

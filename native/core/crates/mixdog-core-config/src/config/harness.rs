@@ -358,6 +358,38 @@ pub fn update_harness_meta_with<T, E>(
     }
 }
 
+/// The default order of the shipped shared rules (`rules/shared/<id>.md`): what decides an outcome, method, reference. A
+/// user's `order` is applied over it ([`apply_block_order`]).
+pub const SHARED_RULE_ORDER: [&str; 22] = [
+    "10-tool-workflow",
+    "30-destructive",
+    "20-implementation",
+    "25-editing",
+    "62-edit-authoring",
+    "64-patch-authoring",
+    "40-verification",
+    "45-delivery",
+    "05-tool-calls",
+    "15-exploration",
+    "56-explore-calls",
+    "58-explore-scope",
+    "35-execution",
+    "54-research",
+    "52-plan",
+    "50-skills",
+    "60-agents",
+    "66-worktrees",
+    "68-showing-visuals",
+    "70-recall",
+    "72-memory",
+    "90-bot-mode",
+];
+
+/// Sorts shared rules into [`SHARED_RULE_ORDER`]; ids it does not list, the user's own among them, follow as they stand.
+pub fn sort_shared_rules<T>(items: &mut [T], id_of: impl Fn(&T) -> &str) {
+    items.sort_by_key(|item| SHARED_RULE_ORDER.iter().position(|id| *id == id_of(item)).unwrap_or(SHARED_RULE_ORDER.len()));
+}
+
 /// Places items listed in `order` first in that order (ignoring unknown or duplicate ids),
 /// followed by remaining items in their existing order.
 pub fn apply_block_order<T>(items: Vec<T>, order: Option<&[String]>, id_of: impl Fn(&T) -> &str) -> Vec<T> {

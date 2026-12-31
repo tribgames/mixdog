@@ -471,12 +471,12 @@ fn role_fields(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths,
     }
     let meta = read_harness_meta_files(files, data_dir);
     let mut slots = [
+        ((!agent_mode).then_some("lead-identity"), identity_context),
         (Some(if input.owner_is_agent { "agent" } else { "lead" }), role_rules),
         (Some("mixy"), mixy_rules),
-        ((!agent_mode).then_some("lead-identity"), identity_context),
     ];
     reorder_role_slices(&meta, &mut slots);
-    let [(_, role_rules), (_, mixy_rules), (_, identity_context)] = slots;
+    let [(_, identity_context), (_, role_rules), (_, mixy_rules)] = slots;
     RoleFields { role_rules, identity_context, mixy_rules, skip_role_catalog: plan.skip_role_catalog, skip_persona: plan.skip_role_catalog }
 }
 
@@ -651,7 +651,8 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
         agent: input.agent,
         provider: Some(input.provider),
         workflow_context: &sections.workflow,
-        role_rules: &role.role_rules,
+        lead_rules: part(role.role_rules.as_str()),
+        role_rules: if input.owner_is_agent { &role.role_rules } else { "" },
         orchestration_context: part(input.orchestration_context),
         agent_catalog_context: part(input.agent_catalog_context),
         mixy_rules: &role.mixy_rules,
@@ -725,7 +726,7 @@ fn merge(mut into: HeaderChange, other: HeaderChange) -> HeaderChange {
 fn patch_of(blocks: &SystemBlocks, rewrite: PromptRewrite) -> PromptPatch {
     let mut next = blocks.clone();
     if let Some(core) = rewrite.tier3 {
-        next.core = Some(core);
+        next.core = Some(core).filter(|core| !core.is_empty());
     }
     if let Some(env) = rewrite.env {
         next.env = Some(env);
@@ -769,7 +770,7 @@ pub fn reset_environment(header: &Header, blocks: &SystemBlocks) -> PromptPatch 
         // The re-root's own `# Session` refresh is not part of a reset.
         change.set.shift_remove("sessionStartMetaInjected");
         if let Some(core) = rewrite.tier3 {
-            next.core = Some(core);
+            next.core = Some(core).filter(|core| !core.is_empty());
         }
     }
     let tail = change.set.get("bp3EnvironmentContext").or_else(|| header.get("bp3EnvironmentContext")).and_then(Value::as_str);
@@ -809,8 +810,8 @@ mod tests {
         fn persona_section(&self, _: &str) -> String {
             String::new()
         }
-        fn agent_mode_identity_line(&self, _: &str) -> String {
-            String::new()
+        fn agent_mode_identity_line(&self, agent: &str) -> String {
+            format!("You are {agent}.")
         }
         fn shell_name(&self) -> &'static str {
             "Bash"
@@ -870,9 +871,9 @@ mod tests {
                            - listing";
         assert_eq!(prompt.environment_tail, environment);
         assert_eq!(prompt.blocks.env.as_deref(), Some(environment));
-        assert_eq!(prompt.blocks.base, None);
+        assert_eq!(prompt.blocks.base.as_deref(), Some("wf"));
         let core = prompt.blocks.core.as_deref().unwrap();
-        assert!(core.contains("wf") && core.contains("be brief") && core.contains("files:all") && !core.contains("mem"), "{core}");
+        assert!(core.contains("orch") && core.contains("be brief") && core.contains("files:all") && !core.contains("mem"), "{core}");
         assert_eq!(prompt.prompt_identity, json!({ "systemPrompt": "be brief", "skipAgentRules": true, "profileSkip": { "memory": true }, "agent": null }));
         let sections = &prompt.sections;
         assert_eq!(
@@ -893,7 +894,7 @@ mod tests {
         let data = dir.path().join("data");
         std::fs::create_dir_all(data.join("rules/lead")).unwrap();
         std::fs::write(data.join("rules/lead/identity.md"), "Custom Lead Identity.\n").unwrap();
-        std::fs::write(data.join("harness.json"), r#"{"order":{"role":["lead-identity","lead"]}}"#).unwrap();
+        std::fs::write(data.join("harness.json"), r#"{"order":{"role":["lead","lead-identity"]}}"#).unwrap();
         let input = SessionPromptInput { session_id: "s1", provider: "openai", model: "m", ..SessionPromptInput::default() };
 
         let tokens = mixdog_rt::testing::tokens();
@@ -915,17 +916,96 @@ mod tests {
             .unwrap()
         });
         assert_eq!(gap, None);
-        let core = snapshot.blocks.core.as_deref().unwrap();
-        let pos_id = core.find("Custom Lead Identity.").expect("overridden identity");
-        let pos_lead = core.find("# Working With the User").expect("lead block");
-        assert!(pos_id < pos_lead, "role order honored: {core}");
-        assert!(!core.contains("# Progress and Reports"), "no separate progress block: {core}");
+        let base = snapshot.blocks.base.as_deref().unwrap();
+        let pos_id = base.find("Custom Lead Identity.").expect("overridden identity");
+        let pos_lead = base.find("# Working With the User").expect("lead block");
+        assert!(pos_lead < pos_id, "role order honored: {base}");
+        assert!(!base.contains("# Progress and Reports"), "no separate progress block: {base}");
         let live = compose_session_prompt(
             &input,
             &PromptPaths { plugin_root: &plugin, data_dir: &data, files: &mixdog_core_prompt::prompt::source_files::LiveFiles },
             &Sources,
         );
         assert_eq!(snapshot, live);
+    }
+
+    /// The parts of a prompt in the order they are sent, a heading each; the instruction files and the shell facts by their first line.
+    fn parts_of(prompt: &SessionPrompt) -> Vec<String> {
+        let texts = prompt.blocks.node_messages();
+        let lines = texts.iter().filter_map(|message| message["content"].as_str()).flat_map(str::lines);
+        lines
+            .filter_map(|line| {
+                line.strip_prefix("# ").or_else(|| Some(line).filter(|line| line.starts_with("files:"))).or(line.starts_with("- Shell").then_some("env"))
+            })
+            .map(|part| part.split(':').next().unwrap_or_default().to_owned())
+            .collect()
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test setup writes temporary fixture files")]
+    fn the_default_order_of_every_kind_of_prompt_and_a_users_own_over_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        std::fs::create_dir_all(dir.path().join("projects")).unwrap();
+        std::fs::write(dir.path().join("projects/common.md"), "Common rule.\n").unwrap();
+        let (no_patch, no_edit) = (["apply_patch".to_owned()], ["edit".to_owned()]);
+        let headless = ["read", "edit", "todo", "web_search", "Skill"].map(str::to_owned);
+        let config = json!({ "instructionFiles": "all", "profile": { "language": "en" } });
+        let lead = SessionPromptInput {
+            session_id: "s1",
+            provider: "anthropic",
+            model: "claude-sonnet-4-5",
+            rule_omit_tools: &no_patch,
+            cwd: Some("/work"),
+            cwd_startup_entries: Some("- listing"),
+            config: Some(&config),
+            workflow_context: "# Active Workflow: W",
+            orchestration_context: "# Orchestration Mode",
+            agent_catalog_context: "# Available Agents",
+            skill_manifest: "# available-skills",
+            system_prompt: "# Caller",
+            core_memory_context: "- likes tabs",
+            ..SessionPromptInput::default()
+        };
+        let gpt = SessionPromptInput { provider: "openai-oauth", model: "gpt-5.5", rule_omit_tools: &no_edit, ..lead };
+        let solo = SessionPromptInput { allow_tools: Some(&headless), orchestration_context: "", agent_catalog_context: "", ..lead };
+        let worker = SessionPromptInput { owner_is_agent: true, agent: Some("worker"), ..lead };
+        let bot = SessionPromptInput { agent_mode: true, agent: Some("helper"), contact_catalog_context: "# Bots", ..lead };
+        let mixy = SessionPromptInput { agent: Some(MIXY_AGENT_ID), ..bot };
+
+        let front = "Identity, Active Workflow, Working With the User";
+        let rules = |edit: &str| {
+            format!(
+                "Tool Workflow, Destructive Actions, Implementation, Editing, {edit} Authoring, Verification, Delivery, Tool Calls, Exploration, Explore Calls, \
+                 Explore Scope, Execution, Research, Plan, Skills, Agents, Worktrees, Showing Visuals, Recall, Memory"
+            )
+        };
+        let edit = rules("Edit");
+        let users = "Caller, files, Project Instructions, Core Memory, env";
+        let style = "Output Style, available-skills";
+        let delegation = "Orchestration Mode, Available Agents";
+        let sent = |input: &SessionPromptInput| {
+            let paths = PromptPaths { plugin_root: &plugin, data_dir: dir.path(), files: &mixdog_core_prompt::prompt::source_files::LiveFiles };
+            parts_of(&compose_session_prompt(input, &paths, &Sources)).join(", ")
+        };
+        let few = "Tool Workflow, Destructive Actions, Implementation, Editing, Edit Authoring, Verification, Delivery, Tool Calls, Exploration, Execution, \
+                   Research, Plan, Skills";
+        for (who, input, expected) in [
+            ("lead", &lead, format!("{front}, {edit}, {style}, {delegation}, {users}, Language")),
+            ("gpt", &gpt, format!("{front}, {}, {style}, {delegation}, {users}, Language", rules("Patch"))),
+            ("headless", &solo, format!("{front}, {few}, {style}, {users}, Language")),
+            ("sub-agent", &worker, format!("{edit}, available-skills, Agent, {users}")),
+            ("bot", &bot, format!("{front}, {edit}, Bot Mode, available-skills, {delegation}, Bots, Caller, Core Memory, env, Language")),
+            ("mixy", &mixy, format!("{front}, Your Role, {edit}, Bot Mode, available-skills, {delegation}, Bots, Caller, Core Memory, env, Language")),
+        ] {
+            assert_eq!(sent(input), expected, "{who}");
+        }
+
+        std::fs::write(dir.path().join("harness.json"), r#"{"order":{"shared":["72-memory","05-tool-calls"],"role":["lead","lead-identity"]}}"#).unwrap();
+        let rest = edit.replace(", Tool Calls", "").replace(", Memory", "");
+        let front = "Working With the User, Active Workflow, Identity";
+        assert_eq!(sent(&lead), format!("{front}, Memory, Tool Calls, {rest}, {style}, {delegation}, {users}, Language"));
+        assert_eq!(sent(&worker), format!("Memory, Tool Calls, {rest}, available-skills, Agent, {users}"));
     }
 
     /// The prewarm reads a user's own system rules, so the snapshot a turn composes from has no gap and carries them.

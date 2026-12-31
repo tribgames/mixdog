@@ -5,9 +5,9 @@
 //!
 //! | header field     | system message                          | request role / `cacheTier` |
 //! |------------------|-----------------------------------------|----------------------------|
-//! | `promptBase`     | BP1 base rules (shared tools + route)   | system, none               |
+//! | `promptBase`     | BP1 identity, workflow, Lead, rules     | system, none               |
 //! | `promptStable`   | BP2 meta + skills + deferred manifest   | system, none               |
-//! | `bp3CoreContext` | BP3 core (workflow, role, memory)       | system, `tier3`            |
+//! | `bp3CoreContext` | BP3 core (mode, agents, user's, memory) | system, `tier3`            |
 //! | `promptEnv`      | `# Session` block + environment tail    | system, `env`              |
 //!
 //! A field is present exactly when its message exists. [`blocks::request_system_messages`]

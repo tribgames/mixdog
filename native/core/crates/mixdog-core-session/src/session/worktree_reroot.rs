@@ -53,7 +53,7 @@ pub struct PromptView<'a> {
 }
 
 /// What a re-root changes: the header change, and the new content of each system message that
-/// differs (an `env` message that did not exist is created with it).
+/// differs (one that did not exist is created with it, an empty `tier3` one goes).
 #[derive(Debug, Clone, PartialEq)]
 pub struct PromptRewrite {
     pub change: HeaderChange,
@@ -248,10 +248,14 @@ impl Working {
         }
         let (memory, instructions) = (slice("coreMemoryContext"), slice("instructionFilesContext"));
         if self.split {
-            if let Some(tier3) = &self.tier3 {
+            // A view may leave out a `tier3` message the header holds; a prompt without one gets it with the slices.
+            if self.tier3.is_some() || self.core.is_none() {
+                let tier3 = self.tier3.as_deref().unwrap_or_default();
                 let next = replace_core_slices(tier3, memory.as_deref(), instructions.as_deref(), self.has_project_instructions);
-                self.tier3 = Some(next.clone());
-                self.core = Some(next);
+                if self.tier3.is_some() || !next.is_empty() {
+                    self.tier3 = Some(next.clone());
+                    self.core = Some(next);
+                }
             }
         } else if let Some(core) = &self.core {
             self.core = Some(replace_core_slices(core, memory.as_deref(), instructions.as_deref(), self.has_project_instructions));
@@ -277,6 +281,10 @@ impl Working {
     }
 
     fn finish(mut self, view: &PromptView, dropped_pending: bool) -> PromptRewrite {
+        if self.split && self.core.as_deref() == Some("") && !text_of(view.header, "bp3CoreContext").is_empty() {
+            self.core = None;
+            self.change.unset.push("bp3CoreContext".to_owned());
+        }
         let mut set = |key: &str, value: Option<String>| {
             if let Some(value) = value.filter(|v| view.header.get(key).and_then(Value::as_str) != Some(v)) {
                 self.change.set.insert(key.to_owned(), Value::String(value));
@@ -426,7 +434,7 @@ pub fn in_place_reroot_patch(header: &Header, cwd: &str, context: &WorkspaceCont
     let rewrite = in_place_reroot(&PromptView { header, tier3: blocks.core.as_deref(), env: blocks.env.as_deref() }, cwd, context);
     let mut next = blocks.clone();
     if let Some(core) = rewrite.tier3 {
-        next.core = Some(core);
+        next.core = Some(core).filter(|core| !core.is_empty());
     }
     if let Some(env) = rewrite.env {
         next.env = Some(env);
@@ -455,6 +463,52 @@ pub fn in_place_reroot_patch(header: &Header, cwd: &str, context: &WorkspaceCont
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_prompt_without_a_core_takes_the_slices_of_its_new_folder_and_loses_them_with_it() {
+        let object = |value: Value| value.as_object().cloned().unwrap();
+        let staged = |header: &Header, memory: &str, files: &str| {
+            let mut header = header.clone();
+            let target = serde_json::json!({ "cwd": "/p", "environmentContext": "- facts", "coreMemoryContext": memory, "instructionFilesContext": files });
+            header.insert("workspaceReroot".into(), serde_json::json!({ "revision": 1, "rootCwd": "/bare", "seen": {}, "target": target }));
+            header
+        };
+        let applied = |header: &Header, change: HeaderChange| {
+            let mut next = header.clone();
+            next.extend(change.set);
+            for key in change.unset {
+                next.shift_remove(&key);
+            }
+            next
+        };
+        let bare = object(serde_json::json!({
+            "cwd": "/bare", "bp3EnvSplit": true, "promptBase": "base", "bp3EnvironmentContext": "- facts", "promptEnv": "# Session\nCwd: /bare\n\n---\n\n- facts",
+        }));
+        let core = "# Instruction Files\nrules\n\n---\n\n# Core Memory\nremember";
+
+        let context = |memory: &str, files: &str| WorkspaceContext {
+            environment_context: None,
+            core_memory_context: Some(memory.into()),
+            instruction_files_context: Some(files.into()),
+        };
+        let (change, undo) = in_place_reroot_patch(&bare, "/p", &context("remember", "# Instruction Files\nrules"));
+        let moved = applied(&bare, change);
+        assert_eq!(moved["bp3CoreContext"], core);
+        assert_eq!(applied(&moved, undo), bare);
+        assert!(!applied(&bare, in_place_reroot_patch(&bare, "/q", &context("", "")).0).contains_key("bp3CoreContext"), "nothing to say, no block");
+        let back = applied(&moved, in_place_reroot_patch(&moved, "/bare", &context("", "")).0);
+        assert!(!back.contains_key("bp3CoreContext"), "no empty block stays");
+
+        let waiting = staged(&bare, "remember", "# Instruction Files\nrules");
+        let rewrite = route_prompt_refresh(&PromptView { header: &waiting, tier3: None, env: waiting["promptEnv"].as_str() }, true);
+        assert_eq!(rewrite.tier3.as_deref(), Some(core));
+        let routed = applied(&waiting, rewrite.change);
+        assert!(routed["bp3CoreContext"] == core && !routed.contains_key("workspaceReroot"));
+        // The route write views only the header: a core it holds is the block's own rewrite to change.
+        let unseen = staged(&moved, "other", "");
+        let rewrite = route_prompt_refresh(&PromptView { header: &unseen, tier3: None, env: None }, true);
+        assert!(rewrite.tier3.is_none() && !rewrite.change.set.contains_key("bp3CoreContext"));
+    }
 
     #[test]
     fn reroot_preserves_project_instructions_when_replacing_workspace_slices() {

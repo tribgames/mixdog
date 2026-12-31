@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +22,7 @@ use mixdog_core_config::config::harness::parse_project_instruction;
 use mixdog_core_config::config::harness::parse_system_rule;
 use mixdog_core_config::config::harness::project_instruction_path;
 use mixdog_core_config::config::harness::project_instruction_slug;
+use mixdog_core_config::config::harness::sort_shared_rules;
 use mixdog_core_config::config::harness::user_system_rule_path;
 use mixdog_core_config::config::hidden_agents::hidden_agents;
 use mixdog_core_domains::domains::instructions::SharedRuleCondition;
@@ -441,6 +443,8 @@ pub(super) fn rule_sections(files: &dyn PromptFiles, plugin_root: &Path, data_di
         });
     }
     changed.extend(custom_rule_files(files, data_dir));
+    // Not `changed`: it is recorded, and another order of it would read as a change to every conversation.
+    sort_shared_rules(&mut shipped, |rule| Path::new(&rule.path).file_stem().and_then(OsStr::to_str).unwrap_or_default());
     let left_out = |id: &String| texts.shared.iter().any(|(known, _, condition)| known == id && !permit.condition(condition, reader.bot_mode));
     let order: Vec<String> = meta.order.get("shared").into_iter().flatten().filter(|id| !left_out(id)).cloned().collect();
     (render_rules(&changed, &order), shipped)
@@ -473,7 +477,8 @@ fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Op
     let dir = plugin_root.join("rules").join("shared");
     let shipped = markdown_names(files, &dir).unwrap_or_default().into_iter().filter_map(|name| Some((name.strip_suffix(".md")?.to_owned(), false)));
     let custom = data_dir.map(|data| custom_system_rule_ids(files, data)).unwrap_or_default().into_iter().map(|id| (id, true));
-    let enabled: Vec<(String, bool)> = shipped.chain(custom).filter(|(stem, _)| !meta.is_block_disabled("shared", stem)).collect();
+    let mut enabled: Vec<(String, bool)> = shipped.chain(custom).filter(|(stem, _)| !meta.is_block_disabled("shared", stem)).collect();
+    sort_shared_rules(&mut enabled, |(stem, _)| stem);
     let ordered = apply_block_order(enabled, meta.order.get("shared").map(Vec::as_slice), |(stem, _)| stem.as_str());
     ordered
         .into_iter()

@@ -585,7 +585,7 @@ async fn reset_harness_category_with_malformed_meta_preserves_overrides_and_noti
 
     // Valid metadata is validated first and committed only after all file removals succeed:
     // if the first `.bak` fails, nothing changes, the disabled override stays disabled, and `changed()` does not fire.
-    std::fs::write(&meta_path, r#"{"disabledBlocks":["shared/05-tool-calls","shared/10-tool-workflow"]}"#).unwrap();
+    std::fs::write(&meta_path, r#"{"disabledBlocks":["shared/05-tool-calls","shared/72-memory"]}"#).unwrap();
     std::fs::remove_file(&bak).unwrap();
     std::fs::create_dir_all(&bak).unwrap();
     std::fs::write(bak.join("keep"), "x").unwrap();
@@ -593,14 +593,14 @@ async fn reset_harness_category_with_malformed_meta_preserves_overrides_and_noti
     assert!(rig.call("instructions/resetHarnessCategory", json!({ "category": "system" })).await.is_err());
     assert!(user.is_file(), "primary must stay intact when removing .bak fails");
     let meta_after_fail = rig.call("instructions/getHarnessMeta", json!({})).await.unwrap();
-    assert_eq!(meta_after_fail["disabledBlocks"], json!(["shared/05-tool-calls", "shared/10-tool-workflow"]));
+    assert_eq!(meta_after_fail["disabledBlocks"], json!(["shared/05-tool-calls", "shared/72-memory"]));
     assert_eq!(*rig.announced.0.lock().unwrap(), announced_before);
 
     // Partial failure (first override removed, later `.bak` fails) notifies listeners while keeping metadata intact.
     std::fs::remove_dir_all(&bak).unwrap();
-    rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "shared", "id": "10-tool-workflow", "body": "Override 2." } })).await.unwrap();
-    let user2 = rig.data.path().join("rules/shared/10-tool-workflow.md");
-    let bak2 = rig.data.path().join("rules/shared/10-tool-workflow.md.bak");
+    rig.call("instructions/saveInstructionFile", json!({ "input": { "group": "shared", "id": "72-memory", "body": "Override 2." } })).await.unwrap();
+    let user2 = rig.data.path().join("rules/shared/72-memory.md");
+    let bak2 = rig.data.path().join("rules/shared/72-memory.md.bak");
     std::fs::create_dir_all(&bak2).unwrap();
     std::fs::write(bak2.join("keep"), "x").unwrap();
     let announced_before_partial = *rig.announced.0.lock().unwrap();
@@ -609,12 +609,12 @@ async fn reset_harness_category_with_malformed_meta_preserves_overrides_and_noti
     assert!(!user.exists(), "first override was removed before later failure");
     assert!(user2.is_file(), "second override stays intact when its .bak fails");
     let meta_after_partial = rig.call("instructions/getHarnessMeta", json!({})).await.unwrap();
-    assert_eq!(meta_after_partial["disabledBlocks"], json!(["shared/05-tool-calls", "shared/10-tool-workflow"]));
+    assert_eq!(meta_after_partial["disabledBlocks"], json!(["shared/05-tool-calls", "shared/72-memory"]));
     assert_eq!(*rig.announced.0.lock().unwrap(), announced_before_partial + 1);
 
     std::fs::remove_dir_all(&bak2).unwrap();
     let retried = rig.call("instructions/resetHarnessCategory", json!({ "category": "system" })).await.unwrap();
-    assert_eq!(retried["removed"], json!(["shared/10-tool-workflow"]));
+    assert_eq!(retried["removed"], json!(["shared/72-memory"]));
     assert!(!user2.exists());
     assert!(!meta_path.exists());
 }
@@ -830,6 +830,15 @@ async fn custom_system_rules_are_created_edited_kept_on_reset_and_deleted() {
     let shipped = shipped_shared_ids(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src/rules"));
     let shared = rig.data.path().join("rules/shared");
     let meta = |rig: &Rig| load_harness_meta(rig.data.path()).unwrap();
+    assert_eq!(shipped, mixdog_core_config::config::harness::SHARED_RULE_ORDER, "every shipped rule has its place in the default order");
+    let ids = |rows: Value| rows.as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    // An order of the user's own is reset to the default one, which the list is in.
+    rig.call("instructions/saveHarnessMeta", json!({ "input": { "order": { "shared": ["72-memory"] } } })).await.unwrap();
+    rig.call("instructions/resetHarnessCategory", json!({ "category": "system" })).await.unwrap();
+    assert!(!meta(&rig).order.contains_key("shared"));
+    assert_eq!(ids(rig.call("instructions/listInstructionFiles", json!({ "group": "shared" })).await.unwrap()), shipped);
+    *rig.announced.0.lock().unwrap() = 0;
 
     let created = rig.call("instructions/saveSystemRule", json!({ "input": { "label": " My  Rule! ", "body": "Always cite sources.\r\n" } })).await.unwrap();
     assert_eq!(

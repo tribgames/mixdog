@@ -510,6 +510,35 @@ async fn a_reorder_of_the_rules_is_told_once() {
     assert!(missed.is_empty(), "{missed:#?}");
 }
 
+/// A conversation sent in another default order of the prompt keeps its bytes and is told nothing of the order: its record names
+/// the edited rules by file name, as earlier builds wrote it. What changes later is told alone, and a rebuild takes the order of now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_default_order_is_neither_told_nor_taken_by_a_running_conversation() {
+    let world = World::new(json!({}));
+    world.write("rules/shared/05-tool-calls.md", "Call well.");
+    world.write("rules/shared/10-tool-workflow.md", "Work well.");
+    world.sent().await;
+    let recorded = world.header()["promptSettings"]["texts"]["customRules"].as_str().expect("the record").to_owned();
+    assert!(recorded.find("05-tool-calls.md") < recorded.find("10-tool-workflow.md"), "{recorded}");
+    world.set(json!({ "promptBase": "Call well.\n\nWork well.", "bp3CoreContext": "# Working With the User\n\n---\n\n# Identity" }));
+    let held = prefix(&world.header());
+    for _ in 0..2 {
+        world.host.applied.lock().expect("applied").clear();
+        assert_eq!(world.turn().await, "");
+    }
+    world.write("rules/shared/10-tool-workflow.md", "Work better.");
+    let told = world.turn().await;
+    assert!(told.contains("- Work well.\n+ Work better.") && !told.contains("in this order"), "{told}");
+    assert_eq!(prefix(&world.header()), held);
+
+    world.set(json!({ "routeChangedAt": 2 }));
+    assert_eq!(world.turn().await, "", "the order it is rebuilt in is not told either");
+    let prompt = world.prompt();
+    let at = |text: &str| prompt.find(text).unwrap_or_else(|| panic!("{text}: {prompt}"));
+    assert!(at("# Identity") < at("# Working With the User") && at("# Working With the User") < at("Work better."));
+    assert!(at("Work better.") < at("Call well."));
+}
+
 /// A rule the route leaves out is not told there, and a header that predates the record is told of nothing it held.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_rule_left_out_or_never_recorded_is_not_told() {
