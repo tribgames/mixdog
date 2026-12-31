@@ -17,7 +17,7 @@ tools: agent
   Do not paste shared rules, project instructions, or skill text
   into a brief (reference a skill by name; cite a rule only when the agent
   broke it), and do not assign commits, full builds or whole test suites:
-  commit and run wider checks yourself, once, after agents finish. Give the
+  run wider checks yourself, once, after agents finish. Give the
   context its judgment calls need, not what it will read itself in the files
   you name. Ask only for what you will use of the answer, and when a short one
   is enough, set a length limit (for example, under 200 words).

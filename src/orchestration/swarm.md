@@ -13,7 +13,7 @@ input/output dependency or unavoidable shared-file coupling requires it.
 
 Launch all ready independent scopes together in one parallel burst; never
 serialize independent scopes or pause at a few agents when more disjoint scopes
-are ready. Send every new independent need to a fresh agent immediately.
+are ready.
 This mode governs splitting; agent descriptions govern roles and timing.
 
 Serialize only true input/output dependencies, heavy builds and tests (one at a
