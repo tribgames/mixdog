@@ -96,6 +96,7 @@ export const INPUT_READERS = [
   },
   { inputs: /^src\/defaults\/agents\.json$/, product: ['mixdog-core-config'] },
   { inputs: /^src\/rules\/agent\//, product: ['mixdog-agent', 'mixdog-core-config', 'mixdog-tools'] },
+  { inputs: /^src\/rules\/shared\/6(2-edit|4-patch)-authoring\.md$/, product: ['mixdog-core'] },
   { inputs: /^apps\/desktop\/src\/shared\/native-ui-catalogs\.json$/, product: ['mixdog-app-server-daemon'] },
   { inputs: /^apps\/desktop\/src\/shared\/image-types\.generated\.ts$/, tests: ['mixdog-imaging'] },
   {
@@ -196,6 +197,10 @@ export const REVIEWED = {
   'native/core/crates/mixdog-cli/src/exec/tests/acp_tests.rs': {
     reads: ['src/', 'package.json'],
     why: 'the package root its mixdogd exec install names: the composition reads the shipped prompt files and the version',
+  },
+  'native/core/crates/mixdog-cli/tests/left_running.rs': {
+    reads: ['src/', 'package.json'],
+    why: 'the package root its mixdogd exec install names, as in acp_tests.rs; its base elsewhere is a scratch folder',
   },
   'native/core/crates/mixdog-tools/src/code_graph/tests.rs': {
     reads: [],
