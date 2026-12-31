@@ -5959,6 +5959,7 @@
   "Sends the message below.": "将发送以下消息。",
   "Sends to {{site}}": "发送至 {{site}}",
   "Sent as {{account}}": "以 {{account}} 身份发送",
+  "Sent by {{name}}": "由 {{name}} 发送",
   "Sent message": "已发送的消息",
   "Sent to {{name}}": "已发送给 {{name}}",
   "Sentry": "Sentry",

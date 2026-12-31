@@ -5959,6 +5959,7 @@
   "Sends the message below.": "將傳送下方的訊息。",
   "Sends to {{site}}": "傳送至 {{site}}",
   "Sent as {{account}}": "以 {{account}} 身分傳送",
+  "Sent by {{name}}": "由 {{name}} 傳送",
   "Sent message": "已傳送的訊息",
   "Sent to {{name}}": "已傳送給 {{name}}",
   "Sentry": "Sentry",

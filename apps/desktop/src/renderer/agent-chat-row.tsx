@@ -18,8 +18,6 @@ import { stripRoutineTriggerHeader } from '../shared/core-src/runtime/shared/rou
 import { OPEN_AGENT_PANEL_EVENT, setAgentPanelTab } from './agent-panel-tab';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
 import type { TranscriptItem } from './desktop-types';
-import type { MessageSender } from './message-sender';
-import { MessageSourceKind, MessageSourceName } from './message-source';
 import { showLocalizedErrorToast } from './desktop-toasts';
 import { registerIdleReclaim } from './idle-reclaim';
 import { t } from './i18n';
@@ -28,7 +26,6 @@ import { ChatSentAtContext, messageClockText, messageDayText, useClockStyle } fr
 import MarkdownBody from './MarkdownBody';
 import { ReplyMoreMenu } from './message-more-menu';
 import { CopyControl } from './transcript-primitives';
-import { oneLine } from './text-format';
 import { ApprovalWayButton } from './approval-prompt';
 import { ChromeImportWay, routineLoginRequiredSite, signInAgainOn } from './browser-login-recovery';
 import { routineFailureLine, routineHumanNeededLine } from './routine-notice';
@@ -358,43 +355,6 @@ export function AgentRoutineTrigger({ item, sessionId }: { item: TranscriptItem;
   );
 }
 
-/** The separate "Open ↗" action: opens `sessionId`. */
-function OpenSessionButton({ sessionId }: { sessionId: string }) {
-  if (!sessionId) return null;
-  return (
-    <button
-      type="button"
-      className="mx-routine-more mx-open-session"
-      onClick={() => window.dispatchEvent(new CustomEvent(OPEN_TASK_SESSION_EVENT, { detail: { sessionId } }))}
-    >
-      {t('Open ↗')}
-    </button>
-  );
-}
-
-export function AgentBotFolded({ text, sessionId }: { text: string; sessionId?: string }) {
-  const [open, setOpen] = useState(false);
-  const preview = oneLine(text.replace(/^\s*(?:#{1,6}|>|[-*+]|\d+\.)\s+/gm, '').replace(/\*\*|__|`/g, ''), 200);
-  return (
-    <div className="mx-bot-fold">
-      <div className="mx-bot-fold-pill">
-        <span className="mx-bot-fold-preview">{preview}</span>
-        <button type="button" className="mx-routine-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? t('Show less') : t('View message')}
-        </button>
-        {sessionId && <OpenSessionButton sessionId={sessionId} />}
-      </div>
-      {open && (
-        <article className="message assistant settled mx-bot-fold-body">
-          <div className="message-body">
-            <MarkdownBody text={text} copyControl={CopyControl} />
-          </div>
-        </article>
-      )}
-    </div>
-  );
-}
-
 /** An old routine result row without its marker: the agent's own bubble. */
 export function AgentRoutineBody({ item }: { item: TranscriptItem }) {
   const text = String(item.text || '').trim();
@@ -456,11 +416,8 @@ export function AgentChatRow({
   band = false,
   after,
   copyText = '',
-  sender = null,
   children,
 }: {
-  /** Another bot's message into this chat (`place.bot`): who sent it. */
-  sender?: MessageSender | null;
   /** The typing band: its name line is one fixed line (agent-chat.css). */
   band?: boolean;
   /** Under the bubble, in its column (the turn's hand-off lines). */
@@ -515,17 +472,9 @@ export function AgentChatRow({
             <div
               className="mx-chat-name"
               data-band={band ? 'true' : undefined}
-              data-sent-in={sender ? 'true' : undefined}
               title={band && member.name ? member.name : undefined}
             >
-              {sender ? (
-                <>
-                  <MessageSourceName sender={sender} name={member.name} />
-                  <MessageSourceKind sender={sender} />
-                </>
-              ) : (
-                member.name
-              )}
+              {member.name}
             </div>
           )}
           <div className="mx-chat-line">

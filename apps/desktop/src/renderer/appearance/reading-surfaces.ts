@@ -10,7 +10,7 @@ const SYNTAX = ['comment', 'keyword', 'control', 'string', 'number', 'type', 'fu
 type SyntaxInk = `syntax-${(typeof SYNTAX)[number]}`;
 
 /** The inks the guard fits: the theme's ink roles, and inks no theme sets but whose surfaces it repaints
-    (Persistent's mark, a recognised skill mention, the Ultrafast speed word, the words of a button that starts a
+    (a message's time, Persistent's mark, a recognised skill mention, the Ultrafast speed word, the words of a button that starts a
     delete, the code card's syntax hues). */
 export type Ink =
   | Extract<
@@ -27,6 +27,7 @@ export type Ink =
       | 'success'
       | 'terminal-text'
     >
+  | 'text-time'
   | 'persistent'
   | 'skill-mention'
   | 'route-ultra'
@@ -47,6 +48,7 @@ export const INKS: Readonly<Record<Ink, { paint: string; role?: ThemeRole; token
   warning: { paint: 'var(--mx-warning)', role: 'warning' },
   success: { paint: 'var(--mx-success)', role: 'success' },
   'terminal-text': { paint: 'var(--mx-terminal-fg)', role: 'terminal-text' },
+  'text-time': { paint: 'var(--mx-text-time)', token: '--mx-text-time' },
   persistent: { paint: 'var(--mx-persistent)', token: '--mx-persistent' },
   'skill-mention': { paint: 'var(--mx-skill-token-ink)', token: '--mx-skill-token-ink' },
   // Mixed from danger and warning (23-route-editor.css): fitted as its own token so those two keep their values.
@@ -100,6 +102,7 @@ export const STYLESHEET_TOKENS: ReadonlyArray<{
       '--mx-terminal-fg': '#e9e9e9',
       '--mx-text': '#e9e9e9',
       '--mx-text-muted': '#a8a8a8',
+      '--mx-text-time': 'color-mix(in srgb, var(--mx-text-muted) 78%, var(--mx-workspace-sheet))',
       '--mx-reply-bold': 'currentColor',
       '--mx-text-accent': 'var(--mx-tone-dark-text-accent)',
       '--mx-accent': 'var(--mx-text-accent)',
@@ -163,6 +166,7 @@ export const STYLESHEET_TOKENS: ReadonlyArray<{
       '--mx-composer-surface': 'var(--mx-bg-base)',
       '--mx-text': '#222222',
       '--mx-text-muted': '#606060',
+      '--mx-text-time': 'var(--mx-text-muted)',
       '--mx-text-accent': 'var(--mx-tone-light-text-accent)',
       '--mx-accent': 'var(--mx-text-accent)',
       '--mx-md-code': 'var(--mx-text-accent)',
@@ -369,7 +373,7 @@ export const READING_SURFACES: readonly Surface[] = [
   {
     id: 'canvas',
     paint: 'var(--mx-workspace-sheet)',
-    inks: ['text', 'text-muted', 'reply-bold', 'accent', 'link', ...STATUS, 'persistent', 'route-ultra'],
+    inks: ['text', 'text-muted', 'text-time', 'reply-bold', 'accent', 'link', ...STATUS, 'persistent', 'route-ultra'],
   },
   // The canvas under a hover plate, the model chip below the composer included.
   { id: 'canvas-hover', paint: 'var(--mx-hover)', inks: ['text', 'accent', 'persistent', 'route-ultra'] },

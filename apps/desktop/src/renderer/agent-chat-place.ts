@@ -21,9 +21,7 @@ export interface AgentChatPlace {
   speaker: string;
   /** `kind:name` of the routine whose result this bubble is. */
   source?: string;
-  /** Another bot's message into this chat: its name carries the "봇" tag. */
-  bot?: boolean;
-  /** Another session's message: it carries its own sender and time, so it joins no run and is no part of the user's. */
+  /** A message another session or a bot sent: it carries its sender's tag, so it joins no run and is no part of the user's. */
   sentIn?: boolean;
   first: boolean;
   last: boolean;
@@ -839,7 +837,7 @@ export function taskWaitPromptAt(rows: readonly TranscriptRowModel[], index: num
   return handoffIndexOf(rows).waitPrompts.has(index);
 }
 
-type Sender = { side: AgentChatSide; speaker: string; source?: string; bot?: boolean; sentIn?: boolean };
+type Sender = { side: AgentChatSide; speaker: string; source?: string; sentIn?: boolean };
 
 /** A schedule's or webhook's result stored before results carried their routine marker: the agent's own Markdown bubble
  *  in a chat (AgentRoutineBody), and a message the conversation find reads. */
@@ -859,15 +857,10 @@ function rowSender(rows: readonly TranscriptRowModel[], index: number, cardKey?:
     const { asked, waiting } = splitAskUser(row.items, cardKey !== undefined, cardKey);
     return asked.length || waiting ? { side: 'aside', speaker: '' } : null;
   }
-  // A routine fire's turn opens with its marker row, not a user bubble; a
-  // bot's message into this chat is that bot's bubble, not the user's.
+  // A routine fire's turn opens with its marker row, not a user bubble.
   if (row._tag === 'UserMessage') {
     if (chatRoutineTriggerOf(row.item)) return { side: 'aside', speaker: '' };
-    const sender = messageSenderOf(row.item);
-    if (!sender) return { side: 'user', speaker: '' };
-    return sender.agentId
-      ? { side: 'agent', speaker: sender.agentId, bot: true }
-      : { side: 'user', speaker: '', sentIn: true };
+    return messageSenderOf(row.item) ? { side: 'user', speaker: '', sentIn: true } : { side: 'user', speaker: '' };
   }
   const item = rowItem(row);
   if (row._tag === 'AssistantPart' && item) {
@@ -985,7 +978,6 @@ export function agentChatPlace(
     !hit?.sender.sentIn &&
     hit?.sender.side === own.side &&
     hit.sender.speaker === own.speaker &&
-    Boolean(hit.sender.bot) === Boolean(own.bot) &&
     (hit.sender.source ?? '') === (own.source ?? '') &&
     sentMeanwhile(hit.row) === sentMeanwhile(rows[index]) &&
     together(hit.row);

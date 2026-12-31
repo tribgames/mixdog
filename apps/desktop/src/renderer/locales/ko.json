@@ -5959,6 +5959,7 @@
   "Sends the message below.": "아래 메시지를 보냅니다.",
   "Sends to {{site}}": "전송 대상: {{site}}",
   "Sent as {{account}}": "{{account}} 계정으로 보냄",
+  "Sent by {{name}}": "보낸 이: {{name}}",
   "Sent message": "보낸 메시지",
   "Sent to {{name}}": "{{name}}에게 보냄",
   "Sentry": "Sentry",

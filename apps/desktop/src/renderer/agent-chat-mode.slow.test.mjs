@@ -453,7 +453,6 @@ test('bot-to-bot: the bot’s answer is the session completion card under its fa
   await show(botTaskReplies.slice(0, 1));
   const card = main().querySelector('.mx-task-card');
   assert.ok(card, 'the completion card');
-  assert.equal(main().querySelector('.mx-bot-fold, .message-source-kind'), null, 'no folded bot bubble');
   assert.ok(card.querySelector('.mx-task-card-face'), 'the bot’s face');
   assert.equal(card.querySelector('.turn-changes-title strong').textContent, MARKETER);
   assert.equal(card.querySelector('.mx-task-card-meta').textContent, 'Session · Completed');
@@ -464,7 +463,7 @@ test('bot-to-bot: the bot’s answer is the session completion card under its fa
   assert.equal(opened.at(-1), botTaskReplies[0].item.routine.sessionId);
 });
 
-test('a message another session sent says who sent it and opens that session; the user’s own beside it stays as it was', async (t) => {
+test('a message another session or a bot sent is drawn as the user’s own under a tag that names the sender and opens where it came from', async (t) => {
   const { show, main } = mountBotChat(t);
   const opened = [];
   const onOpen = (event) => opened.push(event.detail.sessionId);
@@ -482,19 +481,35 @@ test('a message another session sent says who sent it and opens that session; th
     });
   const roomLine = (id, room) =>
     row({ type: 'roomRow', id, text: id, room: { kind: 'user', ...room }, meta: { at: DAY1 } });
+  const fromSeat = {
+    fromAgent: MARKETER,
+    fromSession: roomMemberSessionId('release01', MARKETER),
+    fromName: 'Marketer',
+  };
   const own = [user('own-before', DAY1), user('own-after', DAY1)];
-  const others = [
-    sent('titled', { fromSession: DEV, fromName: 'Website work' }),
-    sent('untitled', { fromSession: 'sess_untitled' }),
-    sent('older', {}),
-    roomLine('room', { fromSession: 'sess_room', fromName: 'Launch notes' }),
-    roomLine('older-room', { fromSession: 'sess_old', fromName: 'Lead' }),
+  /** By message: its tag's name, whether that is a bot's, and what a press on it opens. */
+  const senders = [
+    [sent('titled', { fromSession: DEV, fromName: 'Website work' }), 'Website work', false, DEV],
+    [sent('untitled', { fromSession: 'sess_untitled' }), 'Session', false, 'sess_untitled'],
+    [sent('older', {}), 'Session', false, undefined],
+    [roomLine('room', { fromSession: 'sess_room', fromName: 'Launch notes' }), 'Launch notes', false, 'sess_room'],
+    [roomLine('older-room', { fromSession: 'sess_old', fromName: 'Lead' }), 'Session', false, 'sess_old'],
+    [sent('bot', { fromAgent: MARKETER, fromSession: CLERK_HOME, fromName: 'Marketer' }), 'Marketer', true, CLERK_HOME],
+    [sent('bot-in-room', fromSeat), 'Marketer', true, ROOM],
+    [roomLine('older-bot-in-room', fromSeat), 'Marketer', true, ROOM],
   ];
+  const others = senders.map(([message]) => message);
   const bubble = (text) =>
     [...main().querySelectorAll('.message.user')].find(
       (node) => node.querySelector('.message-body').textContent === text
     );
   const drawn = (text) => (bubble(text).closest('.mx-chat-row') ?? bubble(text)).outerHTML;
+  /** The message without its tag and its words. */
+  const plain = (text) => {
+    const node = bubble(text).cloneNode(true);
+    node.querySelector('.message-source')?.remove();
+    return node.outerHTML.replaceAll(text, '');
+  };
   for (const agentMode of [true, false]) {
     const alone = [];
     for (const message of own) {
@@ -507,46 +522,25 @@ test('a message another session sent says who sent it and opens that session; th
       alone,
       'the user’s own words: no sender, their own tail and time'
     );
-    assert.deepEqual(
-      others.map(({ key }) =>
-        [...bubble(key).querySelector('.message-source').children].map((node) => node.textContent.replace(/\s/g, ' '))
-      ),
-      [
-        ['Website work', 'Another session', '1:36 PM'],
-        ['Another session', '1:36 PM'],
-        ['Another session', '1:36 PM'],
-        ['Launch notes', 'Another session', '1:36 PM'],
-        ['Another session', '1:36 PM'],
-      ]
-    );
-    assert.doesNotMatch(main().textContent, /lead/i);
-    opened.length = 0;
-    for (const { key } of others) await act(async () => bubble(key).querySelector('.message-source button')?.click());
-    assert.deepEqual(
-      opened,
-      [DEV, 'sess_untitled', 'sess_room', 'sess_old'],
-      'the one that does not tell has no press'
-    );
-  }
-
-  await show([sent('from-bot', { fromAgent: MARKETER, fromSession: CLERK_HOME, fromName: 'Marketer' })]);
-  assert.equal(main().querySelector('.mx-chat-name').textContent, 'MarketerBot');
-  await act(async () => main().querySelector('.mx-chat-name button').click());
-  assert.equal(opened.at(-1), CLERK_HOME);
-
-  // A task session a bot made is an ordinary one: the bot's own chat, or the room it spoke in, is a press away.
-  const fromSeat = {
-    fromAgent: MARKETER,
-    fromSession: roomMemberSessionId('release01', MARKETER),
-    fromName: 'Marketer',
-  };
-  await show([sent('from-room', fromSeat), roomLine('older-from-room', fromSeat)], false);
-  for (const key of ['from-room', 'older-from-room']) {
-    const line = bubble(key).querySelector('.message-source');
-    assert.ok(line.querySelector('.message-source-face'), 'the bot’s face');
-    assert.match(line.textContent, /^MarketerBot/);
-    await act(async () => line.querySelector('button').click());
-    assert.equal(opened.pop(), ROOM);
+    assert.match(bubble(own[0].key).querySelector('.message-user-foot .message-time').textContent, /^1:36\sPM$/);
+    for (const [{ key }, name, bot, opens] of senders) {
+      assert.equal(plain(key), plain(own[0].key), `${key}: its bubble, foot line and time are the user’s own`);
+      const tag = bubble(key).querySelector('.message-source');
+      const shown = tag.querySelector('span:not(.message-source-face, .sr-only, .message-source-name)');
+      assert.equal(shown.textContent, name, key);
+      const box = tag.querySelector('.message-source-name');
+      const press = opens && (bot ? 'Open chat' : 'Open session');
+      assert.equal(
+        box.getAttribute('aria-label') ?? box.querySelector('.sr-only').textContent,
+        press ? `Sent by ${name}, ${press}` : `Sent by ${name}`,
+        `${key}: read as who sent it and what a press opens`
+      );
+      assert.equal(box.dataset.tooltip, press ? `${name} · ${press}` : name, `${key}: a cut name is whole there`);
+      assert.equal(tag.querySelector('.message-source-face') !== null, bot, `${key}: a face is a bot’s sign`);
+      opened.length = 0;
+      await act(async () => tag.querySelector('button')?.click());
+      assert.deepEqual(opened, opens ? [opens] : [], `${key}: the one that does not tell has no press`);
+    }
   }
 });
 

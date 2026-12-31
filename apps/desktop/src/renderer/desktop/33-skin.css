@@ -94,7 +94,7 @@ html[data-mixdog-skin] {
      again from the plate's ink; otherwise row titles, icons and the rail
      keep the theme's ink (pale text on a light plate). */
   --mx-text-faint: var(--mx-text-muted);
-  --mx-text-time: color-mix(in srgb, var(--mx-text-muted) 70%, var(--mx-accent));
+  --mx-text-time: var(--mx-skin-text-time);
   --mx-text-soft: color-mix(in srgb, var(--mx-text) 85%, transparent);
   --mx-row-title-ink: var(--mx-text-soft);
   --mx-row-title-ink-active: var(--mx-text);
@@ -523,12 +523,12 @@ html[data-mixdog-skin] .message.user .message-body {
 html[data-mixdog-skin] .mx-chat-row[data-side="user"] .message.user > .message-body {
   background: color-mix(in srgb, var(--mx-skin-accent) 20%, var(--mx-bg-base));
 }
-/* A message another session sent keeps its outline, over the replies' plate: on the bare picture its words would be lost. */
-html[data-mixdog-skin]
-  :is(.message.user[data-sent-in], .mx-chat-row[data-side="user"] .message.user[data-sent-in])
-  > .message-body {
-  background-color: var(--mx-skin-card);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-strong);
+/* The tag over a message another session or a bot sent, on the messages' plate: on the bare picture its name would be lost. */
+html[data-mixdog-skin] .message-source-name {
+  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-skin-card);
+}
+html[data-mixdog-skin] button.message-source-name:hover {
+  background: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-skin-card);
 }
 /* The composer island's primary button takes the accent too. */
 html[data-mixdog-skin] :is(.composer-island-button-primary, .composer-island-button-primary:hover) {

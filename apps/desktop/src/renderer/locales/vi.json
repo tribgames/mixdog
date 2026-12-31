@@ -5959,6 +5959,7 @@
   "Sends the message below.": "Gửi tin nhắn bên dưới.",
   "Sends to {{site}}": "Gửi tới {{site}}",
   "Sent as {{account}}": "Gửi bằng {{account}}",
+  "Sent by {{name}}": "Gửi từ {{name}}",
   "Sent message": "Tin nhắn đã gửi",
   "Sent to {{name}}": "Đã gửi cho {{name}}",
   "Sentry": "Sentry",

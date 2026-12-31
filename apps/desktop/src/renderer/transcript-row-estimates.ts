@@ -3,6 +3,7 @@ import type { TranscriptItem } from './desktop-types';
 import { messageSenderOf } from './message-sender';
 import { profileCacheStorage } from './profile-cache-storage';
 import { isThreadDivider } from './transcript-primitives';
+import { userTranscriptDisplayText } from './transcript-row';
 import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 import { followsWithin, isInside } from './turn-fold';
 import {
@@ -53,6 +54,17 @@ function textOf(item: TranscriptItem | undefined): string {
   return typeof item?.text === 'string' ? item.text : '';
 }
 
+/** The text a user row shows, by the item: what it travelled in (a bot's envelope, a session's) adds no height. */
+const shownOfItem = new WeakMap<TranscriptItem, { text: string; shown: string }>();
+function shownTextOf(item: TranscriptItem): string {
+  const text = textOf(item);
+  const known = shownOfItem.get(item);
+  if (known?.text === text) return known.shown;
+  const shown = userTranscriptDisplayText(item);
+  shownOfItem.set(item, { text, shown });
+  return shown;
+}
+
 /** Markdown block features that change a reply's height beyond its length. */
 function markdownFeatures(text: string): string {
   const fences = (text.match(/^\s*(```|~~~)/gm)?.length ?? 0) >> 1;
@@ -81,12 +93,11 @@ function itemMarkdownFeatures(item: TranscriptItem | undefined): string {
   return features;
 }
 
-/** A message another session or a bot sent carries its sender's line: its heights are apart from the reader's own, and
- *  from those stored before it did. '' for the reader's own, whose heights stay as they were stored. */
+/** A message another session or a bot sent carries its sender's tag: its heights are apart from the reader's own, and
+ *  from those stored under `|sent`, when it was drawn another way. '' for the reader's own, whose heights stay as they
+ *  were stored. */
 function sentInAs(item: TranscriptItem | undefined): string {
-  const sender = messageSenderOf(item);
-  if (!sender) return '';
-  return sender.agentId ? '|sent-bot' : '|sent';
+  return messageSenderOf(item) ? '|tagged' : '';
 }
 
 /** Coarse content signature: rows with one shape render to similar heights. */
@@ -98,7 +109,7 @@ function transcriptRowShape(row: TranscriptRowModel): string {
     case 'Thinking':
       return row._tag;
     case 'UserMessage': {
-      const text = textOf(row.item);
+      const text = shownTextOf(row.item);
       const lines = Math.min(8, text.split('\n').length);
       // A steer line (waiting, sending or read) adds one fixed-height line.
       const steerLine = row.item?.steer || row.item?.steered === true || row.item?.fromQueue === true ? 1 : 0;
@@ -138,7 +149,7 @@ function drawnAs(row: TranscriptRowModel): string {
 function transcriptRowKind(row: TranscriptRowModel): string {
   switch (row._tag) {
     case 'UserMessage':
-      return `user:${lengthBucket(textOf(row.item))}${sentInAs(row.item)}`;
+      return `user:${lengthBucket(shownTextOf(row.item))}${sentInAs(row.item)}`;
     case 'AssistantPart':
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(textOf(row.item))}`;
     case 'ToolActivity':

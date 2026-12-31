@@ -6259,6 +6259,7 @@
   "Sends the message below.": "Отправляет сообщение ниже.",
   "Sends to {{site}}": "Отправляется на {{site}}",
   "Sent as {{account}}": "От имени {{account}}",
+  "Sent by {{name}}": "Отправитель: {{name}}",
   "Sent message": "Отправленное сообщение",
   "Sent to {{name}}": "Отправлено: {{name}}",
   "Sentry": "Sentry",

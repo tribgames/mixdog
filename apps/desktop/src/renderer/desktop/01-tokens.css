@@ -250,9 +250,10 @@
   --mx-text-muted: #a8a8a8;
   /* Bold in model replies (theme role reply-bold): unset, the reply's own ink. */
   --mx-reply-bold: currentColor;
-  /* Message times: the muted ink tinted toward the accent, so a time never
-     reads as the caption or preview text beside it (follows themes/skins). */
-  --mx-text-time: color-mix(in srgb, var(--mx-text-muted) 70%, var(--mx-accent));
+  /* Message times: a grey one step under the muted ink, so a time stays the
+     quietest text around a message. The theme guard (appearance/theme-file.ts)
+     and a skin (skin-color.ts) keep it at 4.5:1 where it stands. */
+  --mx-text-time: color-mix(in srgb, var(--mx-text-muted) 78%, var(--mx-workspace-sheet));
   /* Faint IS muted: AA leaves no room for a lighter third grey, and a one-shade
      step is unreadable. The ladder has two greys, soft (85% of the ink) and
      muted; the name stays so call sites keep saying "this is the quietest
@@ -671,6 +672,8 @@
      Muted stays AA on layer-3; status and link colors stay semantic. */
   --mx-text: #222222;
   --mx-text-muted: #606060;
+  /* On paper a step under muted falls below 4.5:1. */
+  --mx-text-time: var(--mx-text-muted);
   --mx-text-faint: var(--mx-text-muted);
   /* Google Blue 800 for INK: the 700 rung #1967d2 fell to 4.2:1 on the grey
      plates. The filled accent surface (--mx-accent-bg) keeps 700. */

@@ -307,6 +307,13 @@ function fit(ink: string, backdrops: readonly Backdrop[]): string {
   return fitted;
 }
 
+/** An ink as the stylesheet draws it under these tokens, nudged until it reads on every surface it stands on. */
+export function fittedInk(ink: Ink, tokens: Readonly<Record<string, string>>, mode: Appearance): string {
+  const color = inkColor(ink, tokens, mode) as string;
+  const backdrops = inkBackdrops(ink, tokens, mode);
+  return reads(color, backdrops) ? color : fit(color, backdrops);
+}
+
 /** A theme's colors for one appearance (a single-appearance theme always uses
     its own), then the readability guard: every ink, on every surface it is
     drawn on as the stylesheets compose it under this theme, is nudged to

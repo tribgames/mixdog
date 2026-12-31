@@ -132,20 +132,6 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-/* Another bot's message: its name and what it is, as the line over a message sent into a session (12-transcript.css). */
-.mx-chat-name[data-sent-in] {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  height: var(--mx-line-meta);
-}
-.mx-chat-name > .message-source-name {
-  margin: -4px -2px -4px -4px;
-}
-html[data-mixdog-mobile-tabs] .mx-chat-name > button.message-source-name {
-  margin-block: -14px;
-}
 .mx-chat-line {
   display: flex;
   align-items: flex-end;
@@ -334,9 +320,6 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-actions .message-actions {
   color: var(--mx-text);
   background: color-mix(in srgb, var(--mx-accent) 20%, var(--mx-user-bubble));
 }
-.mx-chat-row[data-side="user"] .message.user[data-sent-in] > .message-body {
-  background-color: transparent;
-}
 /* Default look (no colour theme, no skin): on the wash, quoted replies' muted ink (light, 4.17:1) and a skill
    mention (3.98:1 dark, 3.44:1 light) fall short, so the bubble takes the values the theme guard fits for it.
    A colour theme is fitted by that guard and a skin brings its own inks. */
@@ -520,16 +503,6 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
   width: 18px;
   height: 18px;
 }
-.mx-bot-fold-pill > .mx-routine-more {
-  flex: none;
-  margin-top: 0;
-  min-height: 24px;
-  padding: 0 6px;
-}
-.mx-open-session {
-  color: var(--mx-text);
-  font-weight: var(--mx-weight-semibold);
-}
 .mx-bot-sent-dot {
   flex: none;
   width: 6px;
@@ -542,49 +515,6 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
   .mx-bot-sent-dot {
     animation: none;
   }
-}
-/* Another bot's words (AgentBotFolded): one bordered line with the start of
-   the text; opened, the words are a quote (a rule, no bubble) so they never
-   read as this chat's own bot. */
-.mx-bot-fold {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  width: 100%;
-  min-width: 0;
-}
-.mx-bot-fold-pill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 0;
-  padding: 4px 10px;
-  border: var(--mx-hairline) solid var(--mx-border-muted);
-  border-radius: var(--mx-radius-pill);
-}
-.mx-bot-fold-preview {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mx-chat-row[data-side="agent"] .mx-bot-fold .message.assistant.mx-bot-fold-body > .message-body {
-  padding: 4px 12px;
-  border-left: 2px solid var(--mx-border-muted);
-  border-radius: 0;
-  color: var(--mx-text-soft);
-  background: none;
-  font-size: var(--mx-font-meta);
-}
-.mx-chat-row[data-first] .mx-bot-fold .message.assistant.mx-bot-fold-body > .message-body::before {
-  content: none;
 }
 .mx-routine-trigger-body {
   margin-top: 6px;

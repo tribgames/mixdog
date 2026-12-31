@@ -5,65 +5,59 @@ import { t } from './i18n';
 import type { MessageSender } from './message-sender';
 import { followSessionLink } from './session-link-events';
 
-/** The sender's name, which opens the session it was sent from where the row tells it. */
-export function MessageSourceName({ sender, name, sign }: { sender: MessageSender; name: string; sign?: ReactNode }) {
-  const words = (
-    <>
-      {sign}
-      <span>{name}</span>
-    </>
-  );
-  if (!sender.sessionId) return <span className="message-source-name">{words}</span>;
+/** The sender's sign and name, which open the session it was sent from where the row tells it. A name the line cuts is
+ *  whole in the tooltip. */
+function SourceName({ sender, name, sign }: { sender: MessageSender; name: string; sign: ReactNode }) {
+  const sentBy = t('Sent by {{name}}', { name });
+  if (!sender.sessionId)
+    return (
+      <span className="message-source-name" data-tooltip={name} data-tooltip-side="top">
+        {sign}
+        <span aria-hidden="true">{name}</span>
+        <span className="sr-only">{sentBy}</span>
+      </span>
+    );
+  const open = sender.agentId ? t('Open chat') : t('Open session');
   return (
     <button
       type="button"
       className="message-source-name"
-      data-tooltip={sender.agentId ? t('Open chat') : t('Open session')}
+      aria-label={`${sentBy}, ${open}`}
+      data-tooltip={`${name} · ${open}`}
       data-tooltip-side="top"
       onClick={() => followSessionLink(sender.sessionId)}
     >
-      {words}
+      {sign}
+      <span>{name}</span>
     </button>
   );
 }
 
-/** What the sender is, beside its name. */
-export function MessageSourceKind({ sender }: { sender: MessageSender }) {
-  return <span className="message-source-kind">{sender.agentId ? t('Bot') : t('Another session')}</span>;
-}
-
-function BotSource({ sender }: { sender: MessageSender }) {
+function BotName({ sender }: { sender: MessageSender }) {
   const { label } = useRoomContacts();
   const member = label(sender.agentId);
   return (
-    <>
-      <MessageSourceName
-        sender={sender}
-        name={sender.name || member.name}
-        sign={<RoomMemberFace member={member} className="message-source-face" />}
-      />
-      <MessageSourceKind sender={sender} />
-    </>
+    <SourceName
+      sender={sender}
+      name={sender.name || member.name}
+      sign={<RoomMemberFace member={member} className="message-source-face" />}
+    />
   );
 }
 
-/** The line over a message another session or a bot sent: its sign, its name, what it is, and when it was sent. */
-export function MessageSourceLine({ sender, time }: { sender: MessageSender; time: ReactNode }) {
+/** The tag over a message another session or a bot sent: a speech bubble or the bot's face, and the name. */
+export function MessageSourceTag({ sender }: { sender: MessageSender }) {
   return (
     <div className="message-source">
       {sender.agentId ? (
-        <BotSource sender={sender} />
+        <BotName sender={sender} />
       ) : (
-        <>
-          <MessageSourceName
-            sender={sender}
-            name={sender.name || t('Another session')}
-            sign={<MessageCircle size={14} aria-hidden="true" />}
-          />
-          {sender.name ? <MessageSourceKind sender={sender} /> : null}
-        </>
+        <SourceName
+          sender={sender}
+          name={sender.name || t('Session')}
+          sign={<MessageCircle size={12} aria-hidden="true" />}
+        />
       )}
-      {time}
     </div>
   );
 }

@@ -3,7 +3,7 @@
 import { DEFAULT_THEME_ID, THEME_ALIASES, THEME_REGISTRY } from '../../../../src/tui/themes/index.mjs';
 
 import { DESKTOP_THEME_PREFERENCE_KEY } from '../shared/host-display-preferences';
-import { parseThemeFile, resolveTheme } from './appearance/theme-file';
+import { fittedInk, parseThemeFile, resolveTheme } from './appearance/theme-file';
 import { findColorTheme, isThemeSource } from './appearance/theme-presets';
 import { hasLocalDisplayChoice, markHostDisplayChoice, markLocalDisplayChoice } from './display-preference-source';
 import { blend } from './skin-color';
@@ -346,10 +346,12 @@ export function paintThemePalette(): void {
   // Always clear previous inline overrides first so switching back to a
   // css-native theme cannot leave stale palette values behind.
   for (const name of Object.keys(variables)) root.style.removeProperty(name);
-  for (const name of INTERACTION_TOKENS) root.style.removeProperty(name);
+  for (const name of [...INTERACTION_TOKENS, '--mx-text-time']) root.style.removeProperty(name);
   if (builtinTheme(resolved) || root.dataset.mixdogSkinPlate === 'light') return;
   for (const [name, color] of Object.entries(variables)) {
     if ((INTERACTION_TOKENS as readonly string[]).includes(name)) continue;
     root.style.setProperty(name, color);
   }
+  // A skin fits its own on its plates.
+  if (!root.dataset.mixdogSkin) root.style.setProperty('--mx-text-time', fittedInk('text-time', variables, 'dark'));
 }

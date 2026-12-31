@@ -270,6 +270,7 @@ const SKIN_PROPS = [
   '--mx-skin-fill-strong-amount',
   '--mx-skin-chrome-ink',
   '--mx-skin-chrome-muted',
+  '--mx-skin-text-time',
   '--mx-skin-danger',
   '--mx-skin-danger-bg',
   '--mx-skin-quiet-danger',
@@ -379,6 +380,7 @@ export function skinVars(id: SkinId, settings: SkinSettings, theme: SkinTheme): 
     '--mx-skin-fill-strong-amount': percent(palette.marks.fillStrong),
     '--mx-skin-chrome-ink': palette.chromeInk,
     '--mx-skin-chrome-muted': palette.chromeMuted,
+    '--mx-skin-text-time': palette.timeInk,
   };
 }
 

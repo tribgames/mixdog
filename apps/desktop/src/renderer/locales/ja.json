@@ -5959,6 +5959,7 @@
   "Sends the message below.": "以下のメッセージを送信します。",
   "Sends to {{site}}": "送信先: {{site}}",
   "Sent as {{account}}": "{{account}} として送信",
+  "Sent by {{name}}": "送信元: {{name}}",
   "Sent message": "送信したメッセージ",
   "Sent to {{name}}": "{{name}}に送信",
   "Sentry": "Sentry",

@@ -13,7 +13,6 @@ import {
 import { type ConversationView, paneShellOutput, usePaneSpinner } from './desktop-snapshot-store';
 import { effortAutoKey } from './route-auto-effort';
 import { greetingSuggestions } from '../shared/greeting-suggestions';
-import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import {
   MIXY_AGENT_ID,
   agentIdOfHomeSession,
@@ -35,7 +34,6 @@ import {
   taskWaitPromptAt,
 } from './agent-chat-place';
 import {
-  AgentBotFolded,
   AgentChatRow,
   AgentRoutineBody,
   AgentRoutineCard,
@@ -67,7 +65,6 @@ import { HeightSeat } from './transcript-height-motion';
 import { paintsNothing } from './transcript-list-row-nodes';
 import { connectorCardIds } from './connectors-model';
 import { useRoomContacts } from './agent-room-parts';
-import { messageSenderOf } from './message-sender';
 import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contract';
 import type { ConversationProps } from './conversation-pane-props';
 import { type TurnCardsSeat, transcriptRowNode } from './conversation-support';
@@ -368,24 +365,21 @@ function thinkingBand(
   });
 }
 
-/** The content of a chat bubble:a routine card, another bot's words, or the row itself. */
+/** The content of a chat bubble: a routine card, an old routine result, or the row itself. */
 function chatRowBody({
   routine,
   runs,
-  botMessage,
   item,
   disclosureScope,
   plain,
 }: {
   routine: boolean;
   runs: TranscriptItem[];
-  botMessage: TranscriptItem | undefined;
   item: TranscriptItem | undefined;
   disclosureScope: string;
   plain: () => ReactNode;
 }): ReactNode {
   if (routine) return createElement(AgentRoutineCard, { runs, sessionId: disclosureScope });
-  if (botMessage) return createElement(AgentBotFolded, { text: stripAgentMessageEnvelope(botMessage.text) });
   if (item && isLegacyRoutineResult(item)) return createElement(AgentRoutineBody, { item });
   return plain();
 }
@@ -836,9 +830,8 @@ function agentChatRow(
   const place = agentChatPlace(rows, index, { cardKey, historyStart });
   const speaker = place?.side === 'agent' ? place.speaker || homeAgent : '';
   const member = speaker ? label(speaker) : null;
-  const sender = row._tag === 'UserMessage' && place?.bot ? messageSenderOf(row.item) : null;
-  // A row keeps the name it was said or sent under.
-  const saidAs = sender?.name || item?.room?.name;
+  // A row keeps the name it was said under.
+  const saidAs = item?.room?.name;
   const named = member && saidAs ? { ...member, name: saidAs } : member;
   // Agent mode has no coding chrome: the completion footer stays out, and the
   // changed-files card moves out of the bubble into the column below it.
@@ -855,13 +848,9 @@ function agentChatRow(
     group && place
       ? { ...place, first: agentChatPlace(rows, group[0], { cardKey, historyStart })?.first ?? place.first }
       : place;
-  // Another bot's message into this chat is that bot's bubble (place.bot),
-  // never the user's; its answer to this chat's send is its report card.
-  const botMessage = row._tag === 'UserMessage' && place?.bot ? row.item : undefined;
   const body = chatRowBody({
     routine: Boolean(routine),
     runs,
-    botMessage,
     item,
     disclosureScope,
     plain: () => rowNode(shown),
@@ -871,7 +860,7 @@ function agentChatRow(
   const copyText = chatCopyText(rows, index, Boolean(routine));
   const bubble = createElement(
     AgentChatRow,
-    { place: cardPlace, member: named, card: Boolean(routine), after, copyText, sender },
+    { place: cardPlace, member: named, card: Boolean(routine), after, copyText },
     body
   );
   // The turn's end seats its visualize cards under its reply (or the error

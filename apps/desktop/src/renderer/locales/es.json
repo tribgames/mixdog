@@ -6158,6 +6158,7 @@
   "Sends the message below.": "Envía el mensaje de abajo.",
   "Sends to {{site}}": "Envía a {{site}}",
   "Sent as {{account}}": "Se envía como {{account}}",
+  "Sent by {{name}}": "Enviado por {{name}}",
   "Sent message": "Mensaje enviado",
   "Sent to {{name}}": "Enviado a {{name}}",
   "Sentry": "Sentry",

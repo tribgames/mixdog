@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { wrapAgentMessage } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import { launchSwitchBrowser, openSwitchPage } from './test-support/session-switch-rig.mjs';
 
 /** A move no one can see, under a CSS pixel on any screen. */
@@ -478,17 +479,24 @@ test("a short conversation the phone shows from its store stands as the PC's own
   }
 });
 
-/** Runs in the page: a long conversation over several days, of prompts, messages of another bot (folded in a bot's chat),
- *  calls (folded in a coding one) and replies, and a turn begun in it. */
-function seedLong(id, bot, day) {
+/** Another bot's message as it is stored, `{}` in its words' place. */
+const SCOUT_SAYS = wrapAgentMessage('{}', { name: 'Scout', agentId: 'scout' });
+/** Runs in the page: a long conversation over several days, of prompts, calls (folded in a coding one) and replies, in a
+ *  bot's chat messages of another bot (`scoutSays`) and a routine's folded instructions as well, and a turn begun in it. */
+function seedLong(id, scoutSays, day) {
   const { core } = window.rig;
   const now = Date.now();
   const words = (n) => 'It goes on for some lines, each as wide as the next one is. '.repeat(1 + ((n * 7) % 9));
   for (let n = 0; n < 90; n += 1) {
     const meta = { at: now - Math.floor((90 - n) / 7) * day - (90 - n) * 60_000 };
-    const other =
-      bot && n % 2 ? { details: { fromAgent: 'scout', fromSession: 'sess_home_scout', fromName: 'Scout' } } : {};
-    const content = [{ type: 'text', text: `Question ${n}. ${words(n)}` }];
+    const others = [
+      {},
+      { details: { fromAgent: 'scout', fromSession: 'sess_home_scout', fromName: 'Scout' } },
+      { details: { routineTrigger: { kind: 'schedule', name: 'Morning' } } },
+    ];
+    const other = scoutSays ? others[n % 3] : {};
+    const said = `Question ${n}. ${words(n)}`;
+    const content = [{ type: 'text', text: other.details?.fromAgent ? scoutSays.replace('{}', said) : said }];
     core.record(id, `${id}-p${n}`, [{ type: 'userMessage', id: `${id}-p${n}`, content, ...other, meta }]);
     for (let call = 0; call < n % 4; call += 1) core.tool(id, `${id}-c${n}.${call}`);
     const code = n % 3 ? '' : '\n\n```ts\nconst one = 1;\nconst two = 2;\n```\n\nAnd after it.';
@@ -502,13 +510,13 @@ function seedLong(id, bot, day) {
 const streams = (id) => window.rig.core.stream(id, 'A few more words of the reply come in here and go on a little. ');
 
 for (const [kind, id, fold] of [
-  ['a bot', BOT, '.mx-bot-fold-pill .mx-routine-more'],
+  ['a bot', BOT, '.mx-routine-trigger .mx-routine-more'],
   ['a coding session', 'B', '[data-tag="TurnWork"] button'],
 ]) {
   for (const place of Object.keys(PLACES))
     test(`${place}: what a reader above the end of ${kind}'s conversation reads stands while a reply streams, older rows come and a fold opens`, async (t) => {
       const p = await open(t, place);
-      await p.act(seedLong, id, kind === 'a bot', DAY);
+      await p.act(seedLong, id, kind === 'a bot' ? SCOUT_SAYS : '', DAY);
       await p.act((session) => window.rig.ws.open(window.rig.ws.session(session)), id);
       const { frames, folds, pages } = await p.run(
         async (session, button, stream, answers) => {
@@ -553,7 +561,7 @@ for (const [kind, id, fold] of [
 
   test(`phone: a fling through ${kind}'s conversation goes as the finger sent it while the keyboard comes, a reply streams and older rows come`, async (t) => {
     const p = await open(t, 'phone');
-    await p.act(seedLong, id, kind === 'a bot', DAY);
+    await p.act(seedLong, id, kind === 'a bot' ? SCOUT_SAYS : '', DAY);
     await p.act((session) => window.rig.ws.open(window.rig.ws.session(session)), id);
     const { frames, pages } = await p.run(
       async (session, stream, answers) => {

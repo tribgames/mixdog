@@ -196,6 +196,9 @@ export function fitAccent(accent: string, plate: string): string {
   return candidate;
 }
 
+/** The share of the muted ink in a message's time on a dark plate, over the plate (01-tokens.css --mx-text-time). */
+const TIME_SHARE = 0.78;
+
 /** Luminance where white and black ink contrast equally: lighter backdrops
     take darker ink, darker ones lighter ink. */
 const INK_PIVOT = 0.179;
@@ -249,6 +252,9 @@ type SkinPalette = PlateTones & {
       their 3:1 with room to spare). */
   chromeInk: string;
   chromeMuted: string;
+  /** Ink of a message's time: the muted step on a light plate, a step under it on a dark one, at 4.5:1 on the veil and on
+      a reply's card (over the worst picture pixel, as the card's other inks). */
+  timeInk: string;
 };
 
 /** Everything a skin paints. `picture` is the picture's average colour: the
@@ -294,6 +300,12 @@ export function resolvePalette(input: {
     }
   }
   const amounts = amountsAt(outer, main);
+  const backdrops = plateBackdrops(tones.tint, input.picture, amounts);
+  // The muted step is used only while it still holds 4.5:1; else the full ink.
+  const chromeMuted = backdrops.slice(0, 3).every((backdrop) => contrastRatio(tones.muted, backdrop) >= TEXT_CONTRAST)
+    ? tones.muted
+    : tones.ink;
+  const dark = luminance(tones.tint) < luminance(tones.ink);
   return {
     ...tones,
     accent,
@@ -302,11 +314,12 @@ export function resolvePalette(input: {
     cardAmount: amounts.card,
     marks,
     chromeInk,
-    // The muted step is used only while it still holds 4.5:1; else the full ink.
-    chromeMuted: plateBackdrops(tones.tint, input.picture, amounts)
-      .slice(0, 3)
-      .every((backdrop) => contrastRatio(tones.muted, backdrop) >= TEXT_CONTRAST)
-      ? tones.muted
-      : tones.ink,
+    chromeMuted,
+    timeInk: dark
+      ? fitInk(blend(chromeMuted, tones.tint, TIME_SHARE), [
+          ...backdrops.slice(2),
+          blend(tones.tint, '#ffffff', amounts.card),
+        ])
+      : chromeMuted,
   };
 }

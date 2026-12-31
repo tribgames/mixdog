@@ -19,7 +19,7 @@ import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { ChatSentAtContext, MessageTime, TranscriptDayDivider } from './transcript-message-time';
 import { messageSenderOf } from './message-sender';
-import { MessageSourceLine } from './message-source';
+import { MessageSourceTag } from './message-source';
 import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
 import { NoticeDetailDisclosure } from './ErrorNotice';
 import { localizeSessionNotice } from './session-notice';
@@ -696,11 +696,10 @@ export const TranscriptRow = memo(
         <article
           ref={rowRef}
           className={`message ${user ? 'user' : 'assistant'} ${streaming || live ? 'streaming' : 'settled'} ${item.pending ? 'pending' : ''}`}
-          data-sent-in={sender ? 'true' : undefined}
           aria-live={streaming || announceSettled ? 'off' : undefined}
           aria-busy={item.pending === true ? 'true' : undefined}
         >
-          {sender ? <MessageSourceLine sender={sender} time={sentTime} /> : null}
+          {sender ? <MessageSourceTag sender={sender} /> : null}
           {user && item.room?.to?.length ? <RoomAddressChip room={item.room} fromUser /> : null}
           {user &&
             (attachedImages.length > 0 ||
@@ -775,9 +774,9 @@ export const TranscriptRow = memo(
           {user && (
             <div className="message-user-foot">
               <UserMessageActions item={item} copyText={userCopyText(sent, tweaksFold.lines, pastedTexts)} />
-              {chatSentAt === null && !sender ? sentTime : null}
+              {chatSentAt === null ? sentTime : null}
               <SteerStatus item={item} />
-              {chatSentAt === null || sender ? null : sentTime}
+              {chatSentAt === null ? null : sentTime}
             </div>
           )}
           {showFooter && completion && !footerAfterCards && (
