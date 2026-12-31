@@ -227,8 +227,9 @@ impl Tight {
         let note = Arc::new(Mutex::new("SHORT"));
         let model = Model::new(0, {
             let note = note.clone();
-            move |piece, _| match piece {
+            move |piece, prompt| match piece {
                 _ if *note.lock().unwrap() == "FAILS" => Err(SummaryFailure::Failed("transient failure".into())),
+                Piece::Condense => usual(piece, prompt),
                 Piece::Recap => Ok("k|fact\nr".to_owned()),
                 Piece::Merge => Ok(merged("m", &[])),
                 Piece::Note => Ok((*note.lock().unwrap()).to_owned()),

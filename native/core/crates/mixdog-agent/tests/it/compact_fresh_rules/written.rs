@@ -40,9 +40,9 @@ fn planned(fork: Arc<dyn summary_run::ForkSource>, resolver: Arc<dyn summary_run
 #[tokio::test(start_paused = true)]
 async fn a_first_compaction_of_a_long_conversation_recaps_oldest_first_four_at_once_and_merges_as_it_goes() {
     let model = Model::new(1_000, |piece, prompt| match piece {
-        // What it was given, and what it had, by the numbers alone.
+        // What it was given, by the numbers alone.
         Piece::Merge => {
-            let (_, given) = prompt.split_once("RUNNING HISTORY:").unwrap();
+            let given = prompt.split_once("HISTORY TO MERGE:").unwrap().1.split_once("USER MESSAGES:").unwrap().0;
             let asked: Vec<&str> = given.split_whitespace().filter(|word| word.starts_with("ask") && word.len() > 3).collect();
             Ok(merged(&asked.join(" "), &[]))
         }
@@ -51,7 +51,7 @@ async fn a_first_compaction_of_a_long_conversation_recaps_oldest_first_four_at_o
             let asked: Vec<&str> = told.split_whitespace().filter(|word| word.starts_with("ask")).collect();
             Ok(format!("key|fact\n{} {}", asked.join(" "), "was done ".repeat(550)))
         }
-        Piece::Note => usual(piece, prompt),
+        _ => usual(piece, prompt),
     });
     let compactor = writing(&model, "openai", 1_000_000, false);
     let mut messages = vec![system("rules")];
@@ -116,15 +116,23 @@ async fn a_recap_that_cannot_be_made_leaves_its_messages_word_for_word() {
     assert_eq!(words.recap.text, format!("USER: {}\n\nASSISTANT: {}", messages[4].text().trim(), messages[5].text().trim()));
 }
 
-/// A merge no route could write leaves the running summary as it was and what the user said unread; the next compaction reads
-/// it, for the rules, though the recaps it stands in are bytes of the last one by then.
+/// A merge no route could write, or none whole, leaves the running summary as it was and what the user said unread; the next
+/// compaction reads it, for the rules, though the recaps it stands in are bytes of the last one by then.
 #[tokio::test]
 async fn a_failed_merge_loses_nothing_and_is_made_up_for_by_the_next_compaction() {
+    let half = r#"RULES:
+ADD: {"quote":"never touch prod","scope":"servers"}"#;
+    for answer in [None, Some("HISTORY:\nwhat was merged\nEND"), Some(half)] {
+        failed_merge(answer).await;
+    }
+}
+
+async fn failed_merge(answer: Option<&'static str>) {
     let down = Arc::new(AtomicBool::new(true));
     let model = Model::new(0, {
         let down = down.clone();
         move |piece, prompt| match piece {
-            Piece::Merge if down.load(Ordering::SeqCst) => Err(SummaryFailure::NextRoute("overloaded".into())),
+            Piece::Merge if down.load(Ordering::SeqCst) => answer.map(str::to_owned).ok_or_else(|| SummaryFailure::NextRoute("overloaded".into())),
             Piece::Merge if prompt.contains("never touch prod") => Ok(merged("", &[r#"ADD: {"quote":"never touch prod","scope":"servers"}"#])),
             _ => usual(piece, prompt),
         }
@@ -432,6 +440,134 @@ async fn a_conversation_1_5_10_compacted_goes_on_and_it_still_reads_what_is_writ
     assert!(header.starts_with("messages=") && header.contains(" sha256=") && row["meta"]["source"] == "compact-summary", "{row}");
 }
 
+/// A conversation 1.5.10 compacted, whose summary is `lines` lines long, and that summary.
+fn long_history(lines: usize) -> (Vec<AgentMessage>, String) {
+    let history: Vec<String> = (0..lines).map(|n| format!("- step {n} was done and it was checked")).collect();
+    let history = history.join("\n");
+    let old = format!("A previous model worked on this task and produced the compacted handoff summary below.\nmessages=9 sha256=00 roles=user:9\n\n{history}");
+    let mut messages = vec![AgentMessage::sourced(Source::CompactSummary, old), mixdog_agent::compact::messages::context_ack_message()];
+    messages.extend(talk(0, 8, 1_600));
+    (messages, history)
+}
+
+/// Whether the lines of `next` are lines of `history` in their order, its newest 900 tokens at the least all among them.
+fn is_left_of(next: &str, history: &str) -> bool {
+    let mut lines = history.lines();
+    let newest = history.char_indices().rev().map(|(at, _)| at).find(|at| mixdog_js::token_estimate::estimate_tokens(&history[*at..]) >= 900).unwrap();
+    next.lines().all(|line| lines.any(|held| held == line)) && next.ends_with(&history[newest..])
+}
+
+/// A history too long to stand loses only units the model names, none of its newest. A reply that is refused, cut off or names
+/// too few leaves every byte of it, fails nothing, is asked for once in a compaction, and again in the next.
+#[tokio::test]
+async fn a_condensing_leaves_out_units_or_nothing() {
+    use mixdog_js::token_estimate::estimate_tokens;
+    let (messages, history) = long_history(700);
+    assert!((6_001..9_000).contains(&estimate_tokens(&history)), "{}", estimate_tokens(&history));
+    for bad in ["I would rather not\nEND", "DROP: 1-200", "<cut>", "DROP: 1-3\nEND", "DROP: 1-9999\nEND"] {
+        let down = Arc::new(AtomicBool::new(true));
+        let model = Model::new(0, {
+            let down = down.clone();
+            move |piece, prompt| match piece {
+                Piece::Condense if down.load(Ordering::SeqCst) => Ok(bad.to_owned()),
+                _ => usual(piece, prompt),
+            }
+        });
+        let compactor = writing(&model, "openai", 200_000, false);
+        let first = compactor.compact(request(&messages, false)).await.expect("goes on without it").messages;
+        let kept = Kept::of(summary_of(&first));
+        assert!(kept.running.history == history && !kept.recaps.is_empty(), "{bad}");
+        let asked = model.asked(Piece::Condense);
+        let requests: std::collections::HashSet<&str> = asked.iter().map(|prompt| prompt.split("\n\nThe answer was cut off.").next().unwrap()).collect();
+        assert!(requests.len() == 1 && asked.len() <= 6, "{bad}: once on each route, {}", asked.len());
+
+        down.store(false, Ordering::SeqCst);
+        let mut messages = stored(&first);
+        messages.extend(talk(8, 1, 1_600));
+        let second = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
+        let next = Kept::of(summary_of(&second)).running.history;
+        assert!(is_left_of(&next, &history) && (3_900..=6_000).contains(&estimate_tokens(&next)), "{}", estimate_tokens(&next));
+    }
+}
+
+/// A history far over its share is brought down oldest first, what one step left and the units after it by the next; a step that
+/// is refused ends it, and leaves what it was asked of and all that follows.
+#[tokio::test]
+async fn a_very_long_history_is_condensed_step_by_step_up_to_a_refusal() {
+    use mixdog_js::token_estimate::estimate_tokens;
+    let (messages, history) = long_history(4_000);
+    for refused in [false, true] {
+        let model = Model::new(0, move |piece, prompt| match piece {
+            Piece::Condense if refused && prompt.contains("- step 1500 ") => Ok("I would rather not\nEND".to_owned()),
+            _ => usual(piece, prompt),
+        });
+        let compactor = writing(&model, "openai", 200_000, false);
+        let out = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
+        let next = Kept::of(summary_of(&out)).running.history;
+        let asked = model.asked(Piece::Condense);
+        let sent: Vec<String> = asked.iter().map(|prompt| to_condense(prompt).0.join("\n")).collect();
+        assert!(sent.len() > 5 && sent.iter().all(|units| estimate_tokens(units) <= 6_000), "{}", sent.len());
+        assert!(is_left_of(&next, &history));
+        if refused {
+            assert!(next.starts_with(sent.last().unwrap()) && next.len() < history.len());
+            assert!(!next.contains("- step 0 ") && next.ends_with(&history[history.find("- step 1500 ").unwrap()..]));
+        } else {
+            assert!((3_900..=6_000).contains(&estimate_tokens(&next)), "{}", estimate_tokens(&next));
+        }
+    }
+}
+
+/// Before the next recaps are merged into it a history over its share is condensed, and one that cannot be takes no more: the
+/// recaps stay, and what the user said in them is read for rules all the same.
+#[tokio::test]
+async fn a_history_is_condensed_before_it_grows_or_does_not_grow() {
+    for refused in [false, true] {
+        let model = Model::new(0, move |piece, prompt| match piece {
+            Piece::Recap => Ok(format!("key|fact\n{}", "was done ".repeat(1_750))),
+            Piece::Condense if refused => Ok("I would rather not\nEND".to_owned()),
+            _ => usual(piece, prompt),
+        });
+        let compactor = writing(&model, "openai", 200_000, false);
+        let (mut messages, history) = long_history(520);
+        messages.extend(talk(8, 18, 1_600));
+        let kept = Kept::of(summary_of(&compactor.compact(request(&messages, false)).await.expect("compacts").messages));
+        assert!(!model.asked(Piece::Condense).is_empty() && kept.recaps.iter().all(|held| held.unread.is_empty()));
+        if refused {
+            assert!(kept.running.history == history && additions(&model) == 0 && recap_tokens(&kept) > 28_000, "{}", recap_tokens(&kept));
+        } else {
+            let before = kept.running.history.strip_suffix("\n\nwhat was merged").expect("added after it");
+            assert!(is_left_of(before, &history) && !before.contains("- step 0 ") && recap_tokens(&kept) <= 28_000);
+            let added = model.asked(Piece::Merge).into_iter().find(|prompt| !prompt.contains("There is no history to merge this time"));
+            assert!(added.is_some_and(|prompt| prompt.contains(before)), "condensed first");
+        }
+    }
+}
+
+/// A history a little over its share is condensed in the background: a compaction that comes meanwhile does not wait for it, and
+/// takes the history whole. One further over is waited for.
+#[tokio::test(start_paused = true)]
+async fn a_condensing_under_way_holds_no_one_up() {
+    let model = Model::new(60_000, usual);
+    let (compactor, prep) = preparing(&model);
+    let (messages, history) = long_history(520);
+    let out = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
+    assert!(model.asked(Piece::Condense).is_empty(), "not needed");
+    let messages = stored(&out);
+    assert!(prep.stored(&point(&compactor, &messages)));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!((model.asked(Piece::Condense).len(), model.out.lock().unwrap().0), (1, 1));
+    let waited = tokio::time::Instant::now();
+    let held = prep.take_history(&point(&compactor, &messages)).await.and_then(|held| held.history).expect("as it was");
+    assert!(waited.elapsed() < Duration::from_secs(1), "{:?}", waited.elapsed());
+    assert_eq!((held.kept.running.history, model.out.lock().unwrap().0), (history, 0));
+
+    let (messages, history) = long_history(700);
+    let prep = ahead(&compactor, &messages).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let held = prep.take_history(&point(&compactor, &messages)).await.and_then(|held| held.history).expect("condensed").kept.running.history;
+    assert!(is_left_of(&held, &history) && mixdog_js::token_estimate::estimate_tokens(&held) <= 6_000);
+}
+
 /// In a window too small for every part the parts give way and the request in progress and the rules do not; where even those
 /// do not fit the compaction fails and nothing is written.
 #[tokio::test]
@@ -465,12 +601,13 @@ async fn full_parts_are_merged_down_in_a_smaller_window() {
     use mixdog_js::token_estimate::estimate_tokens;
     let model = Model::new(0, |piece, prompt| match piece {
         Piece::Recap => Ok(format!("key|fact\n{}", "was done ".repeat(estimate_tokens(prompt.split_once("Messages:\n\n").unwrap().1) as usize / 4))),
-        Piece::Merge if prompt.contains("The window is small") => Ok(merged(&"merged ".repeat(500), &[])),
+        Piece::Merge if !prompt.contains("The addition takes at most 1500 tokens,") => Ok(merged(&"- merged once more\n".repeat(100), &[])),
         Piece::Merge => {
             let rule = [r#"ADD: {"quote":"never push without asking","scope":"git"}"#];
-            Ok(merged(&"merged history ".repeat(1_000), if prompt.contains("RULES IN FORCE:\n{") { &[] } else { &rule }))
+            Ok(merged(&"- merged history and more of it\n".repeat(500), if prompt.contains("RULES IN FORCE:\n{") { &[] } else { &rule }))
         }
         Piece::Note => Ok("found out ".repeat(600)),
+        Piece::Condense => usual(piece, prompt),
     });
     let mut messages = vec![AgentMessage::user("never push without asking"), AgentMessage::assistant("understood", Vec::new())];
     messages.extend(talk(0, 60, 1_600));
@@ -482,6 +619,8 @@ async fn full_parts_are_merged_down_in_a_smaller_window() {
     };
     let (recaps, history, rules) = sizes(&large);
     assert!(recaps > 13_000 && history > 3_000 && rules == 1, "{:?}", sizes(&large));
+    let added = |most: &str| model.asked(Piece::Merge).iter().filter(|prompt| prompt.contains(&format!("The addition takes at most {most} tokens,"))).count();
+    assert!(added("1500") > 0 && added("1500") == additions(&model), "each states its size");
 
     let small = writing(&model, "openai", 32_000, false);
     let mut messages = stored(&large);
@@ -497,6 +636,7 @@ async fn full_parts_are_merged_down_in_a_smaller_window() {
         assert!(small.estimate_tokens(&out) < 26_000, "{}", small.estimate_tokens(&out));
         assert_eq!(out.last().map(AgentMessage::text).as_deref(), Some(asked.as_str()));
     }
+    assert!(added("1000") > 0 && added("1500") + added("1000") == additions(&model));
 
     let before = sent();
     messages.push(AgentMessage::user("word ".repeat(31_000)));
@@ -710,8 +850,8 @@ fn long_recaps(ms: u64) -> Arc<Model> {
     })
 }
 
-/// The merges that wrote the history anew, not only read for rules.
-fn rewrites(model: &Model) -> usize {
+/// The merges that added to the history, not only read for rules.
+fn additions(model: &Model) -> usize {
     model.asked(Piece::Merge).iter().filter(|prompt| !prompt.contains("There is no history to merge this time")).count()
 }
 
@@ -730,14 +870,14 @@ async fn a_waited_compaction_leaves_the_merge_to_the_background() {
     let kept = Kept::of(summary_of(&out));
     let calls = model.sent.lock().unwrap().len();
     assert!((20_000..=28_000).contains(&recap_tokens(&kept)), "{}", recap_tokens(&kept));
-    assert_eq!((rewrites(&model), started.elapsed().as_secs()), (0, calls.div_ceil(4) as u64), "{calls} calls");
+    assert_eq!((additions(&model), started.elapsed().as_secs()), (0, calls.div_ceil(4) as u64), "{calls} calls");
 
     let mut messages = stored(&out);
     assert!(prep.stored(&point(&compactor, &messages)));
     while !prep.unbilled() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert_eq!(rewrites(&model), 1);
+    assert_eq!(additions(&model), 1);
     messages.extend(talk(17, 1, 1_600));
     for _ in 0..3 {
         assert!(!prep.settled(&point(&compactor, &messages), 30_000, false) && !prep.stored(&point(&compactor, &messages)), "once");
@@ -746,11 +886,11 @@ async fn a_waited_compaction_leaves_the_merge_to_the_background() {
     let prepared = prep.take_history(&point(&compactor, &messages)).await.expect("held");
     let out = swap(&compactor, &messages, &prepared).await;
     let next = Kept::of(summary_of(&out));
-    assert_eq!((next.running.history.as_str(), rewrites(&model)), ("what was merged", 1));
+    assert_eq!((next.running.history.as_str(), additions(&model)), ("what was merged", 1));
     assert!(recap_tokens(&next) < 20_000, "{}", recap_tokens(&next));
 }
 
-/// Above that a compaction merges itself, by one rewrite that takes all that leave, once their sizes are known.
+/// Above that a compaction merges itself, by one request that takes all that leave, once their sizes are known.
 #[tokio::test(start_paused = true)]
 async fn a_compaction_without_room_for_its_recaps_merges_once() {
     let model = long_recaps(1_000);
@@ -759,7 +899,7 @@ async fn a_compaction_without_room_for_its_recaps_merges_once() {
     let made = model.asked(Piece::Recap).len() as u64 * 1_850;
     assert!(made > 30_000, "{made}");
     let kept = Kept::of(summary_of(&out));
-    assert!(rewrites(&model) == 1 && recap_tokens(&kept) <= 28_000, "{} of {made}", recap_tokens(&kept));
+    assert!(additions(&model) == 1 && recap_tokens(&kept) <= 28_000, "{} of {made}", recap_tokens(&kept));
 }
 
 /// Of a preparation what was made well is kept; a stretch that failed, and the rules no merge read, are written at the
@@ -820,7 +960,7 @@ async fn a_merge_under_way_holds_no_one_up() {
     let messages = stored(&out);
     assert!(prep.stored(&point(&compactor, &messages)));
     tokio::time::sleep(Duration::from_secs(5)).await;
-    assert_eq!((rewrites(&model), model.out.lock().unwrap().0), (1, 1));
+    assert_eq!((additions(&model), model.out.lock().unwrap().0), (1, 1));
     let waited = tokio::time::Instant::now();
     prep.take_history(&point(&compactor, &messages)).await.expect("the recaps as they are");
     assert!(waited.elapsed() < Duration::from_secs(1), "{:?}", waited.elapsed());

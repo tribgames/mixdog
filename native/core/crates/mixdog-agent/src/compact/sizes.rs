@@ -31,10 +31,8 @@ pub struct Shares {
     pub recaps: u64,
     /// What they and the history may take above their shares in a compaction someone waits for, before it merges itself.
     pub spare: u64,
-    /// What the running summary is asked to take.
+    /// What the history of the running summary is condensed to.
     pub history: u64,
-    /// What it is asked to take where there is room for every part.
-    pub full_history: u64,
     /// The newest turns word for word.
     pub verbatim: u64,
 }
@@ -47,11 +45,14 @@ const FIXED_TOKENS: u64 = 6_000;
 const LEAST_TOKENS: u64 = 12_000;
 /// The least a running summary is asked to be.
 const LEAST_HISTORY_TOKENS: u64 = 1_000;
-/// How far the running summary may pass its share before it is rewritten for that alone.
+/// How far the history may pass its share before it is condensed; what is above the share is also what a condensing leaves
+/// untouched of its newest units.
 const HISTORY_OVERSHOOT: f64 = 1.25;
+/// The most one merge is asked to add to the history; a smaller share of the history is the most where the window is tight.
+pub const ADDITION_MOST_TOKENS: u64 = 1_500;
 
 impl Shares {
-    pub const FULL: Self = Self { recaps: 20_000, spare: SPARE_TOKENS, history: 4_000, full_history: 4_000, verbatim: 10_000 };
+    pub const FULL: Self = Self { recaps: 20_000, spare: SPARE_TOKENS, history: 4_000, verbatim: 10_000 };
 
     /// The shares in `room`, the note and the tool results among them: where it is too little, first the recaps give way, then the
     /// history, then the newest turns.
@@ -60,7 +61,6 @@ impl Shares {
             recaps: estimated(Self::FULL.recaps, token_calibration),
             spare: estimated(Self::FULL.spare, token_calibration),
             history: estimated(Self::FULL.history, token_calibration),
-            full_history: estimated(Self::FULL.history, token_calibration),
             verbatim: estimated(Self::FULL.verbatim, token_calibration),
         };
         let fixed = estimated(FIXED_TOKENS, token_calibration);
@@ -76,7 +76,6 @@ impl Shares {
             recaps: give(full.recaps, 0),
             history: give(full.history, estimated(LEAST_HISTORY_TOKENS, token_calibration)),
             verbatim: give(full.verbatim, 0),
-            ..full
         }
     }
 
@@ -96,18 +95,29 @@ impl Shares {
         self.recaps * 4 / 5
     }
 
-    fn history_above(&self, history: u64) -> u64 {
-        history.saturating_sub((self.history as f64 * HISTORY_OVERSHOOT) as u64)
+    /// The most the history takes before it is condensed.
+    pub fn history_most(&self) -> u64 {
+        (self.history as f64 * HISTORY_OVERSHOOT) as u64
     }
 
-    /// The most the recaps take beside a running summary of `history` tokens.
+    /// The most of its newest units a condensing leaves as they are.
+    pub fn history_untouched(&self) -> u64 {
+        self.history_most() - self.history
+    }
+
+    /// What a history that waits for its condensing may take of [`Self::spare`].
+    fn history_borrows(&self) -> u64 {
+        self.history_untouched().min(self.spare)
+    }
+
+    /// The most the recaps take beside a history of `history` tokens.
     pub fn recaps_most(&self, history: u64) -> u64 {
-        self.recaps + self.spare.saturating_sub(self.history_above(history))
+        self.recaps + self.spare - history.saturating_sub(self.history_most()).min(self.history_borrows())
     }
 
-    /// Whether a running summary of `tokens` is written anew for its size alone.
-    pub fn history_over(&self, tokens: u64) -> bool {
-        self.history_above(tokens) > self.spare
+    /// Whether a history of `tokens` is condensed now: before a merge `adds` to it, or where it takes more than it may borrow.
+    pub fn history_over(&self, tokens: u64, adds: bool) -> bool {
+        tokens > self.history_most() + if adds { 0 } else { self.history_borrows() }
     }
 }
 
@@ -151,6 +161,10 @@ mod tests {
             (recaps, history, verbatim)
         };
         assert_eq!([40_000, 43_000, 60_000].map(|room| Shares::within(room, 1.0).recaps_most(4_000)), [20_000, 23_000, 28_000]);
+        let (roomy, tight) = (Shares::FULL, Shares::FULL.unwaited());
+        assert_eq!([5_000, 5_500, 6_000, 20_000].map(|history| roomy.recaps_most(history)), [28_000, 27_500, 27_000, 27_000]);
+        assert_eq!([5_000, 5_001, 6_000, 6_001].map(|history| roomy.history_over(history, false)), [false, false, false, true]);
+        assert_eq!([(roomy, true), (tight, false)].map(|(shares, adds)| [5_000, 5_001].map(|h| shares.history_over(h, adds))), [[false, true]; 2]);
         assert_eq!(of(40_000), (20_000, 4_000, 10_000));
         assert_eq!(of(25_000), (5_000, 4_000, 10_000));
         assert_eq!(of(18_000), (0, 2_000, 10_000));

@@ -27,8 +27,10 @@ each of them adds:
   exactly as written, and for two compared numbers which is which;
 - what is planned, running, waiting, or unchecked at the end.
 
-Leave out greetings, progress talk, states that a later message replaces, and
-anything an earlier line already says. The last line of the request says how
+Never stand a count, a range or "a list of decisions" for decisions: write each
+decision, approval, number, date, name and open task itself, as compactly as you
+like. Leave out greetings, progress talk, states that a later message replaces,
+and anything an earlier line already says. The last line of the request says how
 long the note may be: use short sentences without filler, and when it gets tight
 drop background first, and requests, decisions with their reasons, results and
 the final state last.

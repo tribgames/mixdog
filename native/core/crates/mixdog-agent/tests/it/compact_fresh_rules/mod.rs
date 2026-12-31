@@ -378,6 +378,7 @@ enum Piece {
     Recap,
     Merge,
     Note,
+    Condense,
 }
 
 type Answer = Result<String, SummaryFailure>;
@@ -405,11 +406,20 @@ fn merged(history: &str, changes: &[&str]) -> String {
     format!("HISTORY:\n{history}\nRULES:\n{}\nEND", changes.join("\n"))
 }
 
+/// The units a condensing is sent, and how many of them it may name.
+fn to_condense(prompt: &str) -> (Vec<&str>, usize) {
+    let (asked, units) = prompt.split_once("\n\nHISTORY UNITS:\n").expect("a history");
+    let units = units.split("\n\nThe answer was cut off.").next().unwrap();
+    let stays: usize = asked.split_once("Units from [").unwrap().1.split_once(']').unwrap().0.parse().expect("a number");
+    (units.lines().map(|line| line.split_once("] ").expect("a numbered unit").1).collect(), stays - 1)
+}
+
 fn usual(piece: Piece, prompt: &str) -> Answer {
     Ok(match piece {
         Piece::Recap => short_recap(prompt),
         Piece::Merge => merged("what was merged", &[]),
         Piece::Note => "what was found out".to_owned(),
+        Piece::Condense => format!("DROP: 1-{}\nEND", to_condense(prompt).1),
     })
 }
 
@@ -455,6 +465,7 @@ impl SummarySender for Model {
     async fn send(&self, system: &str, prompt: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
         let piece = match system {
             _ if system.starts_with("# Role: cycle1-agent") => Piece::Recap,
+            _ if prompt.starts_with("The history below is split into numbered units") => Piece::Condense,
             _ if system.starts_with("You maintain the running summary") => Piece::Merge,
             _ => Piece::Note,
         };

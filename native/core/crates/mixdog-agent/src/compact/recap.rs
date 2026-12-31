@@ -15,6 +15,8 @@ const MIN_SOURCE_TOKENS: u64 = 30;
 /// The source tokens one request holds beside its rules (16,000 for both): a longer message goes out in parts.
 pub const PART_TOKENS: u64 = 13_952;
 const BEFORE_CHARS: usize = 600;
+/// One short sentence, as a request counts them.
+const SENTENCE_TOKENS: u64 = 60;
 const CATEGORIES: [&str; 8] = ["rule", "constraint", "decision", "fact", "goal", "preference", "task", "issue"];
 
 /// A user or assistant message of a conversation; `id` is its stored item's.
@@ -117,7 +119,7 @@ fn limit(rows: &[RecapRow]) -> (u64, u64) {
     let ((ascii_tokens, ascii_weight), (wide_tokens, wide_weight)) = (weight(&ascii), weight(&wide));
     let tokens = ascii_tokens + wide_tokens;
     let chars = 0.55 * tokens * tokens / (ascii_weight + wide_weight).max(f64::MIN_POSITIVE);
-    ((((chars / 10.0).round() * 10.0) as u64).max(40), ((tokens * 0.55 / 60.0).round() as u64).max(1))
+    ((((chars / 10.0).round() * 10.0) as u64).max(40), ((tokens * 0.55 / SENTENCE_TOKENS as f64).round() as u64).max(1))
 }
 
 /// What the recap's writer is sent for `stretch` of `rows`, next to its rules.
@@ -127,7 +129,7 @@ pub fn request(rows: &[RecapRow], stretch: &Range<usize>) -> String {
     let (chars, sentences) = limit(own);
     let plural = if sentences == 1 { "" } else { "s" };
     format!(
-        "{before}Messages:\n\n{}\n\n(End of the messages. The note takes at most {chars} characters, about {sentences} short sentence{plural}.)",
+        "{before}Messages:\n\n{}\n\n(End of the messages. The note takes at most {chars} characters, about {sentences} short sentence{plural}. A list of decisions is written out item by item; a count or a range does not record it.)",
         lines(own)
     )
 }
@@ -189,7 +191,7 @@ fn key_of<'a>(mut lines: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// The reply to a request of `source` tokens read: `element|category`, then the note. A model may put that line second or leave
-/// it out; without it only a note of a fifth of its source is one, as a refusal in a sentence would stand for what was said.
+/// it out; without it a note is one from a fifth of its source or a sentence on, as a refusal would stand for what was said.
 /// `None` when there is no note.
 fn parse(reply: &str, source: u64) -> Option<RecapText> {
     let mut told: Vec<&str> = reply
@@ -205,7 +207,7 @@ fn parse(reply: &str, source: u64) -> Option<RecapText> {
     let (element, category) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
     // A note begun on the first line is still the note.
     let text = parts.next().filter(|text| !text.is_empty()).into_iter().chain(told).collect::<Vec<_>>().join("\n");
-    let unread = if head.is_some() { element.is_empty() } else { estimate_tokens(&text) * 5 < source };
+    let unread = if head.is_some() { element.is_empty() } else { estimate_tokens(&text) * 5 < source.min(SENTENCE_TOKENS * 5) };
     if unread || text.is_empty() {
         return None;
     }
@@ -292,7 +294,7 @@ mod tests {
         let rows = [row(false, "푸시할까요?"), row(false, " "), row(true, "응"), row(false, "푸시했습니다.")];
         assert_eq!(
             request(&rows, &(2..4)),
-            "Before this stretch (context only, not part of the note):\nASSISTANT: 푸시할까요?\n\nMessages:\n\nUSER: 응\n\nASSISTANT: 푸시했습니다.\n\n(End of the messages. The note takes at most 40 characters, about 1 short sentence.)"
+            "Before this stretch (context only, not part of the note):\nASSISTANT: 푸시할까요?\n\nMessages:\n\nUSER: 응\n\nASSISTANT: 푸시했습니다.\n\n(End of the messages. The note takes at most 40 characters, about 1 short sentence. A list of decisions is written out item by item; a count or a range does not record it.)"
         );
         assert!(request(&rows, &(0..4)).starts_with("Messages:\n\nASSISTANT: 푸시할까요?"));
     }
@@ -327,12 +329,14 @@ mod tests {
         let counts =
             "재시도 로그는 출고 검증 51·3, 재고 조정 이력 4회였고, 모두 사용자 영향은 확인하지 못했어.\n간헐적 테스트 실패: 실사 모드 14·15개(표 주임).";
         for note in [prose.to_owned(), format!("{shared}\n{many}"), format!("{shared}\n{lists}"), format!("{shared}\n{counts}")] {
-            let size = estimate_tokens(&note);
-            let read = parse(&note, size * 5).unwrap();
+            // However long the source: repetitive messages have a short note.
+            let read = parse(&note, 3_900).unwrap();
             assert_eq!((read.category.as_str(), &read.text), ("fact", &note));
             assert!(note.starts_with(&read.element) && !read.element.is_empty());
-            assert_eq!(parse(&note, size * 5 + 1), None);
         }
+        let size = estimate_tokens(shared);
+        assert!(size < SENTENCE_TOKENS);
+        assert!(parse(shared, size * 5).is_some() && parse(shared, size * 5 + 1).is_none());
         let of = |element: &str| RecapText { element: element.into(), category: "task".into(), text: format!("{shared}\n{many}") };
         assert_eq!(parse(&format!("{shared}\nelement|task\n{many}"), 1000), Some(of(shared)));
         assert_eq!(parse(&format!("{shared}\nPDA 예산|Task\n{many}"), 1000), Some(of("PDA 예산")));

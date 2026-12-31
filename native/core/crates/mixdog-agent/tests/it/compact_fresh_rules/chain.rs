@@ -65,18 +65,24 @@ fn marks(text: &str) -> Vec<usize> {
 }
 
 /// A hundred compactions of one growing conversation, some of what was written ahead and some in the middle of a turn longer than
-/// the newest part may be: whatever was said is in one place after each of them, a rule in force keeps its bytes from the first
-/// to the last, and no part outgrows its share.
+/// the newest part may be, and some, three in a row, whose condensing is refused: whatever was said is in one place after each of them, a rule in
+/// force and a history not condensed keep their bytes, and no part grows without bound.
 #[tokio::test]
 async fn a_hundred_compactions_keep_every_message_in_one_place() {
     use super::written::point;
     use mixdog_agent::compact::prep::SummaryPrep;
     use mixdog_js::token_estimate::estimate_tokens;
-    /// What each history written so far was merged from; a history names its own (`@12@`) and keeps one size.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // What each part of a history written so far stands for; the part names its own (`@12@`).
     let gone: Arc<Mutex<Vec<Vec<usize>>>> = Arc::default();
-    let named = |text: &str| -> Option<usize> { text.split('@').nth(1)?.parse().ok() };
+    let told_by = |gone: &[Vec<usize>], text: &str| -> Vec<usize> {
+        text.split('@').filter_map(|part| part.parse::<usize>().ok()).flat_map(|at| gone[at].clone()).collect()
+    };
+    let addition = format!("\n{}", "- merged history and more of what was merged\n".repeat(120));
+    let most_added = estimate_tokens(&addition) + 20;
+    let refuses = Arc::new(AtomicBool::new(false));
     let model = Model::new(0, {
-        let gone = gone.clone();
+        let (gone, refuses) = (gone.clone(), refuses.clone());
         move |piece, prompt| match piece {
             Piece::Recap => {
                 let own = prompt.split_once("Messages:\n\n").unwrap().1;
@@ -84,15 +90,18 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
                 Ok(format!("key|fact\n{told}{}", "was done ".repeat(estimate_tokens(own) as usize / 5)))
             }
             Piece::Merge => {
-                let (before, leaving) = prompt.split_once("HISTORY TO MERGE:\n").unwrap();
-                let leaving = leaving.split_once("\n\nUSER MESSAGES:").unwrap().0;
+                let leaving = prompt.split_once("HISTORY TO MERGE:\n").unwrap().1.split_once("\n\nUSER MESSAGES:").unwrap().0;
                 let mut gone = gone.lock().unwrap();
-                let mut all = named(before).map_or(Vec::new(), |at| gone[at].clone());
-                all.extend(marks(leaving));
-                gone.push(all);
+                gone.push(marks(leaving));
                 let rule = r#"ADD: {"quote":"never  push “without asking”","scope":"git"}"#;
                 let rules = [rule];
-                Ok(merged(&format!("@{}@ {}", gone.len() - 1, "merged history ".repeat(400)), if prompt.contains("without asking") { &rules } else { &[] }))
+                Ok(merged(&format!("@{}@{addition}", gone.len() - 1), if prompt.contains("without asking") { &rules } else { &[] }))
+            }
+            Piece::Condense if refuses.load(Ordering::SeqCst) => Ok("I would rather not\nEND".to_owned()),
+            Piece::Condense => {
+                let (units, nameable) = to_condense(prompt);
+                let named: Vec<String> = (1..=nameable).filter(|n| !units[n - 1].contains('@')).map(|n| n.to_string()).collect();
+                Ok(format!("DROP: {}\nEND", named.join(", ")))
             }
             Piece::Note => Ok("found out ".repeat(100)),
         }
@@ -107,7 +116,10 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
         vec![system("rules"), AgentMessage::user(format!("{} never push “without asking”", say(3))), AgentMessage::assistant(say(3), Vec::new())];
     let mut rule: Option<String> = None;
     let (mut largest, mut most) = (0, 0);
+    let (mut before, mut longest) = (String::new(), 0);
     for round in 0..100 {
+        refuses.store((3..6).contains(&(round % 16)), Ordering::SeqCst);
+        let condensings = model.asked(Piece::Condense).len();
         let mut turn = |messages: &mut Vec<AgentMessage>, id: String, words: usize, steps: usize, answered: bool| {
             messages.push(AgentMessage::user(say(words)));
             for step in 0..steps {
@@ -144,7 +156,13 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
         assert!(pairs_whole(&out), "round {round}");
         let said = texts(&out);
         let history = Kept::of(summary_of(&out)).running.history;
-        let merged = named(&history).map_or(Vec::new(), |at| gone.lock().unwrap()[at].clone());
+        let merged = told_by(&gone.lock().unwrap(), &history);
+        if refuses.load(Ordering::SeqCst) || model.asked(Piece::Condense).len() == condensings {
+            assert!(history.starts_with(&before), "round {round}: a merge only adds");
+        }
+        assert!(estimate_tokens(&history) <= 5_000 + most_added, "round {round}: {}", estimate_tokens(&history));
+        longest = longest.max(estimate_tokens(&history));
+        before = history;
         most = most.max(merged.len());
         let mut found: Vec<usize> = said.iter().flat_map(|text| marks(text)).chain(merged).collect();
         found.sort_unstable();
@@ -162,7 +180,8 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
             assert!(rule.is_some() && line == rule && kept.running.rules.len() == 1, "round {round}: {line:?}");
         }
         let recaps: u64 = kept.recaps.iter().map(|held| estimate_tokens(&held.recap.text)).sum();
-        assert!(recaps <= 28_000 && estimate_tokens(&kept.running.history) <= 5_000, "round {round}: {recaps}");
+        // Behind a history that could not be condensed the recaps wait to be merged.
+        assert!(recaps <= if refuses.load(Ordering::SeqCst) { 45_000 } else { 28_000 }, "round {round}: {recaps}");
         largest = largest.max(compactor.estimate_tokens(&out));
         messages = stored(&out);
         if running {
@@ -171,6 +190,7 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
     }
     assert!(largest < 60_000, "{largest}");
     assert!(most > 300, "the oldest went into the history");
+    assert!(model.asked(Piece::Condense).len() > 5 && longest > 5_000, "{longest}");
 }
 
 /// The items of `body` that make a call and answer one, as each wire names them, with the turn each stands in.

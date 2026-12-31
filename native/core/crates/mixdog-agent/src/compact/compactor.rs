@@ -328,13 +328,13 @@ impl Read {
     }
 
     /// What is left of the previous parts once the pass has merged what it has no room for. The rules stay whole. Measured only:
-    /// the history is cut where the merge writes it anew.
+    /// the history is cut where the pass condenses it; a merge leaves it as it is.
     fn merged(&self) -> Kept {
         let mut kept = self.previous.clone();
         let mut left = self.grown();
         let history = estimate_tokens(&kept.running.history);
-        let draining = left > self.shares.recaps_most(history);
-        if draining {
+        let adds = left > self.shares.recaps_most(history);
+        if adds {
             let leaving = kept.recaps.iter().take_while(|held| {
                 let leaves = left > self.shares.recaps_left();
                 left = left.saturating_sub(expected_tokens(held));
@@ -343,19 +343,19 @@ impl Read {
             let leaving = leaving.count();
             kept.recaps.drain(..leaving);
         }
-        if history > self.shares.history && (draining || self.shares.history_over(history)) {
+        if self.shares.history_over(history, adds) {
             let text = &mut kept.running.history;
             text.truncate(text.floor_char_boundary((text.len() as u64 * self.shares.history / history) as usize));
         }
         kept
     }
 
-    /// What the pass is expected to write beside [`Self::merged`].
+    /// What the pass is expected to write beside [`Self::merged`]: a merge adds to the history up to the most it takes.
     fn to_write(&self) -> u64 {
         let (kept, grown) = (self.merged(), self.grown());
         let recaps: u64 = kept.recaps.iter().map(|held| held_tokens(&held.recap)).sum();
         let most = self.shares.recaps_most(estimate_tokens(&self.previous.running.history));
-        let history = if grown > most { self.shares.history.saturating_sub(kept.running.tokens()) } else { 0 };
+        let history = if grown > most { self.shares.history_most().saturating_sub(estimate_tokens(&kept.running.history)) } else { 0 };
         (grown.min(most) + NOTE_TOKENS + history).saturating_sub(recaps + estimate_tokens(&kept.note))
     }
 }
@@ -781,7 +781,7 @@ impl Compactor for FreshCompactor {
         let Some(summary) = messages.iter().rfind(|m| crate::project::is_summary_message(m)) else { return false };
         let (kept, full) = (Kept::of(summary), Shares::within(u64::MAX, self.config.token_calibration).unwaited());
         let recaps: u64 = kept.recaps.iter().map(|held| held_tokens(&held.recap)).sum();
-        recaps > full.recaps || full.history_over(estimate_tokens(&kept.running.history))
+        recaps > full.recaps || full.history_over(estimate_tokens(&kept.running.history), false)
     }
 
     fn said_digest(&self, messages: &[AgentMessage]) -> Option<u64> {
