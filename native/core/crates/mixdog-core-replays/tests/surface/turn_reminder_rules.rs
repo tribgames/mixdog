@@ -137,14 +137,53 @@ fn an_accepted_turn_clears_what_it_carried_and_a_newer_revision_staged_meanwhile
 }
 
 #[test]
-fn a_retried_turn_resends_its_message_and_acknowledges_only_its_settings_notice() {
+fn a_retry_acknowledges_every_reminder_its_message_carries_so_none_is_told_again() {
+    let mut session = staged_session();
+    session.insert("pendingDeferredToolDelta".into(), json!({ "revision": 6, "added": [{ "name": "recall" }], "removed": [] }));
+    let reminders = built(&facts(&session, "hello"));
+    let failed = reminders.carry(&json!({ "role": "user", "content": "hello" })).expect("text content carries");
+
+    let (resent, revisions) = resubmit(&failed, &session, &[], None, None).expect("the retry builds");
+    assert_eq!(resent, failed);
+    assert_eq!(revisions, reminders.revisions);
+    // Failed again: the resent message still says the same.
+    assert_eq!(resubmit(&resent, &session, &[], None, None).expect("the retry builds").1, reminders.revisions);
+}
+
+#[test]
+fn a_retry_leaves_a_reminder_staged_after_its_message_pending() {
+    let mut session = staged_session();
+    let failed = built(&facts(&session, "hello")).carry(&json!({ "role": "user", "content": "hello" })).expect("text content carries");
+    session.insert("pendingSetupNotice".into(), json!({ "revision": 4, "content": "NEWER-SETUP" }));
+    assert_eq!(resubmit(&failed, &session, &[], None, None).expect("the retry builds").1.setup, None);
+}
+
+#[test]
+fn a_retry_with_a_bare_or_trimmed_prompt_acknowledges_nothing() {
+    let session = staged_session();
+    let failed = built(&facts(&session, "hello")).carry(&json!({ "role": "user", "content": "hello" })).expect("text content carries");
+    let whole = failed["content"].as_str().expect("text");
+    for content in ["hello", &whole[..whole.len() - 1]] {
+        let mut resent = failed.clone();
+        resent["content"] = json!(content);
+        let revisions = resubmit(&resent, &session, &[], None, None).expect("the retry builds").1;
+        assert_eq!(revisions, Default::default(), "{content}");
+    }
+}
+
+#[test]
+fn a_retried_turn_resends_its_message_and_acknowledges_only_what_it_carries() {
     let message = json!({
         "role": "user",
         "content": "hello\n\nSETTINGS-TEXT",
-        "meta": { "promptSettingsNoticeRevision": 3, "transcript": { "previousCompletions": [] } },
+        "meta": {
+            "promptSettingsNoticeRevision": 3,
+            "runtimeUserContext": { "prefix": "", "suffix": "\n\nSETTINGS-TEXT" },
+            "transcript": { "previousCompletions": [] },
+        },
     });
     let session = staged_session();
-    let (resent, revisions) = resubmit(&message, &session, &[], None).expect("the retry builds");
+    let (resent, revisions) = resubmit(&message, &session, &[], None, None).expect("the retry builds");
     assert_eq!(resent, message, "no agent list change: the message goes again as it was");
     assert_eq!(
         (revisions.settings, revisions.workflow, revisions.orchestration, revisions.workspace, revisions.setup, revisions.deferred),

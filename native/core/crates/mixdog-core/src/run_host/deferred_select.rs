@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 
 use mixdog_store::schema::record::Header;
+use mixdog_tools::policy::surface::loader_subject;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -347,7 +348,7 @@ pub(super) fn render_tool_search(
     };
     if requested.is_empty() {
         let mut out = Map::new();
-        out.insert("error".to_owned(), json!(names_required_error(args)));
+        out.insert("error".to_owned(), json!(names_required_error(args, loader_subject(&clean(session.get("provider"))))));
         out.insert("loaded".to_owned(), json!([]));
         out.insert("alreadyActive".to_owned(), json!([]));
         out.insert("missing".to_owned(), json!([]));
@@ -448,14 +449,14 @@ pub(super) fn render_tool_search(
     pretty(&Value::Object(out))
 }
 
-fn names_required_error(args: &Value) -> String {
+fn names_required_error(args: &Value, loader: &str) -> String {
     let stray =
         ["query", "q", "text"].iter().find_map(|key| args.get(*key).filter(|value| truthy(Some(*value)))).map(|value| clean(Some(value))).unwrap_or_default();
     if stray.is_empty() {
-        "load_tool requires names:[\"exact_tool_name\", ...] (deferred tool names/aliases).".to_owned()
+        format!("{loader} requires names:[\"exact_tool_name\", ...] (deferred tool names/aliases).")
     } else {
         format!(
-            "load_tool is a loader, not a search: \"{stray}\" is not an exact tool name. Pass names:[\"exact_tool_name\", ...] (deferred tool names/aliases). No keyword search."
+            "{loader} is a loader, not a search: \"{stray}\" is not an exact tool name. Pass names:[\"exact_tool_name\", ...] (deferred tool names/aliases). No keyword search."
         )
     }
 }

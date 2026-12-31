@@ -341,6 +341,32 @@ async fn an_app_update_leaves_a_live_prefix_as_it_was_sent_and_tells_the_model_o
     }
 }
 
+/// A GPT conversation 1.5.10 sent holds `read` with the line-edit note this build no longer gives it.
+#[tokio::test]
+async fn a_dropped_read_note_is_no_news_and_leaves_with_the_cache() {
+    use mixdog_tools::fs::READ_LINE_NOTE;
+    let old = sent_by_v1(("openai-oauth", "gpt-5"), json!({ "frontBuild": "1.5.10" })).await;
+    for tool in old.store.0.lock().expect("store")["tools"].as_array_mut().expect("tools") {
+        if tool["name"] == "read" {
+            tool["description"] = json!(format!("{}{READ_LINE_NOTE}", tool["description"].as_str().expect("description")));
+        }
+    }
+    old.set("frontBuild", json!("1.5.10"));
+    let new = Core::new(old.store.clone(), old.pool.clone());
+    *new.servers.0.lock().expect("servers") = old.servers.0.lock().expect("servers").clone();
+    let sent = new.request().await;
+    assert!(sent.contains(READ_LINE_NOTE), "{sent}");
+    new.resume().await;
+    let (bytes, told) = new.turn().await;
+    assert_eq!((bytes, told.as_str()), (sent, ""));
+    assert!(new.header().get(TOOL_LIST_OWED).is_none());
+
+    new.cache.lapsed.store(true, Ordering::SeqCst);
+    let (bytes, told) = new.turn().await;
+    assert!(!bytes.contains(READ_LINE_NOTE), "{bytes}");
+    assert_eq!(told, "");
+}
+
 /// Every moment the cache is lost anyway takes the current list in, and nothing the list says itself is told.
 #[tokio::test]
 async fn the_current_list_goes_in_where_the_cache_is_lost_anyway() {

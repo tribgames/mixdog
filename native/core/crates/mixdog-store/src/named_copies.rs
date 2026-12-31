@@ -83,7 +83,7 @@ fn share_bytes(blob: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Whether `error` says that this disk never shares bytes, not that it did not this time.
-fn is_unsupported(error: &io::Error) -> bool {
+pub(crate) fn is_unsupported(error: &io::Error) -> bool {
     #[cfg(unix)]
     let of_disk = matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EXDEV | libc::ENOTTY | libc::EINVAL | libc::ENOSYS));
     #[cfg(windows)]

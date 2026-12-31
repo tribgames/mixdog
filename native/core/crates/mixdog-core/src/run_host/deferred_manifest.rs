@@ -14,6 +14,7 @@ use mixdog_js::{JsRegex, js_trim, locale_compare};
 use mixdog_mcp::permissions::parse_mcp_tool_name;
 use mixdog_mcp::skills::compact_manifest_text;
 use mixdog_services::connectors::triggers::connector_trigger;
+use mixdog_tools::policy::surface::loader_unnamed;
 use serde_json::{Map, Value, json};
 
 use super::tool_exposure::{TOOL_BRIDGE_GUIDANCE, is_tool_bridge_enabled};
@@ -81,6 +82,16 @@ fn after_rule(base: &str, manifest: &str) -> String {
     if base.is_empty() { manifest.to_owned() } else { format!("{base}\n\n---\n\n{manifest}") }
 }
 
+const LOADER_LINE: &str = "Deferred tools; load_tool loads their schemas.";
+const OPENAI_LOADER_LINE: &str = "Deferred tools; load their schemas before use.";
+
+/// `text` with its roster's loader line as `session`'s route reads it. For a route change, which rewrites the prefix anyway.
+pub(super) fn name_loader(session: &Value, text: &str) -> String {
+    let unnamed = loader_unnamed(session.get("provider").and_then(Value::as_str).unwrap_or_default());
+    let (old, new) = if unnamed { (LOADER_LINE, OPENAI_LOADER_LINE) } else { (OPENAI_LOADER_LINE, LOADER_LINE) };
+    text.replace(&format!("<available-deferred-tools>\n{old}"), &format!("<available-deferred-tools>\n{new}"))
+}
+
 /// `buildDeferredToolManifest`: `(name, description)` rows as skill-style lines, sorted by name.
 /// An empty pool gives "".
 pub fn build_deferred_tool_manifest(entries: &[(String, String)]) -> String {
@@ -97,7 +108,7 @@ pub fn build_deferred_tool_manifest(entries: &[(String, String)]) -> String {
         return String::new();
     }
     list.sort_by(|a, b| locale_compare(&a.0, &b.0));
-    let mut lines = vec!["<available-deferred-tools>".to_owned(), "Deferred tools; load_tool loads their schemas.".to_owned()];
+    let mut lines = vec!["<available-deferred-tools>".to_owned(), LOADER_LINE.to_owned()];
     lines.extend(list.iter().map(|(name, description)| if description.is_empty() { format!("- {name}") } else { format!("- {name}: {description}") }));
     lines.push("</available-deferred-tools>".to_owned());
     lines.join("\n")
@@ -320,7 +331,7 @@ fn compose_manifest(session: &Value, pool: &[String]) -> String {
     let mut parts = Vec::new();
     let manifest = build_deferred_tool_manifest(&deferred_manifest_entries(session, pool));
     if !manifest.is_empty() {
-        parts.push(manifest);
+        parts.push(name_loader(session, &manifest));
     }
     if bridge {
         parts.push(TOOL_BRIDGE_GUIDANCE.to_owned());

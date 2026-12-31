@@ -37,12 +37,14 @@ use serde_json::Value;
 use sha2::Digest;
 use sha2::Sha256;
 
+use super::notice::render_files;
 use super::probes::StartupObservations;
 use super::source_files::Entry;
 use super::source_files::InstructionHead;
 use super::source_files::PromptFiles;
 use super::sources::PromptSources;
 use mixdog_core_config::config::bot_migration;
+use mixdog_core_config::config::harness::FILE_MAX_BYTES;
 use mixdog_core_config::config::hidden_agents::hidden_agent_traits;
 use mixdog_core_config::config::is_store_bot;
 use mixdog_core_config::config::mixy_display_name;
@@ -90,6 +92,8 @@ pub struct SourceWants {
     pub persona: Option<String>,
     /// `agent_mode_identity_line(agent)`.
     pub identity: Option<String>,
+    /// `agent_profile_files(agent)`.
+    pub profile_files: Option<String>,
     /// `agent_profile_revision(agent, mixy)`.
     pub profile_revision: Option<(String, bool)>,
     /// `shell_tools_line()`.
@@ -166,6 +170,9 @@ impl<'a> RealSources<'a> {
         }
         if let Some(dir) = wants.persona.as_deref().filter(|agent| valid_agent_id(agent)).and_then(|agent| self.profile_dir(agent)) {
             self.files.read(&dir.join("PERSONA.md"));
+        }
+        if let Some(agent) = &wants.profile_files {
+            self.profile_files(agent);
         }
         match wants.identity.as_deref() {
             Some("lead") => {
@@ -309,6 +316,26 @@ impl<'a> RealSources<'a> {
             }
         }
         hash.finalize().iter().take(12).map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// The files of an agent its prompt carries, as it carries them: the role its catalog section is made of (Mixy's own and
+    /// a maintenance agent's are rule files) and the persona.
+    fn profile_files(&self, agent: &str) -> Vec<(String, String)> {
+        if !valid_agent_id(agent) {
+            return Vec::new();
+        }
+        let ruled = agent == "lead" || hidden_agent_traits(agent).is_some_and(|(kind, _)| kind.as_deref() == Some("maintenance"));
+        let sections = if ruled { Vec::new() } else { self.section_dirs() };
+        let roles = sections.iter().flat_map(|dir| [dir.join(agent).join("AGENT.md"), dir.join(format!("{agent}.md"))]).map(|path| {
+            let role = read_safe(self.files, &path).map(|text| read_document(&text).1).unwrap_or_default();
+            (path, role)
+        });
+        let role = roles.filter(|(_, text)| !text.is_empty()).last();
+        let persona = self.profile_dir(agent).map(|dir| dir.join("PERSONA.md")).map(|path| {
+            let text = truncate_persona(&read_safe(self.files, &path).unwrap_or_default());
+            (path, text)
+        });
+        role.into_iter().chain(persona.filter(|(_, text)| !text.is_empty())).map(|(path, text)| (path.to_string_lossy().into_owned(), text)).collect()
     }
 
     /// `agentSectionDirs(pluginRoot)`, in precedence order.
@@ -466,10 +493,10 @@ fn windows_shell_tools_line(path_env: &str) -> Option<String> {
     Some(format!("- Shell tools at startup: {}; absent: {}.", list(true), list(false)))
 }
 
-/// `readSafe(path)`: the trimmed text, `None` when absent, unreadable or blank. A file of nothing but NUL bytes and
+/// `readSafe(path)`: the trimmed text, `None` when absent, unreadable, over [`FILE_MAX_BYTES`] or blank. A file of nothing but NUL bytes and
 /// blanks, what a crash leaves of data that never reached disk (`holdsNoData`), is no text either.
 fn read_safe(files: &dyn PromptFiles, path: &Path) -> Option<String> {
-    let text = files.read(path)?;
+    let text = files.read(path).filter(|bytes| bytes.len() <= FILE_MAX_BYTES)?;
     if text.iter().all(|byte| matches!(byte, 0 | b' ' | b'\t' | b'\n' | b'\r')) {
         return None;
     }
@@ -563,7 +590,8 @@ fn store_stub(hit: &str) -> bool {
 /// `truncatePersona`.
 fn truncate_persona(text: &str) -> String {
     let value = js_trim(text);
-    let units: Vec<u16> = value.encode_utf16().collect();
+    // A text cut here before stays as it is.
+    let units: Vec<u16> = value.strip_suffix(PERSONA_TRUNCATION_MARKER).unwrap_or(value).encode_utf16().collect();
     if units.len() <= PERSONA_MAX_UTF16 {
         return value.to_owned();
     }
@@ -767,6 +795,10 @@ impl PromptSources for RealSources<'_> {
         }
         let Some(dir) = self.profile_dir(agent) else { return String::new() };
         persona_block(&read_safe(self.files, &dir.join("PERSONA.md")).unwrap_or_default())
+    }
+
+    fn agent_profile_files(&self, agent: &str) -> String {
+        render_files("agentProfile", &self.profile_files(agent))
     }
 
     fn agent_mode_identity_line(&self, agent: &str) -> String {

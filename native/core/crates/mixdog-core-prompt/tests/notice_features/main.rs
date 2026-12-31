@@ -2,7 +2,8 @@
 //! once, in a size-capped reminder carried by its next turn, and the prompt folds the change in later.
 
 use mixdog_core_prompt::prompt::notice::{
-    NOTICE_MAX_BYTES, OwnedSections, acknowledge_change, acknowledge_pending, carry_reminders, note_presented, snapshot_pending, stage_prompt_settings_notice,
+    NOTICE_MAX_BYTES, OwnedSections, acknowledge_change, acknowledge_pending, carry_reminders, note_presented, retell_change, snapshot_pending,
+    stage_prompt_settings_notice,
 };
 use mixdog_store::schema::record::Header;
 use serde_json::{Value, json};
@@ -182,6 +183,139 @@ fn an_oversized_change_is_cut_to_the_budget_and_the_rest_follows_in_the_next_not
     let (_, next) = snapshot_pending(&session).expect("the rest is told by the next notice");
     assert!(next.len() <= NOTICE_MAX_BYTES);
     assert!(!next.contains("/d/f000.md"), "what was told is not told again");
+}
+
+/// What 1.5.10 recorded: a prompt's settings without the sections it did not know.
+fn recorded_before(sections: &OwnedSections) -> Value {
+    let mut record = sections.record();
+    for key in ["projectInstructions", "customRules", "agentProfile"] {
+        record["hashes"].as_object_mut().unwrap().shift_remove(key);
+        record["texts"].as_object_mut().unwrap().shift_remove(key);
+    }
+    record
+}
+
+#[test]
+fn a_header_of_an_older_build_is_told_of_the_edits_made_from_now_on() {
+    let project = |text: &str| format!("# Project Instructions\n\n## /d/projects/common.md\n\n{text}");
+    let docx = OwnedSections { skills: "- tidy: x\n- docx: y".into(), project_instructions: project("one"), ..base() };
+    let mut session = Header::new();
+    session.insert("promptSettings".into(), recorded_before(&base()));
+    session.insert("promptSettingsTold".into(), recorded_before(&docx));
+    stage(&mut session, &docx);
+    assert!(snapshot_pending(&session).is_none(), "nothing is known to have changed");
+
+    let edited = OwnedSections { project_instructions: project("two"), ..docx.clone() };
+    stage(&mut session, &edited);
+    let (_, content) = snapshot_pending(&session).expect("the edit is told");
+    assert!(content.contains("# Project Instructions\n## /d/projects/common.md\n- one\n+ two\nRead /d/projects/common.md"), "{content}");
+    stage(&mut session, &OwnedSections { project_instructions: String::new(), ..docx });
+    let (_, content) = snapshot_pending(&session).expect("the deletion is told");
+    assert!(content.contains("## /d/projects/common.md\nNo longer applies: \"one\" in your system prompt."), "{content}");
+}
+
+fn accept(session: &mut Header) -> String {
+    let (revision, content) = snapshot_pending(session).expect("a notice is staged");
+    assert!(acknowledge_pending(session, revision));
+    content
+}
+
+/// A cut may leave any earlier notice standing: the next one says where each section it told of stands against the prompt.
+#[test]
+fn after_a_cut_the_next_notice_retracts_whatever_an_earlier_one_told() {
+    const CLAUSE: &str = "This replaces every earlier notice about this section; what it does not list stands as in your system prompt.";
+    let file = |text: &str| format!("# Custom Rules\n\n## /d/rules/shared/user-a.md\n\n{text}\n\n## /d/rules/shared/user-b.md\n\nkeep");
+    let custom = |text: &str| OwnedSections { custom_rules: file(text), ..base() };
+    let style =
+        |name: &str, profile: &str| OwnedSections { meta: format!("# Output Style: {name}\nBody of {name}.\n\n# Profile Preferences\n- {profile}"), ..base() };
+    let skills = |text: &str| OwnedSections { skills: text.into(), ..base() };
+    let memory = |text: &str| OwnedSections { core_memory: text.into(), ..base() };
+    let mode = |text: &str| OwnedSections { orchestration: text.into(), orchestration_mode: "focused".into(), ..base() };
+    // (the prompt's, told by the turn that stays, told by the turn that is cut and in force, what the model must read)
+    let cases = [
+        (custom("one"), custom("two"), custom("three"), vec![format!("# Custom Rules\n{CLAUSE}\n## /d/rules/shared/user-a.md\n- one\n+ three")]),
+        (custom("one"), custom("two"), base(), vec![format!("# Custom Rules\n{CLAUSE}\n"), "No longer applies: \"one\" in your system prompt.".to_owned()]),
+        (
+            style("terse", "old"),
+            style("long", "old"),
+            style("terse", "new"),
+            vec!["# Output Style\nWhat your system prompt states applies".to_owned(), format!("# Profile\n{CLAUSE}\n- - old\n+ - new")],
+        ),
+        (skills("- tidy: x"), skills("- tidy: x\n- docx: y"), skills("- tidy: z"), vec!["# Skills\nWhat your system prompt states applies".to_owned()]),
+        (memory("x"), memory("x\ny"), memory("x\nz"), vec![format!("# Core Memory\n{CLAUSE}\n"), "+ z".to_owned()]),
+        (mode("plan"), mode("plan\nask"), mode("plan\ntest"), vec![format!("# Orchestration Mode\n{CLAUSE}\n"), "+ test".to_owned()]),
+    ];
+    for (prompt, kept, cut, wanted) in cases {
+        let mut session = session_presenting(&prompt);
+        stage(&mut session, &kept);
+        accept(&mut session);
+        stage(&mut session, &cut);
+        if snapshot_pending(&session).is_some() {
+            accept(&mut session);
+        }
+        session.extend(retell_change(&session).expect("told of").set);
+        stage(&mut session, &cut);
+        let content = accept(&mut session);
+        for part in wanted {
+            assert!(content.contains(&part), "{part:?} is missing of {content}");
+        }
+        stage(&mut session, &cut);
+        assert!(snapshot_pending(&session).is_none(), "told once");
+    }
+}
+
+/// The prompt holds project instructions, custom rules and a profile without their paths: a withdrawal quotes the text it
+/// means, in every form a notice takes.
+#[test]
+fn a_withdrawn_file_is_named_by_the_text_the_prompt_holds() {
+    let long = (1..=200).map(|n| format!("- Long rule number {n}.")).collect::<Vec<_>>().join("\n");
+    let was = OwnedSections {
+        project_instructions: format!("# Project Instructions\n\n## /d/projects/common.md\n\n# Rules\nShort.\n\n## /d/projects/alpha.md\n\n# Rules\n{long}"),
+        ..base()
+    };
+    let mut session = session_presenting(&was);
+    let left = OwnedSections { project_instructions: format!("# Project Instructions\n\n## /d/projects/alpha.md\n\n# Rules\n{long}"), ..base() };
+    stage(&mut session, &left);
+    let content = accept(&mut session);
+    assert!(content.contains("## /d/projects/common.md\nNo longer applies: \"# Rules / Short.\" in your system prompt."), "{content}");
+
+    for compact in [false, true] {
+        let mut session = session_presenting(&was);
+        if compact {
+            session.insert("promptSettingsRecheck".into(), json!("compact"));
+        }
+        stage(&mut session, &OwnedSections { project_instructions: was.project_instructions.replace(&long, "gone").replace("alpha", "beta"), ..base() });
+        let content = accept(&mut session);
+        let line = content.lines().find(|line| line.contains("- Long rule number 1.")).expect("the withdrawn text");
+        assert!(line.contains("/ - Long rule number 200.\"") && line.contains("201 lines") && line.contains("in your system prompt"), "{line}");
+        assert!(line.len() < 400, "{line}");
+    }
+}
+
+/// A cut may leave a notice of a value the settings and the prompt no longer have: the prompt's is said to apply, until a
+/// turn that says so is accepted.
+#[test]
+fn a_told_section_is_told_again_after_a_cut_though_the_prompt_agrees_with_it() {
+    let mut session = session_presenting(&base());
+    assert!(retell_change(&session).is_none(), "nothing was told");
+    for now in [OwnedSections { skills: "- tidy: x\n- docx: y".into(), ..base() }, base()] {
+        stage(&mut session, &now);
+        let (revision, _) = snapshot_pending(&session).unwrap();
+        acknowledge_pending(&mut session, revision);
+    }
+    stage(&mut session, &base());
+    assert!(session.get("promptSettingsTold").is_none());
+
+    session.extend(retell_change(&session).expect("skills were told").set);
+    for _ in 0..2 {
+        stage(&mut session, &base());
+        let (_, content) = snapshot_pending(&session).expect("told until accepted");
+        assert!(content.contains("# Skills\nWhat your system prompt states applies"), "{content}");
+    }
+    let (revision, _) = snapshot_pending(&session).unwrap();
+    acknowledge_pending(&mut session, revision);
+    stage(&mut session, &base());
+    assert!(snapshot_pending(&session).is_none(), "told once");
 }
 
 #[test]

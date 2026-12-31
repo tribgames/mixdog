@@ -16,14 +16,19 @@ use mixdog_store::schema::record::HeaderChange;
 use mixdog_tools::policy::surface::SessionClass;
 use serde_json::Map;
 use serde_json::Value;
+use sha2::Digest;
+use sha2::Sha256;
 
 use crate::run_host::rules::LeadPart;
+use crate::run_host::rules::ProjectInstructionPart;
 use crate::run_host::rules::build_agent_role_content;
 use crate::run_host::rules::build_base_rules;
 use crate::run_host::rules::build_lead_role_content;
 use crate::run_host::rules::build_mixy_role_content;
 use crate::run_host::rules::build_project_instruction_parts;
+use crate::run_host::rules::custom_rule_files;
 use crate::run_host::rules::format_project_instructions;
+use crate::run_host::rules::project_instruction_files;
 use crate::run_host::rules::read_base_rule_files;
 use crate::run_host::rules::read_harness_meta_files;
 use crate::run_host::rules::read_project_instruction_files;
@@ -44,6 +49,7 @@ use mixdog_core_prompt::prompt::compose::compose_system_prompt;
 use mixdog_core_prompt::prompt::compose::persona_agent;
 use mixdog_core_prompt::prompt::compose::role_source;
 use mixdog_core_prompt::prompt::notice::OwnedSections;
+use mixdog_core_prompt::prompt::notice::render_files;
 use mixdog_core_prompt::prompt::real_sources::SourceWants;
 use mixdog_core_prompt::prompt::source_files::PromptFiles;
 use mixdog_core_prompt::prompt::sources::PromptSources;
@@ -64,12 +70,21 @@ pub struct PromptPaths<'a> {
 /// Reads, through `paths.files`, the rule, model-rule, project-instruction, `harness.json`, and Lead files
 /// [`compose_session_prompt`] asks for with `input`.
 pub fn read_session_prompt_files(input: &SessionPromptInput, paths: &PromptPaths) {
+    super::tail::read_model_rule_files(paths.files, paths.plugin_root, paths.data_dir);
+    read_session_prompt_sections_files(input, paths, true);
+}
+
+/// Reads, through `paths.files`, the files [`compose_session_prompt_sections`] asks for with `base`.
+pub fn read_session_prompt_sections_files(input: &SessionPromptInput, paths: &PromptPaths, base: bool) {
     let plan = Plan::of(input);
     let (files, root, data_dir) = (paths.files, paths.plugin_root, paths.data_dir);
-    super::tail::read_model_rule_files(files, root, data_dir);
     if !plan.skip_rules {
-        read_base_rule_files(files, root, data_dir);
-        read_role_rule_files(files, root, data_dir, input.owner_is_agent, plan.agent_mode && plan.mixy);
+        if base {
+            read_base_rule_files(files, root, data_dir);
+            read_role_rule_files(files, root, data_dir, input.owner_is_agent, plan.agent_mode && plan.mixy);
+        } else {
+            custom_rule_files(files, data_dir);
+        }
     }
     if plan.include_project_instructions {
         read_project_instruction_files(files, data_dir, input.project_id, input.cwd);
@@ -78,19 +93,15 @@ pub fn read_session_prompt_files(input: &SessionPromptInput, paths: &PromptPaths
         read_lead_files(&LeadPaths { plugin_root: root, data_dir, config: input.config, files }, plan.include_style);
     }
 }
-/// Reads, through `paths.files`, only the Lead files needed to compute [`OwnedSections`].
-pub fn read_session_prompt_sections_files(input: &SessionPromptInput, paths: &PromptPaths) {
-    let plan = Plan::of(input);
-    if plan.lead {
-        read_lead_files(&LeadPaths { plugin_root: paths.plugin_root, data_dir: paths.data_dir, config: input.config, files: paths.files }, plan.include_style);
-    }
-}
 
-/// The source calls [`compose_session_prompt_sections`] makes with `input` (no shell, git, cwd-entry,
+/// The source calls [`compose_session_prompt_sections`] makes with `input` and `base` (no shell, git, cwd-entry,
 /// or role-catalog probes).
-pub fn session_prompt_sections_wants(input: &SessionPromptInput) -> SourceWants {
+pub fn session_prompt_sections_wants(input: &SessionPromptInput, base: bool) -> SourceWants {
     let plan = Plan::of(input);
-    let mut wants = SourceWants::default();
+    let mut wants = SourceWants { profile_files: plan.profile().map(str::to_owned), ..SourceWants::default() };
+    if plan.agent_mode && base {
+        wants.identity = Some(plan.agent.unwrap_or(MIXY_AGENT_ID).to_owned());
+    }
     if let Instructions::Load = plan.instructions {
         wants.instruction_files = Some((plan.config_mode.cloned(), input.cwd.map(str::to_owned)));
     }
@@ -100,19 +111,13 @@ pub fn session_prompt_sections_wants(input: &SessionPromptInput) -> SourceWants 
 /// The source calls [`compose_session_prompt`] makes with `input`, for its read step.
 pub fn session_prompt_wants(input: &SessionPromptInput) -> SourceWants {
     let plan = Plan::of(input);
-    let mut wants = SourceWants::default();
+    let mut wants = session_prompt_sections_wants(input, true);
     if let RoleSource::Catalog(..) = role_source(plan.skip_role_catalog, input.agent, Some(input.provider)) {
         wants.role_catalog = true;
     }
-    wants.persona = persona_agent(plan.skip_role_catalog, input.agent).map(str::to_owned);
-    if plan.agent_mode {
-        wants.identity = Some(plan.agent.unwrap_or(MIXY_AGENT_ID).to_owned());
-    }
+    wants.persona = plan.profile().map(str::to_owned);
     if let Some(shell) = plan.shell {
         shell.want(&mut wants);
-    }
-    if let Instructions::Load = plan.instructions {
-        wants.instruction_files = Some((plan.config_mode.cloned(), input.cwd.map(str::to_owned)));
     }
     wants
 }
@@ -149,6 +154,11 @@ enum Instructions<'a> {
 }
 
 impl<'a> Plan<'a> {
+    /// The agent whose own role and persona files the prompt carries.
+    fn profile(&self) -> Option<&'a str> {
+        persona_agent(self.skip_role_catalog, self.agent)
+    }
+
     fn of(input: &SessionPromptInput<'a>) -> Self {
         // A prompt config without the key states `undefined`, which normalizes to the default; no config reads the stored setting.
         static UNSTATED: Value = Value::Null;
@@ -231,7 +241,7 @@ pub struct SessionPromptInput<'a> {
     pub profile_skip: ProfileSkip,
     /// `opts.cwd || captureOriginalUserCwd()`; `None` when neither names a directory.
     pub cwd: Option<&'a str>,
-    /// Optional pre-resolved project id (from `resolve_project_scope`); when `None`, resolved from `cwd` via `PromptFiles`.
+    /// Optional pre-resolved project id (from `resolve_project_scope`; `COMMON_PROJECT_ID` for none); when `None`, resolved from `cwd` via `PromptFiles`.
     pub project_id: Option<&'a str>,
     /// `opts.cwdStartupEntries` (an off-thread listing); `None` lists the directory now.
     pub cwd_startup_entries: Option<&'a str>,
@@ -462,6 +472,60 @@ fn role_fields(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths,
     let [(_, role_rules), (_, mixy_rules), (_, identity_context)] = slots;
     RoleFields { role_rules, identity_context, mixy_rules, skip_role_catalog: plan.skip_role_catalog, skip_persona: plan.skip_role_catalog }
 }
+
+/// The rules a prompt carries: BP1's and the role's.
+struct Rules {
+    base: String,
+    role: RoleFields,
+}
+
+fn rules_of(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths, sources: &dyn PromptSources) -> Rules {
+    let base = if plan.skip_rules {
+        String::new()
+    } else {
+        build_base_rules(
+            paths.files,
+            paths.plugin_root,
+            Some(paths.data_dir),
+            input.provider,
+            input.model,
+            input.rule_omit_tools,
+            input.allow_tools,
+            input.owner_is_agent,
+            plan.agent_mode,
+        )
+    };
+    Rules { base, role: role_fields(input, plan, paths, sources) }
+}
+
+/// The user's project instructions a prompt carries.
+fn project_parts(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths) -> Vec<ProjectInstructionPart> {
+    if !plan.include_project_instructions {
+        return Vec::new();
+    }
+    let meta = read_harness_meta_files(paths.files, paths.data_dir);
+    build_project_instruction_parts(paths.files, paths.data_dir, input.project_id, input.cwd, &meta)
+}
+
+/// `OwnedSections::base_revision`.
+fn base_revision(input: &SessionPromptInput, rules: &Rules) -> String {
+    let mut hash = Sha256::new();
+    for part in [
+        input.provider,
+        input.model,
+        &rules.base,
+        &rules.role.role_rules,
+        &rules.role.identity_context,
+        &rules.role.mixy_rules,
+        input.agent_catalog_context,
+        input.contact_catalog_context,
+    ] {
+        hash.update(part);
+        hash.update("\0");
+    }
+    hash.finalize().iter().take(12).map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The prompt's instruction files as its plan has them, before the profile's skip.
 fn instruction_files(input: &SessionPromptInput, plan: &Plan<'_>, sources: &dyn PromptSources) -> String {
     match plan.instructions {
@@ -472,8 +536,16 @@ fn instruction_files(input: &SessionPromptInput, plan: &Plan<'_>, sources: &dyn 
 }
 
 /// `promptSettingsSections`: the Lead's meta and language parts, the workflow and orchestration a coding Lead carries,
-/// and `instruction_files` and the Core Memory less what the profile skips.
-fn sections_of(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths, sources: &dyn PromptSources, instruction_files: &str) -> OwnedSections {
+/// `instruction_files` and the Core Memory less what the profile skips, `project` and the user's other files.
+fn sections_of(
+    input: &SessionPromptInput,
+    plan: &Plan<'_>,
+    paths: &PromptPaths,
+    sources: &dyn PromptSources,
+    instruction_files: &str,
+    project: &[ProjectInstructionPart],
+    base_revision: String,
+) -> OwnedSections {
     let lead_only = plan.lead;
     let lead_paths = LeadPaths { plugin_root: paths.plugin_root, data_dir: paths.data_dir, config: input.config, files: paths.files };
     let include_style = plan.include_style;
@@ -501,44 +573,31 @@ fn sections_of(input: &SessionPromptInput, plan: &Plan<'_>, paths: &PromptPaths,
         core_memory: if input.profile_skip.memory { String::new() } else { input.core_memory_context.to_owned() },
         instruction_files_mode: sources.instruction_files_mode(plan.config_mode),
         response_language,
+        project_instructions: render_files("projectInstructions", &project_instruction_files(paths.data_dir, project)),
+        custom_rules: if plan.skip_rules { String::new() } else { render_files("customRules", &custom_rule_files(paths.files, paths.data_dir)) },
+        agent_profile: plan.profile().map(|agent| sources.agent_profile_files(agent)).unwrap_or_default(),
+        base_revision,
     }
 }
 
-/// Computes only [`OwnedSections`] without reading base/role rules, running shell/git/cwd probes,
-/// or assembling system prompt blocks.
-pub fn compose_session_prompt_sections(input: &SessionPromptInput, paths: &PromptPaths, sources: &dyn PromptSources) -> OwnedSections {
+/// Computes only [`OwnedSections`] without running shell/git/cwd probes or assembling system prompt blocks; the
+/// `base_revision`, whose many rule files only an empty thread follows, with `base`.
+pub fn compose_session_prompt_sections(input: &SessionPromptInput, paths: &PromptPaths, sources: &dyn PromptSources, base: bool) -> OwnedSections {
     let plan = Plan::of(input);
-    sections_of(input, &plan, paths, sources, &instruction_files(input, &plan, sources))
+    let revision = if base { base_revision(input, &rules_of(input, &plan, paths, sources)) } else { String::new() };
+    sections_of(input, &plan, paths, sources, &instruction_files(input, &plan, sources), &project_parts(input, &plan, paths), revision)
 }
 
 /// `composeSessionSystem` + `seedSessionMessages` (without the reference-files messages, which
 /// are conversation rows): the four blocks and the prompt's header fields.
 pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, sources: &dyn PromptSources) -> SessionPrompt {
     let plan = Plan::of(input);
-    let injected_rules = if plan.skip_rules {
-        String::new()
-    } else {
-        build_base_rules(
-            paths.files,
-            paths.plugin_root,
-            Some(paths.data_dir),
-            input.provider,
-            input.model,
-            input.rule_omit_tools,
-            input.allow_tools,
-            input.owner_is_agent,
-            plan.agent_mode,
-        )
-    };
-    let role = role_fields(input, &plan, paths, sources);
+    let rules = rules_of(input, &plan, paths, sources);
     let instruction_files = instruction_files(input, &plan, sources);
-    let project_instructions = if plan.include_project_instructions {
-        let meta = read_harness_meta_files(paths.files, paths.data_dir);
-        format_project_instructions(&build_project_instruction_parts(paths.files, paths.data_dir, input.project_id, input.cwd, &meta))
-    } else {
-        String::new()
-    };
-    let sections = sections_of(input, &plan, paths, sources, &instruction_files);
+    let project = project_parts(input, &plan, paths);
+    let project_instructions = format_project_instructions(&project);
+    let sections = sections_of(input, &plan, paths, sources, &instruction_files, &project, base_revision(input, &rules));
+    let role = rules.role;
     let mut shell_environment = match plan.shell {
         Some(calls) => shell_environment_context(calls, input.cwd_startup_entries, input.owner_is_agent, input.session_id, sources),
         None => String::new(),
@@ -558,7 +617,7 @@ pub fn compose_session_prompt(input: &SessionPromptInput, paths: &PromptPaths, s
     let part = |text| if input.owner_is_agent { "" } else { text };
     let slices = Slices {
         skip: input.profile_skip,
-        agent_rules: &injected_rules,
+        agent_rules: &rules.base,
         meta_context: &sections.meta,
         skill_manifest: input.skill_manifest,
         deferred_tool_manifest: "",

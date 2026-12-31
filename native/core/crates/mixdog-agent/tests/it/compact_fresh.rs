@@ -244,6 +244,22 @@ async fn a_goal_prefix_on_the_latest_request_rebinds_the_thinking_after_it() {
     assert_pairs(&body);
 }
 
+/// The prompt is composed anew after a compaction: a settings notice kept on the latest request could tell a value the
+/// settings moved on from.
+#[tokio::test]
+async fn the_latest_request_is_kept_without_its_settings_notice() {
+    let notice = "<system-reminder>\nSettings changed during this conversation; each section replaces the matching part of your system prompt.\n\n# Custom Rules\n+ Rule B.\n\n</system-reminder>";
+    let other = "<system-reminder>\nagent list\n</system-reminder>";
+    let suffix = format!("\n\n{notice}\n\n{other}");
+    let rows = [serde_json::json!({ "role": "user", "content": format!("go{suffix}"), "meta": { "runtimeUserContext": { "prefix": "", "suffix": suffix } } })];
+    for prefix in ["", "<system-reminder>\n<goal_state>ship it</goal_state>\n</system-reminder>"] {
+        let options = FreshOptions { context_window: 500_000, latest_user_prefix: prefix.into(), ..Default::default() };
+        let kept: String = compact_active_turn_with(&rows, options).await.iter().map(|m| m.text()).collect();
+        assert!(kept.contains("go") && kept.contains("agent list"), "{kept}");
+        assert!(!kept.contains("Rule B."), "{kept}");
+    }
+}
+
 /// Regression (#371): Compact drops a closed turn's replay (here a native web search result) without
 /// touching its text; the replay reached the wire, so the signed step after it is bound to a changed
 /// prefix and the round is ended.

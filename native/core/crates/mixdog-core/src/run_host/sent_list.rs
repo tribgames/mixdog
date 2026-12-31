@@ -24,7 +24,8 @@ use super::session_cache_opts::written_prefix_lapsed;
 use super::session_tools::BRIDGE;
 use super::tool_availability::Moved;
 use super::tool_exposure::{TOOL_EXPOSURE_BRIDGE, header_exposure, native_provider_family, tool_exposure_mode_for_provider};
-use super::tool_surface::{SurfaceHost, clean, parse_tool_selection, tool_name};
+use super::tool_surface::{SurfaceHost, clean, parse_tool_selection, tool_name, unused_model_edit_tool_name};
+use mixdog_tools::fs::READ_LINE_NOTE;
 
 /// When the session last moved to another route: what was sent before it is cached nowhere the next request reads.
 pub(super) const ROUTE_CHANGED_AT: &str = "routeChangedAt";
@@ -269,6 +270,20 @@ fn differs(entry: &Value, other: &Value) -> bool {
     digest(entry) != digest(other) || matches!((grammar(entry), grammar(other)), (Some(a), Some(b)) if a != b)
 }
 
+/// [`differs`] as the model is told of it. For a model offered `apply_patch`, `read`'s line-edit note is no news: a sent
+/// list keeps it until it is replaced.
+fn news(entry: &Value, other: &Value, patches: bool) -> bool {
+    if !patches || tool_name(entry) != "read" {
+        return differs(entry, other);
+    }
+    let plain = |doc: &Value| {
+        let mut doc = doc.clone();
+        doc["description"] = json!(doc.get("description").and_then(Value::as_str).unwrap_or_default().replace(READ_LINE_NOTE, ""));
+        doc
+    };
+    differs(&plain(entry), &plain(other))
+}
+
 fn digest(doc: &Value) -> String {
     let mut hash = Sha256::new();
     hash.update(doc.get("description").and_then(Value::as_str).unwrap_or_default());
@@ -380,6 +395,7 @@ pub(super) fn stage(header: &mut Header, served: &Served<'_>, now: i64) {
     let first = !header.contains_key(TOOL_LIST_OWED);
     let current: HashMap<String, &Value> = served.current.iter().map(|doc| (tool_name(doc), doc)).collect();
     let on_the_wire = deferred_on_the_wire(header);
+    let patches = offers_apply_patch(header);
     let bridge = header.get("toolExposureMode").and_then(Value::as_str) == Some(TOOL_EXPOSURE_BRIDGE);
     let loaded: HashSet<String> =
         ["deferredCallableTools", "deferredDiscoveredTools"].into_iter().flat_map(|key| parse_tool_selection(header.get(key))).collect();
@@ -393,7 +409,7 @@ pub(super) fn stage(header: &mut Header, served: &Served<'_>, now: i64) {
             if let Some(known) = held.changed.get(&name) {
                 next.changed.insert(name, known.clone());
             }
-        } else if let Some(doc) = current.get(&name).filter(|doc| differs(tool, doc)) {
+        } else if let Some(doc) = current.get(&name).filter(|doc| news(tool, doc, patches)) {
             next.changed.insert(name, json!(digest(doc)));
         }
     }
@@ -418,7 +434,7 @@ pub(super) fn stage(header: &mut Header, served: &Served<'_>, now: i64) {
         }
         let Some(doc) = current.get(&name) else { continue };
         let hash = json!(digest(doc));
-        if differs(tool, doc) || held.changed.get(&name) == Some(&hash) {
+        if news(tool, doc, patches) || held.changed.get(&name) == Some(&hash) {
             next.changed.insert(name, hash);
             if !on_the_wire {
                 refreshed.push(doc);
@@ -509,6 +525,17 @@ pub(super) fn stage_mcp(header: &mut Header, shown: &[(Value, &Value)], hold: bo
     facts.write(header);
     retain_changed_tools(header, &|name| names.contains(name));
     note_changed_tools(header, &told, now);
+}
+
+fn offers_apply_patch(header: &Header) -> bool {
+    unused_model_edit_tool_name(&clean(header.get("model"))) == "edit"
+}
+
+/// Whether the sent list still gives a model offered `apply_patch` the line-edit note of `read`: a fold that writes the
+/// prefix anew replaces the list for it.
+pub(super) fn stale_read_note(header: &Header) -> bool {
+    let noted = |doc: &Value| tool_name(doc) == "read" && doc.get("description").and_then(Value::as_str).is_some_and(|text| text.contains(READ_LINE_NOTE));
+    offers_apply_patch(header) && entries(header, "tools").iter().any(noted)
 }
 
 /// The stored definitions as they are served now: a built-in's of `current`, a connected server's of `mcp`. A tool neither has

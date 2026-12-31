@@ -1,6 +1,10 @@
 //! The stored history a turn starts from and reloads, and the rows' conversions to messages.
 
+use super::super::deferred_manifest::name_loader;
+use super::super::tool_surface::unused_model_edit_tool_name;
 use super::*;
+use mixdog_core_prompt::prompt::blocks::{BASE_KEY, STABLE_KEY};
+use mixdog_tools::policy::surface::loader_unnamed;
 
 /// A message of the turn's context as the turn keeps it: its stored row, which the message shares, or the message itself
 /// when it has none.
@@ -91,14 +95,39 @@ pub(super) fn is_stale_system_row(message: &AgentMessage) -> bool {
 
 /// The request's system messages: the header's prompt fields, in Node's order and tiers (WP-PROMPT).
 pub(crate) fn system_messages(header: &mixdog_store::schema::record::Header) -> Vec<AgentMessage> {
-    mixdog_core_prompt::prompt::blocks::request_system_messages(header)
+    let mut messages: Vec<AgentMessage> = mixdog_core_prompt::prompt::blocks::request_system_messages(header)
         .into_iter()
         .map(|wire| {
             let mut message = AgentMessage::user_content(Content::Text(String::new().into()));
             message.message = wire;
             message
         })
-        .collect()
+        .collect();
+    name_for_route(header, &mut messages);
+    messages
+}
+
+const EDIT_RULE: &str = "# Edit Authoring\n\n- Author files with `edit`.";
+const PATCH_RULE: &str = "# Patch Authoring\n\n- Author files with `apply_patch`.";
+const SKILL_LOAD: &str = "schema is missing, load it with `load_tool` instead of reloading the skill.";
+const SKILL_LOAD_UNNAMED: &str = "schema is missing, load it instead of reloading the skill.";
+
+/// Names the shipped text of a prompt composed for the other model family as the header's route declares the tools: a
+/// hop inside a turn, or a thread whose prompt is never composed again, sends the stored one. Nothing is stored, so the
+/// route it was composed for reads its own bytes.
+fn name_for_route(header: &mixdog_store::schema::record::Header, messages: &mut [AgentMessage]) {
+    let text = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or_default();
+    let (model, provider, base) = (text("model"), text("provider"), text(BASE_KEY));
+    let (own, other) = if unused_model_edit_tool_name(model) == "edit" { (PATCH_RULE, EDIT_RULE) } else { (EDIT_RULE, PATCH_RULE) };
+    // A base that holds both quotes one of them in the user's own rules.
+    if model.is_empty() || !base.contains(other) || base.contains(own) {
+        return;
+    }
+    let (from, to) = if loader_unnamed(provider) { (SKILL_LOAD, SKILL_LOAD_UNNAMED) } else { (SKILL_LOAD_UNNAMED, SKILL_LOAD) };
+    messages[0].message.content = Content::Text(base.replacen(other, own, 1).replacen(from, to, 1).into());
+    if let Some(stable) = header.get(STABLE_KEY).and_then(Value::as_str) {
+        messages[1].message.content = Content::Text(name_loader(&json!({ "provider": provider }), stable).into());
+    }
 }
 
 #[async_trait]

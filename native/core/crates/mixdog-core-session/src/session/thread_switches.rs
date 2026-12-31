@@ -18,6 +18,7 @@ use mixdog_core_run::run_host::route_chain::resolve_session_mode;
 use mixdog_store::schema::blob::Slot;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::orch::util::PortError;
+use mixdog_tools::policy::surface::without_loader_name;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
@@ -218,6 +219,10 @@ fn mode_name(mode: &str) -> String {
 
 fn listed(names: &[String]) -> String {
     names.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ")
+}
+
+fn provider_of(session: &Header) -> &str {
+    session.get("provider").and_then(Value::as_str).unwrap_or_default()
 }
 
 /// `workflowOverlayContent`.
@@ -497,33 +502,72 @@ pub struct Switched {
     pub boundaries: Vec<Boundary>,
 }
 
-fn stage_workflow_notice(session: &mut Header, from: &Value, to: &Value) {
-    let prior = session.get("workflowSwitch").filter(|prior| truthy(Some(prior))).cloned();
-    let told = match &prior {
-        Some(prior) => prior.get("from").cloned().unwrap_or(Value::Null),
-        None => workflow_ref(from),
-    };
-    let next = workflow_ref(to);
-    if next.is_null() || told.get("id") == next.get("id") && !told.is_null() {
-        session.shift_remove("workflowSwitch");
-        return;
+/// What the model holds: the workflow and mode it was last told, and the overlays whose text it has read. A pending
+/// notice keeps it (`told`) until a turn is accepted; with none pending it is what the header has in force.
+fn told_of(session: &Header) -> Value {
+    let pending = |key: &str| session.get(key).filter(|pending| truthy(Some(pending)));
+    let (workflow, mode) = (pending("workflowSwitch"), pending("orchestrationModeSwitch"));
+    if let Some(told) = [workflow, mode].into_iter().flatten().find_map(|pending| pending.get("told")) {
+        return told.clone();
     }
-    let revision = prior.as_ref().and_then(|prior| prior.get("revision")).and_then(Value::as_f64).filter(|n| *n != 0.0).unwrap_or(0.0) + 1.0;
-    session.insert("workflowSwitch".into(), json!({ "version": 1, "revision": mixdog_js::json_number(revision), "from": told, "to": next }));
+    let read = |notice: Option<&Value>, key: &str| if notice.is_none() { session.get(key).cloned() } else { None };
+    json!({
+        "workflow": workflow.and_then(|pending| pending.get("from")).cloned().unwrap_or_else(|| workflow_ref(session.get("workflow").unwrap_or(&Value::Null))),
+        "mode": mode.and_then(|pending| pending.get("from")).cloned().unwrap_or_else(|| json!(current_mode(session))),
+        "workflowOverlay": read(workflow, "workflowOverlay"),
+        "orchestrationModeOverlay": read(mode, "orchestrationModeOverlay"),
+    })
 }
 
-fn stage_mode_notice(session: &mut Header, from: &str, to: &str) {
-    let prior = session.get("orchestrationModeSwitch").filter(|prior| truthy(Some(prior))).cloned();
-    let told = match &prior {
-        Some(prior) => js_string(prior.get("from")),
-        None => from.to_owned(),
-    };
-    if to.is_empty() || told == to {
-        session.shift_remove("orchestrationModeSwitch");
+fn put_notice(session: &mut Header, key: &str, notice: Option<(Value, Value, Option<&Value>)>) {
+    let Some((from, to, told)) = notice else {
+        session.shift_remove(key);
         return;
+    };
+    let revision = session.get(key).and_then(|prior| prior.get("revision")).and_then(Value::as_f64).unwrap_or(0.0) + 1.0;
+    let mut pending = json!({ "version": 1, "revision": mixdog_js::json_number(revision), "from": from, "to": to });
+    if let Some(told) = told {
+        pending["told"] = told.clone();
     }
-    let revision = prior.as_ref().and_then(|prior| prior.get("revision")).and_then(Value::as_f64).filter(|n| *n != 0.0).unwrap_or(0.0) + 1.0;
-    session.insert("orchestrationModeSwitch".into(), json!({ "version": 1, "revision": mixdog_js::json_number(revision), "from": told, "to": to }));
+    session.insert(key.into(), pending);
+}
+
+/// The notices and overlays of the choice in force: only what differs from `told` is pending, and an overlay with no
+/// notice pending is one the model has read, so the warm prefix stands. `prompt` and `built_for` are what the system
+/// prompt carries now: a told overlay built over another prompt (one folded since) is not restored.
+async fn settle(session: &mut Header, surface: &dyn WorkflowSurface, told: &Value, prompt: &Value, built_for: &str) -> Result<(), SurfaceFailure> {
+    let workflow = workflow_ref(session.get("workflow").unwrap_or(&Value::Null));
+    let mode = current_mode(session);
+    let told_mode = js_string(told.get("mode"));
+    let same_workflow = workflow.is_null() || told["workflow"].get("id") == workflow.get("id");
+    let same_mode = told_mode == mode;
+    let on_prompt = prompt.is_null() || prompt.get("id") == workflow.get("id");
+    let read = |key: &str| told.get(key).filter(|overlay| !overlay.is_null()).cloned();
+    let kept = read("workflowOverlay")
+        .filter(|overlay| overlay["prompt"].get("id") == prompt.get("id") && overlay["promptOrchestrationMode"].as_str() == Some(built_for));
+    let tells_workflow = !same_workflow || !on_prompt && kept.is_none();
+    if !tells_workflow
+        && !on_prompt
+        && let Some(overlay) = kept
+    {
+        session.insert("workflowOverlay".into(), overlay);
+    }
+    let kept_mode = read("orchestrationModeOverlay").filter(|overlay| !tells_workflow && same_mode && overlay["prompt"].as_str() == Some(built_for));
+    // Off the prompt's workflow, a workflow notice carries the mode, and so did the one already read.
+    let carried = !on_prompt && (tells_workflow || same_mode);
+    let written = kept_mode.is_none() && !carried && mode != built_for;
+    if written {
+        stage_mode_overlay(session, surface, built_for, &mode).await?;
+    } else if let Some(overlay) = kept_mode {
+        session.insert("orchestrationModeOverlay".into(), overlay);
+    } else {
+        session.shift_remove("orchestrationModeOverlay");
+    }
+    let speaks_mode = if tells_workflow { written } else { !same_mode || written };
+    let from_mode = if same_mode { built_for.to_owned() } else { told_mode };
+    put_notice(session, "workflowSwitch", tells_workflow.then(|| (told["workflow"].clone(), workflow, Some(told))));
+    put_notice(session, "orchestrationModeSwitch", speaks_mode.then(|| (json!(from_mode), json!(mode), (!tells_workflow).then_some(told))));
+    Ok(())
 }
 
 /// A workflow resolved before anything changes (`resolveWorkflow`).
@@ -576,6 +620,9 @@ async fn workflow_overlay(
         known.insert(tool_name(tool));
     }
     let loadable: Vec<String> = reopened.iter().filter(|name| known.contains(*name)).cloned().collect();
+    // This notice stands for the mode's too, with the mode's own call to load.
+    let mode_loadable = mode_loadable_tools(session, &target.orchestration_mode).into_iter().filter(|name| !denied.contains(&name.to_lowercase()));
+    let shown = unique(loadable.iter().cloned().chain(mode_loadable));
     let unavailable: Vec<String> = reopened.iter().filter(|name| !known.contains(*name)).cloned().collect();
     let id = js_string(target.summary.get("id"));
     let name = match js_string(target.summary.get("name")) {
@@ -603,7 +650,7 @@ async fn workflow_overlay(
         "deniedTools": denied_tools,
         "loadableTools": loadable,
         "unavailableTools": unavailable,
-        "content": workflow_overlay_content(&prompt_name, &name, &instructions, &denied_tools, &loadable, &unavailable),
+        "content": without_loader_name(&workflow_overlay_content(&prompt_name, &name, &instructions, &denied_tools, &shown, &unavailable), provider_of(session)),
     });
     Ok((overlay, fresh, loadable))
 }
@@ -646,6 +693,7 @@ async fn close_reopened_tools(session: &mut Header, surface: &dyn WorkflowSurfac
 async fn apply_workflow_switch(session: &mut Header, surface: &dyn WorkflowSurface, resolved: &Resolved, now: i64) -> Result<Switched, SurfaceFailure> {
     let before = session.get("workflow").cloned().unwrap_or(Value::Null);
     let from = if truthy(before.get("id")) { before } else { Value::Null };
+    let told = told_of(session);
     let prompt = prompt_workflow(session);
     let prompt_orchestration_mode = prompt_mode(session);
     let meta = workflow_meta(&resolved.target.summary);
@@ -660,7 +708,7 @@ async fn apply_workflow_switch(session: &mut Header, surface: &dyn WorkflowSurfa
         session.insert("workflowOverlay".into(), overlay);
     }
     session.insert("updatedAt".into(), json!(now));
-    stage_workflow_notice(session, &from, &meta);
+    settle(session, surface, &told, &prompt, &prompt_orchestration_mode).await?;
     let mut workflow_switch = Value::Null;
     let mut boundaries = Vec::new();
     if from.get("id") != meta.get("id") {
@@ -692,19 +740,32 @@ fn mode_loadable_tools(session: &Header, mode: &str) -> Vec<String> {
     ["agent"].iter().filter(|name| deferred.contains(**name) && !reached.contains(**name) && !denied.contains(**name)).map(|name| (*name).to_owned()).collect()
 }
 
+async fn stage_mode_overlay(session: &mut Header, surface: &dyn WorkflowSurface, prompt: &str, mode: &str) -> Result<(), SurfaceFailure> {
+    let loadable = mode_loadable_tools(session, mode);
+    let content = without_loader_name(&mode_notice_content(surface, mode, &loadable).await?, provider_of(session));
+    let overlay = json!({ "prompt": prompt, "mode": mode, "loadableTools": loadable, "content": content });
+    session.insert("orchestrationModeOverlay".into(), overlay);
+    Ok(())
+}
+
 /// `applyOrchestrationModeSwitch(session, mode)`.
 async fn apply_mode_switch(session: &mut Header, surface: &dyn WorkflowSurface, mode: &str, now: i64) -> Result<Switched, SurfaceFailure> {
     let from = current_mode(session);
-    let prompt = prompt_mode(session);
-    session.insert("orchestrationMode".into(), json!(mode));
-    session.shift_remove("orchestrationModeOverlay");
-    if mode != prompt {
-        let loadable = mode_loadable_tools(session, mode);
-        let overlay = json!({ "prompt": prompt, "mode": mode, "loadableTools": loadable, "content": mode_notice_content(surface, mode, &loadable).await? });
-        session.insert("orchestrationModeOverlay".into(), overlay);
+    // A workflow notice not sent yet was written for the mode before: the workflow is applied again for this one.
+    let unsent = session.contains_key("workflowSwitch") && session.contains_key("workflowOverlay");
+    let id = js_string(session.get("workflow").and_then(|workflow| workflow.get("id")));
+    match if unsent { Some(resolve_workflow(session, surface, &id, mode).await?) } else { None } {
+        Some(Resolution::Found(resolved)) => {
+            apply_workflow_switch(session, surface, &resolved, now).await?;
+        }
+        _ => {
+            let told = told_of(session);
+            let (prompt, built_for) = (prompt_workflow(session), prompt_mode(session));
+            session.insert("orchestrationMode".into(), json!(mode));
+            session.insert("updatedAt".into(), json!(now));
+            settle(session, surface, &told, &prompt, &built_for).await?;
+        }
     }
-    session.insert("updatedAt".into(), json!(now));
-    stage_mode_notice(session, &from, mode);
     let mut switch = Value::Null;
     let mut boundaries = Vec::new();
     if from != mode {

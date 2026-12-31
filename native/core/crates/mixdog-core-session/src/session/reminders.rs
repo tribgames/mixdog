@@ -14,7 +14,7 @@ use serde_json::json;
 use super::prompt_notice::Revisions;
 
 const CORE_MEMORY_HEADING: &str = "# Core Memory\n";
-const WORKSPACE_SLICES: [&str; 3] = ["environmentContext", "coreMemoryContext", "instructionFilesContext"];
+pub(crate) const WORKSPACE_SLICES: [&str; 3] = ["environmentContext", "coreMemoryContext", "instructionFilesContext"];
 
 /// A staged reminder a turn carries: the revision its acknowledgement names (`None`: the record holds none, so
 /// nothing can acknowledge it) and its text.
@@ -64,16 +64,17 @@ fn template(value: Option<&Value>) -> String {
 // ---- workflow -----------------------------------------------------------------------------------
 
 /// The notice of a switch the prompt itself carries (`promptWorkflowNoticeContent`).
-fn prompt_workflow_notice_content(from: Option<&Value>, to: &Value) -> String {
+fn prompt_workflow_notice_content(from: Option<&Value>, to: &Value, mode_overridden: bool) -> String {
     let before = match from.and_then(|from| from.get("name")) {
         Some(name) if truthy(name) => mixdog_js::value_to_string(name),
         _ => "the previous workflow".to_owned(),
     };
     let name = template(to.get("name"));
+    let mode = if mode_overridden { "" } else { "orchestration mode, " };
     [
         "<system-reminder>".to_owned(),
         "# Workflow Changed".to_owned(),
-        format!("This conversation now runs the {name} workflow, the one the system prompt carries: its Active Workflow, orchestration mode, available agents and tools apply. This replaces every earlier Workflow Changed reminder in this conversation."),
+        format!("This conversation now runs the {name} workflow, the one the system prompt carries: its Active Workflow, {mode}available agents and tools apply. This replaces every earlier Workflow Changed reminder in this conversation."),
         format!("Agents already started under {before} keep running with their own instructions; new delegation follows {name}."),
         "</system-reminder>".to_owned(),
     ]
@@ -91,7 +92,11 @@ pub fn workflow_notice(header: &Header) -> Option<Notice> {
     let overlay = header.get("workflowOverlay").filter(|overlay| overlay.pointer("/workflow/id") == id);
     let content = match overlay.and_then(|overlay| overlay.get("content")).and_then(Value::as_str).filter(|content| !content.is_empty()) {
         Some(content) => content.to_owned(),
-        None => prompt_workflow_notice_content(pending.get("from"), to),
+        // A pending mode notice speaks of the mode itself (after a fold, without an overlay).
+        None => {
+            let mode_told_apart = header.contains_key("orchestrationModeOverlay") || header.contains_key("orchestrationModeSwitch");
+            prompt_workflow_notice_content(pending.get("from"), to, mode_told_apart)
+        }
     };
     Some(Notice { revision: revision_of(pending.get("revision")), content })
 }
@@ -139,18 +144,13 @@ fn workspace_content(seen: Option<&Value>, target: Option<&Value>) -> String {
     if cwd.is_empty() || same_workspace_path(&told_cwd, &cwd) {
         return String::new();
     }
-    // `target[slice] !== undefined && target[slice] !== (seen?.[slice] || '')`
-    let changed = |slice: &str| -> bool {
-        match target.get(slice) {
-            None => false,
-            Some(now) => {
-                let told = match seen.and_then(|seen| seen.get(slice)) {
-                    Some(told) if truthy(told) => told.clone(),
-                    _ => Value::String(String::new()),
-                };
-                *now != told
-            }
-        }
+    // `target[slice] !== undefined && target[slice] !== (seen?.[slice] || '')`; a slice `seen` does not name is one the model
+    // may know otherwise ([`retell_workspace`], `rebuilt_reroot`).
+    let changed = |slice: &str| match (target.get(slice), seen.and_then(|seen| seen.get(slice))) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(now), Some(told)) if truthy(told) => now != told,
+        (Some(now), Some(_)) => now != "",
     };
     let mut head = vec![
         "# Working Folder Changed".to_owned(),
@@ -258,6 +258,28 @@ fn acknowledge_setup(header: &mut Header, revision: i64) -> bool {
         header.shift_remove("pendingSetupNotice");
     }
     acknowledged
+}
+
+/// The staged working-folder change with nothing of it told.
+fn retell_workspace(header: &Header) -> Option<HeaderChange> {
+    let mut pending = header.get("workspaceReroot").filter(|pending| pending.is_object())?.clone();
+    pending["seen"] = json!({});
+    let mut change = HeaderChange::default();
+    change.set.insert("workspaceReroot".into(), pending);
+    Some(change)
+}
+
+/// Which MCP servers' instructions were given with their tools, forgotten.
+fn retell_mcp(header: &Header) -> Option<HeaderChange> {
+    let unset: Vec<String> =
+        ["mcpInstructionsAnnounced", "mcpInstructionHashes"].into_iter().filter(|key| header.contains_key(*key)).map(str::to_owned).collect();
+    (!unset.is_empty()).then(|| HeaderChange { unset, ..HeaderChange::default() })
+}
+
+/// The header changes that have the model told again what its prompt does not say of the settings, the working folder and the
+/// MCP servers: turns that may have told it left the conversation.
+pub fn retell(header: &Header) -> impl Iterator<Item = HeaderChange> {
+    [mixdog_core_prompt::prompt::notice::retell_change(header), retell_workspace(header), retell_mcp(header)].into_iter().flatten()
 }
 
 /// What an accepted turn acknowledges (`commitAskTurn`, `ask-turn-settle.mjs:148-164`, in Node's order: deferred

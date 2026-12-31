@@ -8,6 +8,7 @@ use mixdog_agent::tail_rules::match_owned_tail_reminders;
 use mixdog_core_config::config::harness::COMMON_PROJECT_ID;
 use mixdog_core_config::config::harness::HarnessMeta;
 use mixdog_core_config::config::harness::apply_block_order;
+use mixdog_core_config::config::harness::decode_file;
 use mixdog_core_config::config::harness::harness_meta_path;
 use mixdog_core_config::config::harness::is_custom_system_rule_id;
 use mixdog_core_config::config::harness::parse_harness_meta;
@@ -18,7 +19,6 @@ use mixdog_core_config::config::harness::project_instruction_slug;
 use mixdog_core_config::config::harness::user_system_rule_path;
 use mixdog_core_config::config::hidden_agents::hidden_agents;
 use mixdog_core_domains::domains::instructions::SharedRuleCondition;
-use mixdog_core_domains::domains::instructions::decode_file;
 use mixdog_core_domains::domains::instructions::shared_rule_body;
 use mixdog_core_domains::domains::instructions::shared_rule_condition;
 use mixdog_core_prompt::prompt::blocks::SystemBlocks;
@@ -38,6 +38,7 @@ use super::route_surface::is_agent_owner;
 use super::tool_pool::model_surface::workflow_disallows_agent_tool;
 use super::tool_surface::unused_model_edit_tool_name;
 use super::workflow_surface::denials::extend_with_harness_disabled;
+use mixdog_tools::policy::surface::without_loader_name;
 static FRONTMATTER: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)", ""));
 static FRONTMATTER_STRIP: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)", ""));
 static LINE_BREAK: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\r?\n", ""));
@@ -302,9 +303,25 @@ fn custom_system_rule_ids(files: &dyn PromptFiles, data_dir: &Path) -> Vec<Strin
     ids
 }
 
+/// The text of the user's custom rule `id`; `None` when it has none.
+fn custom_rule_body(files: &dyn PromptFiles, data_dir: &Path, id: &str) -> Option<String> {
+    let text = decode_file(&files.read(&user_system_rule_path(data_dir, id))?).ok()?;
+    Some(parse_system_rule(&text, id).body).filter(|body| !body.is_empty())
+}
+
+/// The user's enabled custom rules as `(path, text)`.
+pub(super) fn custom_rule_files(files: &dyn PromptFiles, data_dir: &Path) -> Vec<(String, String)> {
+    let meta = read_harness_meta_files(files, data_dir);
+    custom_system_rule_ids(files, data_dir)
+        .into_iter()
+        .filter(|id| !meta.is_block_disabled("shared", id))
+        .filter_map(|id| Some((user_system_rule_path(data_dir, &id).to_string_lossy().into_owned(), custom_rule_body(files, data_dir, &id)?)))
+        .collect()
+}
+
 /// The enabled shared rules in order, the user's custom rules among them; the condition is the shipped file's, so an
 /// override edits only the text.
-fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, meta: &HarnessMeta) -> Vec<SharedRuleEntry> {
+fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Option<&Path>, provider: &str, meta: &HarnessMeta) -> Vec<SharedRuleEntry> {
     let dir = plugin_root.join("rules").join("shared");
     let shipped = markdown_names(files, &dir).unwrap_or_default().into_iter().filter_map(|name| Some((name.strip_suffix(".md")?.to_owned(), false)));
     let custom = data_dir.map(|data| custom_system_rule_ids(files, data)).unwrap_or_default().into_iter().map(|id| (id, true));
@@ -315,16 +332,13 @@ fn shared_rule_entries(files: &dyn PromptFiles, plugin_root: &Path, data_dir: Op
         .filter_map(|(stem, custom)| {
             let rel = Path::new("shared").join(format!("{stem}.md"));
             if custom {
-                let text = data_dir.and_then(|data| decode_file(&files.read(&data.join("rules").join(&rel))?).ok())?;
-                let body = parse_system_rule(&text, &stem).body;
-                if body.is_empty() {
-                    return None;
-                }
+                let body = custom_rule_body(files, data_dir?, &stem)?;
                 return Some(SharedRuleEntry { body, condition: SharedRuleCondition::default(), custom: true });
             }
             let body = data_dir
                 .and_then(|data| read_user_rule(files, data, &rel))
-                .unwrap_or_else(|| shared_rule_body(&read_optional(files, &plugin_root.join("rules").join(&rel))));
+                // Only shipped text is renamed: what a user wrote is never altered.
+                .unwrap_or_else(|| without_loader_name(&shared_rule_body(&read_optional(files, &plugin_root.join("rules").join(&rel))), provider));
             if body.is_empty() {
                 return None;
             }
@@ -401,6 +415,11 @@ pub fn build_project_instruction_parts(
     parts
 }
 
+/// The parts as `(path, text)`: the files the model is told of when one changes.
+pub(super) fn project_instruction_files(data_dir: &Path, parts: &[ProjectInstructionPart]) -> Vec<(String, String)> {
+    parts.iter().map(|part| (project_instruction_path(data_dir, &part.id).to_string_lossy().into_owned(), part.content.clone())).collect()
+}
+
 /// Joins resolved project-instruction parts for `Slices::project_instructions_context`.
 pub fn format_project_instructions(parts: &[ProjectInstructionPart]) -> String {
     parts.iter().map(|part| part.content.as_str()).collect::<Vec<_>>().join("\n\n")
@@ -408,10 +427,12 @@ pub fn format_project_instructions(parts: &[ProjectInstructionPart]) -> String {
 
 /// `buildSharedToolContent`: reads shared rules with user overlay, honoring `HarnessMeta` disable and order. `omit_tools`
 /// carries the tools the session is denied, its class's `harness.json` list included (`GateSnapshot::harness`).
+#[allow(clippy::too_many_arguments, reason = "each input selects which rules apply")]
 pub fn build_shared_tool_content(
     files: &dyn PromptFiles,
     plugin_root: &Path,
     data_dir: Option<&Path>,
+    provider: &str,
     omit_tools: &[String],
     allow_tools: Option<&[String]>,
     owner_is_agent: bool,
@@ -430,7 +451,7 @@ pub fn build_shared_tool_content(
             }
         }
     };
-    for entry in shared_rule_entries(files, plugin_root, data_dir, &meta).into_iter().filter(|entry| permit.condition(&entry.condition, bot_mode)) {
+    for entry in shared_rule_entries(files, plugin_root, data_dir, provider, &meta).into_iter().filter(|entry| permit.condition(&entry.condition, bot_mode)) {
         if entry.custom {
             flush(&mut shipped_run, &mut parts);
             parts.push(entry.body);
@@ -538,7 +559,7 @@ pub fn build_base_rules(
     bot_mode: bool,
 ) -> String {
     [
-        build_shared_tool_content(files, plugin_root, data_dir, omit_tools, allow_tools, owner_is_agent, bot_mode),
+        build_shared_tool_content(files, plugin_root, data_dir, provider, omit_tools, allow_tools, owner_is_agent, bot_mode),
         build_route_rules_content(files, plugin_root, data_dir, provider, model, omit_tools, allow_tools),
     ]
     .into_iter()

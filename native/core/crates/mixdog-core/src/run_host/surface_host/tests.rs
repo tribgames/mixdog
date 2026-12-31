@@ -20,6 +20,7 @@ fn denying_tools_records_them_and_drops_them_from_the_stored_lists() {
 
 mod unloading {
     mod held_list;
+    mod kept_current;
 
     use std::sync::Mutex;
 

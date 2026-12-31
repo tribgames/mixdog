@@ -31,6 +31,7 @@ use mixdog_core_prompt::prompt::real_sources::SourceFacts;
 use mixdog_core_prompt::prompt::real_sources::SourceWants;
 use mixdog_core_prompt::prompt::source_files::FileReads;
 use mixdog_core_prompt::prompt::source_files::FileSnapshot;
+use mixdog_core_prompt::prompt::source_files::HeldFiles;
 
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -268,6 +269,8 @@ pub struct ComposeJob<R> {
     /// `prompt_session::read_session_prompt_files`).
     pub reads: Arc<dyn Fn(PromptPaths<'_>) + Send + Sync>,
     pub assemble: Assemble<R>,
+    /// What the conversation composed for knows of its files, which stands where one cannot be read.
+    pub held: HeldFiles,
 }
 
 /// What a composition read, owned: the files it can ask for and the facts only the lane gives.
@@ -313,9 +316,9 @@ async fn read_sources<R>(
     job: &ComposeJob<R>,
     cancel: &CancellationToken,
 ) -> Result<Read, String> {
-    let (facts, observed, wants, reads) = (facts.clone(), observed.clone(), job.wants.clone(), job.reads.clone());
+    let (facts, observed, wants, reads, held) = (facts.clone(), observed.clone(), job.wants.clone(), job.reads.clone(), job.held.clone());
     waited(io.interactive, cancel, "source read", move |lane| {
-        let files = FileReads::new(lane);
+        let files = FileReads::over(lane, held);
         let source_facts = SourceFacts::read(lane, &files, facts.host(response_locale()), &observed, &wants);
         reads(PromptPaths { plugin_root: &facts.plugin_root, data_dir: &facts.data_dir, files: &files });
         Read { files: files.snapshot(), facts: source_facts }
@@ -385,7 +388,10 @@ mod tests {
     use crate::run_host::prompt_session::SessionPrompt;
     use crate::run_host::prompt_session::SessionPromptInput;
     use crate::run_host::prompt_session::compose_session_prompt;
+    use crate::run_host::prompt_session::compose_session_prompt_sections;
     use crate::run_host::prompt_session::read_session_prompt_files;
+    use crate::run_host::prompt_session::read_session_prompt_sections_files;
+    use crate::run_host::prompt_session::session_prompt_sections_wants;
     use crate::run_host::prompt_session::session_prompt_wants;
     use mixdog_core_prompt::prompt::source_files::LiveFiles;
     use mixdog_core_prompt::prompt::source_files::PromptFiles;
@@ -413,6 +419,7 @@ mod tests {
                 }
             }),
             assemble: Arc::new(move |paths: PromptPaths<'_>, _: &RealSources<'_>| paths.files.read(&paths.data_dir.join(asked))),
+            held: HeldFiles::new(),
         }
     }
 
@@ -467,6 +474,8 @@ mod tests {
                 ("bots/mixy/agent.json", "{\"name\":\"Mixy\"}"),
                 ("output-styles/custom.md", "---\nname: custom\n---\nBe custom."),
                 ("output-styles/common.md", "Shared format."),
+                ("rules/shared/user-house.md", "House rule."),
+                ("projects/common.md", "Common rule."),
             ],
         );
         write_world(&home, &[(".codex/AGENTS.md", "Global agents."), (".claude/CLAUDE.md", "Global claude.")]);
@@ -536,6 +545,23 @@ mod tests {
                     let (disk, disk_revision) = over(&LiveFiles);
                     let (read, read_revision) = over(&snapshot);
                     assert_eq!((snapshot.gap(), source_facts.gap()), (None, None), "case {agent:?} {owner_is_agent} {agent_mode} {tool_free_role}");
+                    // The sections alone read what they ask for, and are the whole composition's; a conversation's lack the
+                    // stamp of the rules it is not told of.
+                    for base in [true, false] {
+                        let reads = FileReads::new(lane);
+                        let source_facts = SourceFacts::read(lane, &reads, host, &observed, &session_prompt_sections_wants(&input, base));
+                        let paths = PromptPaths { plugin_root: &facts.plugin_root, data_dir: &facts.data_dir, files: &reads };
+                        read_session_prompt_sections_files(&input, &paths, base);
+                        let snapshot = reads.snapshot();
+                        let sources = RealSources::new(&snapshot, &source_facts, host, &observed);
+                        let paths = PromptPaths { plugin_root: &facts.plugin_root, data_dir: &facts.data_dir, files: &snapshot };
+                        let mut whole = read.sections.clone();
+                        if !base {
+                            whole.base_revision.clear();
+                        }
+                        assert_eq!(compose_session_prompt_sections(&input, &paths, &sources, base), whole, "case {agent:?} {base}");
+                        assert_eq!((snapshot.gap(), source_facts.gap()), (None, None), "sections of case {agent:?} {owner_is_agent} {agent_mode}");
+                    }
                     prompts.push((disk, read, disk_revision, read_revision));
                 }
                 prompts

@@ -29,6 +29,7 @@ use mixdog_tools::orch::skill::{ArmNotice, result_envelope, stub};
 use mixdog_tools::orch::util::PortError;
 use mixdog_tools::policy::ConnectorPermissions;
 use mixdog_tools::policy::SessionSurface;
+use mixdog_tools::policy::surface::loader_unnamed;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -287,8 +288,9 @@ fn notice_of(
     let join = |names: &[&String]| names.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", ");
     let mut lines: Vec<String> = Vec::new();
     if !direct.is_empty() && !bridge {
+        let loader = if loader_unnamed(&clean(session.get("provider"))) { "loading them" } else { "load_tool" };
         lines.push(format!(
-            "Required tools loaded: {}. Their full definitions are available on your next request; use them directly without load_tool.",
+            "Required tools loaded: {}. Their full definitions are available on your next request; use them directly without {loader}.",
             join(&direct)
         ));
     }
@@ -469,5 +471,125 @@ impl TranscriptTexts for ThreadTranscript {
             .filter(|row| row.get("role").and_then(Value::as_str) == Some("user"))
             .map(|row| row.get("content").map_or_else(String::new, message_text))
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use mixdog_core_api::domain::tool::Tool as _;
+    use mixdog_core_prompt::prompt::source_files::LiveFiles;
+    use mixdog_tools::fs::{ReadState, ReadTool};
+    use serde_json::json;
+
+    use super::super::deferred_manifest::apply_initial_manifest;
+    use super::super::rules::build_base_rules;
+    use super::super::session_tools::drop_read_line_note;
+    use super::super::tool_surface::unused_model_edit_tool_name;
+    use super::*;
+
+    #[test]
+    #[allow(clippy::disallowed_methods, reason = "test setup writes a user's rule")]
+    fn a_rule_the_user_wrote_keeps_the_loaders_name() {
+        let data = tempfile::tempdir().expect("data");
+        let rule = data.path().join("rules/shared/user-loader.md");
+        std::fs::create_dir_all(rule.parent().expect("folder")).expect("folder");
+        std::fs::write(&rule, "Fetch it with `load_tool` first.").expect("rule");
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let text = build_base_rules(&LiveFiles, &plugin, Some(data.path()), "openai-oauth", "gpt-6.3", &[], None, false, false);
+        assert!(text.contains("Fetch it with `load_tool` first."), "{text}");
+        assert!(text.contains("load it instead of reloading the skill"), "{text}");
+    }
+
+    #[test]
+    fn a_hop_reads_its_routes_names_and_the_return_reads_the_first_bytes() {
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let claude = ("anthropic-oauth", "claude-opus-5");
+        let gpt = ("openai-oauth", "gpt-6.3");
+        for (from, to) in [(claude, gpt), (gpt, claude)] {
+            let omit = [unused_model_edit_tool_name(from.1).to_owned()];
+            let rules = build_base_rules(&LiveFiles, &plugin, None, from.0, from.1, &omit, None, false, false);
+            let mut session = json!({ "provider": from.0, "model": from.1, "messages": [{ "role": "system", "content": "skills" }] });
+            apply_initial_manifest(&mut session, &["office".to_owned()], true, &mixdog_core_session::session::SystemClock);
+            let roster = session["messages"]
+                .as_array()
+                .expect("messages")
+                .iter()
+                .find_map(|m| m["content"].as_str().filter(|c| c.contains("<available-deferred-tools>")));
+            let mut header = Header::new();
+            header.insert("promptBase".into(), json!(rules));
+            header.insert("promptStable".into(), json!(roster.expect("roster")));
+            let mut sent = |(provider, model): (&str, &str)| {
+                header.insert("provider".into(), json!(provider));
+                header.insert("model".into(), json!(model));
+                super::super::factory::system_messages(&header).iter().map(|m| m.text()).collect::<Vec<_>>().join("\n")
+            };
+            let first = sent(from);
+            let hop = sent(to);
+            let claude_reads = to == claude;
+            assert_eq!(hop.contains("`edit`"), claude_reads, "{hop}");
+            assert_eq!(hop.contains("`apply_patch`"), !claude_reads, "{hop}");
+            assert_eq!(hop.contains("load_tool loads"), claude_reads, "{hop}");
+            assert_eq!(hop.contains("with `load_tool`"), claude_reads, "{hop}");
+            assert_eq!(sent(from), first);
+        }
+    }
+
+    #[test]
+    fn a_users_quote_of_the_other_familys_rule_and_a_draft_without_a_model_are_sent_as_stored() {
+        let quote = "# Edit Authoring\n\n- Author files with `edit`.";
+        let shipped = "# Patch Authoring\n\n- Author files with `apply_patch`.";
+        for (model, base) in [("gpt-6.3", format!("{shipped}\n\n{quote}")), ("gpt-6.3", "rules".to_owned()), ("", shipped.to_owned())] {
+            let header = json!({ "provider": "openai-oauth", "model": model, "bp3EnvSplit": true, "promptBase": base, "bp3CoreContext": quote });
+            let sent: Vec<String> = super::super::factory::system_messages(header.as_object().expect("header")).iter().map(|m| m.text()).collect();
+            assert_eq!(sent, [base.as_str(), quote]);
+        }
+    }
+
+    #[test]
+    fn every_tool_a_route_is_told_to_call_is_one_its_request_declares() {
+        let plugin = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../src");
+        let state = Arc::new(ReadState::new(None));
+        state.set_line_edits(true);
+        let read = ReadTool::new(None, None).with_state(state).spec().description.clone();
+        for (provider, model, exposure, declared) in [
+            ("openai-oauth", "gpt-6.3", "native", ["tool_search", "apply_patch"].as_slice()),
+            ("openrouter", "openai/gpt-6", "bridge", &["load_tool", "call_tool", "apply_patch"]),
+            ("anthropic-oauth", "claude-opus-5", "native", &["load_tool", "edit"]),
+        ] {
+            let omit = [unused_model_edit_tool_name(model).to_owned()];
+            let mut session = json!({
+                "provider": provider, "model": model, "toolExposureMode": exposure,
+                "tools": [{ "name": "call_tool" }], "messages": [{ "role": "system", "content": "rules" }],
+            });
+            apply_initial_manifest(&mut session, &["office".to_owned()], true, &mixdog_core_session::session::SystemClock);
+            let mut docs = [json!({ "name": "read", "description": read })];
+            drop_read_line_note(&mut docs, model);
+            let skill = notice_of(&session, &[], &["office".to_owned()], &[], None, "").result("Loaded skill: office");
+            let header = session.as_object().expect("session");
+            let mut surface = SessionSurface::from_header(header, Vec::new());
+            surface.catalog_tools = vec!["office".to_owned()];
+            let refusal = surface.deferred_call_refusal("office", &Default::default()).expect("a deferred tool without a tool mode");
+            let text = [
+                build_base_rules(&LiveFiles, &plugin, None, provider, model, &omit, None, false, false),
+                session["messages"].to_string(),
+                docs[0]["description"].to_string(),
+                skill,
+                refusal,
+            ]
+            .join("\n");
+            assert!(text.contains("# Skills") && text.contains("<available-deferred-tools>"), "{provider}");
+            for (mention, tool) in [
+                ("load_tool", "load_tool"),
+                ("tool_search", "tool_search"),
+                ("call_tool", "call_tool"),
+                ("apply_patch", "apply_patch"),
+                ("`edit`", "edit"),
+                ("edit takes", "edit"),
+            ] {
+                assert!(!text.contains(mention) || declared.contains(&tool), "{provider} is told of {tool}, which it is not given");
+            }
+        }
     }
 }

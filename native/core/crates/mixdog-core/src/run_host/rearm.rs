@@ -66,6 +66,7 @@ pub fn rearm_prompt_settings_notice(header: &mut Header) -> bool {
     }
     header.shift_remove("promptSettingsTold");
     header.shift_remove("promptSettingsNotice");
+    header.shift_remove("promptSettingsToldKeys");
     header.insert("promptSettingsRecheck".into(), Value::String("compact".into()));
     true
 }

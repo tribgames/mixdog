@@ -370,6 +370,22 @@ pub fn tool_disabled_in<'a>(name: &'a str, disabled: &[String]) -> Option<&'a st
     disabled.iter().any(|tool| tool.eq_ignore_ascii_case(canonical)).then_some(canonical)
 }
 
+/// Whether `provider` declares the tool loader under a name that depends on the model: first-party OpenAI lowers it to the
+/// hosted `tool_search`, or `load_tool` on older models, so a sentence for it names neither.
+pub fn loader_unnamed(provider: &str) -> bool {
+    matches!(mixdog_js::js_trim(provider).to_lowercase().as_str(), "openai" | "openai-oauth")
+}
+
+/// `text` without the loader's name where a shared sentence says "with `load_tool`" and `provider`'s route leaves it out.
+pub fn without_loader_name(text: &str, provider: &str) -> String {
+    if loader_unnamed(provider) { text.replace(" with `load_tool`", "") } else { text.to_owned() }
+}
+
+/// What the loader's own refusals call it on `provider`'s route.
+pub fn loader_subject(provider: &str) -> &'static str {
+    if loader_unnamed(provider) { "This tool" } else { "load_tool" }
+}
+
 /// The session's tool policy as the session actor holds it.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct SessionSurface {
@@ -428,6 +444,8 @@ pub struct SessionSurface {
     /// The tools whose definition the model holds is not the one served now (`toolListOwed`): a call of one is checked against
     /// the current schema.
     pub outdated_tools: Vec<String>,
+    /// [`loader_unnamed`] of the session's provider.
+    pub loader_unnamed: bool,
 }
 
 const COMPACTED_PATCH_REFUSAL: &str = "Error: [tool-input-validation] apply_patch received a compacted-history placeholder, not executable patch content. Re-read the current target files and submit a fresh full patch; do not replay or reconstruct the stored marker.";
@@ -611,6 +629,7 @@ impl SessionSurface {
             active_tools: tool_names("tools"),
             catalog_tools,
             bridge: text("toolExposureMode") == BRIDGE_EXPOSURE,
+            loader_unnamed: loader_unnamed(text("provider")),
             class: SessionClass::from_harness_key(text(SESSION_CLASS_HEADER_KEY)).unwrap_or_default(),
             agent_owned: header_agent_owned(header),
             workflow_name: overlay.and_then(|o| o.pointer("/workflow/name")).and_then(Value::as_str).unwrap_or_default().to_owned(),
@@ -662,7 +681,8 @@ impl SessionSurface {
             return None;
         }
         if !self.mode_resolved {
-            let remedy = if self.bridge { "no call was sent.".to_owned() } else { format!("load it with load_tool names:[\"{name}\"].") };
+            let by = if self.loader_unnamed { " first:" } else { " with load_tool" };
+            let remedy = if self.bridge { "no call was sent.".to_owned() } else { format!("load it{by} names:[\"{name}\"].") };
             return Some(format!("Error: tool \"{name}\" is deferred and cannot be auto-loaded without a resolved tool mode; {remedy}"));
         }
         (self.readonly || (self.bridge && self.deferred_readonly)).then(|| format!("Error: tool \"{name}\" is not available in readonly mode"))

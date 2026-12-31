@@ -20,8 +20,11 @@ use serde_json::Value;
 use super::worktree_host::Undo;
 use super::worktree_host_impl::WorkspaceContext;
 use super::worktree_host_impl::port;
+use super::worktree_host_impl::staged_reroot;
 use super::worktree_state::plain;
+use super::worktree_state::same_path;
 use crate::session::SessionDirectory;
+use crate::session::reminders::WORKSPACE_SLICES;
 
 const SEPARATOR: &str = "\n\n---\n\n";
 const CORE_MEMORY_HEADING: &str = "# Core Memory\n";
@@ -339,6 +342,53 @@ pub fn presented_workspace(view: &PromptView) -> Value {
     );
     presented.insert("instructionFilesContext".into(), Value::String(js_trim(&instruction_files).to_owned()));
     Value::Object(presented)
+}
+
+/// The staged change of a fork that keeps `source`'s prompt and starts in the folder `heir` names: the source's own where it is
+/// in that folder, else one whose slices are still to be composed ([`lacks_slices`]). `None` when the prompt names the folder
+/// and nothing else was told.
+pub fn heir_reroot(source: &Header, heir: &Header) -> Option<Value> {
+    let prior = source.get("workspaceReroot").filter(|pending| truthy(pending));
+    let cwd = text_of(heir, "cwd");
+    let blocks = SystemBlocks::from_header(source);
+    let presented = presented_workspace(&PromptView { header: source, tier3: blocks.core.as_deref(), env: blocks.env.as_deref() });
+    if cwd.is_empty() || (prior.is_none() && presented["cwd"].as_str().is_none_or(|named| same_path(named, cwd))) {
+        return None;
+    }
+    if prior.is_some() && same_path(text_of(source, "cwd"), cwd) {
+        return prior.cloned();
+    }
+    let mut staged = staged_reroot(prior, &presented, cwd, &WorkspaceContext::default(), None);
+    if let Some(target) = staged["target"].as_object_mut() {
+        for slice in WORKSPACE_SLICES {
+            target.shift_remove(slice);
+        }
+    }
+    Some(staged)
+}
+
+/// Whether the staged change of `header` is still to be told and names its folder without what a prompt says of it.
+pub fn lacks_slices(header: &Header) -> bool {
+    crate::session::reminders::workspace_notice(header).is_some()
+        && header
+            .get("workspaceReroot")
+            .and_then(|pending| pending.get("target"))
+            .is_some_and(|target| WORKSPACE_SLICES.iter().all(|slice| target.get(slice).is_none()))
+}
+
+/// What stays staged of `header`'s workspace change once its prompt was rebuilt in its folder: nothing, or, where the model
+/// was not told of the move yet, the move alone.
+pub fn rebuilt_reroot(header: &Header) -> Option<Value> {
+    crate::session::reminders::workspace_notice(header)?;
+    let mut pending = header.get("workspaceReroot")?.clone();
+    let cwd = pending["target"]["cwd"].clone();
+    for side in ["seen", "target"] {
+        if let Some(side) = pending.get_mut(side).and_then(Value::as_object_mut) {
+            side.retain(|key, _| !WORKSPACE_SLICES.contains(&key.as_str()));
+        }
+    }
+    pending["rootCwd"] = cwd;
+    Some(pending)
 }
 
 /// The workspace refresh of a session without a user conversation:

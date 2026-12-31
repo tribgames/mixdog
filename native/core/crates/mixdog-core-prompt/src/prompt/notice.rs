@@ -11,6 +11,8 @@
 //! The sections are the ones the prompt composition renders ([`OwnedSections`], built by
 //! `compose_session_prompt` from the same texts that make the prompt's own record).
 
+use std::collections::BTreeSet;
+
 use mixdog_js::js_trim;
 use mixdog_js::js_trim_end;
 use mixdog_store::schema::record::Header;
@@ -24,16 +26,27 @@ use super::settings::Sections;
 use super::settings::hash_of;
 use super::settings::prompt_settings_record;
 use super::settings::skill_names;
+use super::source_files::HeldFiles;
 
-const LABELS: [(&str, &str); 7] = [
+const LABELS: [(&str, &str); 10] = [
     ("meta", "Profile Preferences and Output Style"),
     ("workflow", "Workflow"),
     ("orchestration", "Orchestration Mode"),
     ("skills", "Skills"),
     ("instructionFiles", "Instruction Files"),
+    ("projectInstructions", "Project Instructions"),
+    ("customRules", "Custom Rules"),
+    ("agentProfile", "Agent Profile"),
     ("coreMemory", "Core Memory"),
     ("language", "Language"),
 ];
+
+/// The sections rendered as files, `## <path>` over the text ([`render_files`]): each file is told on its own.
+const FILE_SECTIONS: [&str; 4] = ["instructionFiles", "projectInstructions", "customRules", "agentProfile"];
+/// Header: the sections a notice told since the prompt was written ([`retell_change`]).
+const TOLD_KEYS: &str = "promptSettingsToldKeys";
+/// The hash of a section whose telling a cut may have taken away: none the record of a section has.
+const UNKNOWN: &str = "";
 
 /// `NOTICE_MAX_BYTES`, `DIFF_MAX_BYTES`, `STYLE_BODY_MAX_BYTES`, `INSTRUCTION_LIST_MAX_BYTES`.
 pub const NOTICE_MAX_BYTES: usize = 4096;
@@ -43,6 +56,11 @@ const INSTRUCTION_LIST_MAX_BYTES: usize = 1024;
 const LATER: &str = "it applies from the next prompt rebuild.";
 const NOTICE_OPEN: &str = "<system-reminder>\nSettings changed during this conversation; each section replaces the matching part of your system prompt.";
 const NOTICE_CLOSE: &str = "</system-reminder>";
+/// Under the heading of a section an earlier notice, which may still stand, told otherwise.
+const REPLACES: &str = "This replaces every earlier notice about this section; what it does not list stands as in your system prompt.";
+/// How much of a text's start and end names it.
+const QUOTE_HEAD: usize = 120;
+const QUOTE_TAIL: usize = 80;
 
 /// `promptSettingsSections(...)`: the section texts, the workflow's name, the instruction-files mode and the
 /// response language.
@@ -61,6 +79,13 @@ pub struct OwnedSections {
     pub instruction_files_mode: String,
     /// `{ id, name }` or null.
     pub response_language: Value,
+    /// The user's project instructions, custom rules and (a bot's chat) agent profile, each as [`render_files`] writes them.
+    pub project_instructions: String,
+    pub custom_rules: String,
+    pub agent_profile: String,
+    /// Hash of the rules, role and rosters no notice compares, and of the route they were written for: an empty thread is
+    /// composed again when it moves. Not recorded.
+    pub base_revision: String,
 }
 
 impl OwnedSections {
@@ -76,6 +101,18 @@ impl OwnedSections {
             core_memory: &self.core_memory,
             language: &self.language,
             instruction_files_mode: &self.instruction_files_mode,
+            project_instructions: &self.project_instructions,
+            custom_rules: &self.custom_rules,
+            agent_profile: &self.agent_profile,
+        }
+    }
+
+    fn files(&self, key: &str) -> &str {
+        match key {
+            "projectInstructions" => &self.project_instructions,
+            "customRules" => &self.custom_rules,
+            "agentProfile" => &self.agent_profile,
+            _ => &self.instruction_files,
         }
     }
 
@@ -86,6 +123,10 @@ impl OwnedSections {
 }
 
 type Ordered = Vec<(String, String)>;
+
+fn label_of(key: &str) -> &'static str {
+    LABELS.iter().find(|(known, _)| *known == key).map_or("", |(_, label)| label)
+}
 
 /// A `Map` set: a key set again keeps its place.
 fn put(map: &mut Ordered, key: &str, value: String) {
@@ -279,18 +320,22 @@ fn unique_paths(was: &Ordered, now: &Ordered) -> Vec<String> {
     paths
 }
 
-fn instruction_files_section(told: &Map<String, Value>, sections: &OwnedSections) -> String {
+fn files_section(key: &str, known: &Known, sections: &OwnedSections) -> String {
+    let told = known.told;
     let mode = sections.instruction_files_mode.as_str();
     let told_mode = told_text(told, "instructionFilesMode");
-    if !mode.is_empty() && !told_mode.is_empty() && mode != told_mode {
+    if key == "instructionFiles" && !mode.is_empty() && !told_mode.is_empty() && mode != told_mode {
         return format!("# Instruction Files\nThe instruction files mode is now \"{mode}\"; the files apply from the next prompt rebuild.");
     }
-    let was = instruction_files(told_text(told, "instructionFiles"));
-    let now = instruction_files(&sections.instruction_files);
+    let was = instruction_files(told_text(told, key));
+    let now = instruction_files(sections.files(key));
     let mut parts: Vec<String> = Vec::new();
     for path in unique_paths(&was, &now) {
         match get(&now, &path) {
-            None => parts.push(format!("## {path}\nNo longer applies.")),
+            None => {
+                let which = known_as(key, &path, known).map(|text| format!(": {text}")).unwrap_or_default();
+                parts.push(format!("## {path}\nNo longer applies{which}."));
+            }
             Some(current) => {
                 let diff = line_diff(get(&was, &path).unwrap_or_default(), current, DIFF_MAX_BYTES);
                 if !diff.is_empty() {
@@ -302,7 +347,7 @@ fn instruction_files_section(told: &Map<String, Value>, sections: &OwnedSections
     if file_order_changed(&was, &now) {
         parts.push(format!("The files now apply in this order:\n{}", now.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>().join("\n")));
     }
-    if parts.is_empty() { String::new() } else { format!("# Instruction Files\n{}", parts.join("\n\n")) }
+    if parts.is_empty() { String::new() } else { format!("# {}\n{}", label_of(key), parts.join("\n\n")) }
 }
 
 fn skills_section(told: &Map<String, Value>, sections: &OwnedSections) -> String {
@@ -324,16 +369,17 @@ fn skills_section(told: &Map<String, Value>, sections: &OwnedSections) -> String
     if lines.is_empty() { String::new() } else { format!("# Skills\n{}", lines.join("\n")) }
 }
 
-/// The paths of changed instruction files, with how each changed.
-fn changed_instruction_files(told: &Map<String, Value>, sections: &OwnedSections) -> Vec<(Option<String>, String)> {
-    let was = instruction_files(told_text(told, "instructionFiles"));
-    let now = instruction_files(&sections.instruction_files);
+/// The paths of the changed files of section `key`, with how each changed.
+fn changed_files(key: &str, known: &Known, sections: &OwnedSections) -> Vec<(Option<String>, String)> {
+    let was = instruction_files(told_text(known.told, key));
+    let now = instruction_files(sections.files(key));
     let mut out: Vec<(Option<String>, String)> = Vec::new();
     for path in unique_paths(&was, &now) {
+        let which = |link: &str| known_as(key, &path, known).map(|text| format!("{link}{text}")).unwrap_or_default();
         match (get(&was, &path), get(&now, &path)) {
-            (_, None) => out.push((Some(path.clone()), format!("- no longer applies: {path}"))),
+            (_, None) => out.push((Some(path.clone()), format!("- no longer applies: {path}{}", which(", ")))),
             (None, Some(_)) => out.push((Some(path.clone()), format!("- added: {path} (read it)"))),
-            (Some(before), Some(after)) if before != after => out.push((Some(path.clone()), format!("- changed: {path} (read it)"))),
+            (Some(before), Some(after)) if before != after => out.push((Some(path.clone()), format!("- changed: {path} (read it){}", which(", instead of ")))),
             _ => {}
         }
     }
@@ -344,17 +390,39 @@ fn changed_instruction_files(told: &Map<String, Value>, sections: &OwnedSections
     out
 }
 
-fn render_instruction_files(files: &Ordered) -> String {
+/// A text named by what it says: whole when short, else by its start and end.
+fn quoted(text: &str) -> String {
+    let lines = content_lines(text);
+    let line: Vec<char> = lines.join(" / ").chars().collect();
+    let part = |chars: &[char]| chars.iter().collect::<String>();
+    if line.len() <= QUOTE_HEAD + QUOTE_TAIL {
+        return format!("\"{}\"", part(&line));
+    }
+    format!("the {} lines from \"{}…\" to \"…{}\"", lines.len(), part(&line[..QUOTE_HEAD]), part(&line[line.len() - QUOTE_TAIL..]))
+}
+
+/// Which text the model knows as the file at `path` of section `key`; `None` for a section the prompt heads each file's
+/// path in.
+fn known_as(key: &str, path: &str, known: &Known) -> Option<String> {
+    if key == "instructionFiles" {
+        return None;
+    }
+    let of = |texts: &Map<String, Value>| get(&instruction_files(told_text(texts, key)), path).map(quoted);
+    of(known.presented).map(|text| format!("{text} in your system prompt")).or_else(|| of(known.told).map(|text| format!("{text} told earlier")))
+}
+
+/// `(path, text)` files as the text of section `key`; empty for none.
+pub fn render_files(key: &str, files: &[(String, String)]) -> String {
     if files.is_empty() {
         return String::new();
     }
-    let mut parts = vec!["# Instruction Files".to_owned()];
+    let mut parts = vec![format!("# {}", label_of(key))];
     parts.extend(files.iter().map(|(path, text)| format!("## {path}\n\n{text}")));
     parts.join("\n\n")
 }
 
-/// What the model knows of instruction files once `paths` were told.
-fn instruction_files_after(told_text: &str, now_text: &str, paths: &[String]) -> String {
+/// What the model knows of the files of section `key` once `paths` were told.
+fn files_after(key: &str, told_text: &str, now_text: &str, paths: &[String]) -> String {
     let mut files = instruction_files(told_text);
     let now = instruction_files(now_text);
     for path in paths {
@@ -363,7 +431,7 @@ fn instruction_files_after(told_text: &str, now_text: &str, paths: &[String]) ->
             None => files.retain(|(existing, _)| existing != path),
         }
     }
-    render_instruction_files(&files)
+    render_files(key, &files)
 }
 
 struct Paths {
@@ -405,11 +473,11 @@ impl Item {
     }
 }
 
-fn instruction_files_item(full: String, told: &Map<String, Value>, sections: &OwnedSections) -> Item {
-    let changed = changed_instruction_files(told, sections);
-    let heading = "# Instruction Files";
+fn files_item(key: &str, full: String, known: &Known, sections: &OwnedSections) -> Item {
+    let changed = changed_files(key, known, sections);
+    let heading = format!("# {}", label_of(key));
     let all: Vec<String> = changed.iter().filter_map(|(path, _)| path.clone()).collect();
-    let compact = std::iter::once(heading.to_owned()).chain(changed.iter().map(|(_, line)| line.clone())).collect::<Vec<_>>().join("\n");
+    let compact = std::iter::once(heading.clone()).chain(changed.iter().map(|(_, line)| line.clone())).collect::<Vec<_>>().join("\n");
     let mut listed: Vec<&(Option<String>, String)> = Vec::new();
     let mut size = heading.len();
     for entry in &changed {
@@ -420,13 +488,13 @@ fn instruction_files_item(full: String, told: &Map<String, Value>, sections: &Ow
         size += entry.1.len() + 1;
     }
     let rest = changed.len() - listed.len();
-    let mut minimal = vec![heading.to_owned()];
+    let mut minimal = vec![heading];
     minimal.extend(listed.iter().map(|(_, line)| line.clone()));
     if rest > 0 {
         minimal.push(format!("({rest} more changed files follow in the next notice)"));
     }
     Item {
-        key: "instructionFiles".to_owned(),
+        key: key.to_owned(),
         full,
         compact,
         minimal: minimal.join("\n"),
@@ -457,13 +525,35 @@ fn add(items: &mut Vec<Item>, key: &str, full: String, compact: Option<String>, 
     items.push(Item { key: key.to_owned(), full, compact, minimal, paths: None });
 }
 
+/// What the model knows of the settings.
+struct Known<'a> {
+    /// The texts it was last told, the prompt's where it was told none.
+    told: &'a Map<String, Value>,
+    /// The prompt's.
+    presented: &'a Map<String, Value>,
+    /// The sections an earlier notice that may still stand told otherwise.
+    unknown: Vec<&'a str>,
+    /// Those of them the prompt presents as they stand.
+    restored: Vec<&'a str>,
+}
+
+fn add_restored(items: &mut Vec<Item>, key: &str, label: &str) {
+    add(items, key, format!("# {label}\nWhat your system prompt states applies; a change told earlier in this conversation no longer does."), None, None);
+}
+
 /// One changed item: its full text and the compact form it degrades to when the block has no room.
-fn notice_items(keys: &[String], sections: &OwnedSections, told: &Map<String, Value>) -> Vec<Item> {
+fn notice_items(keys: &[String], known: &Known, sections: &OwnedSections) -> Vec<Item> {
+    let told = known.told;
     let mut items: Vec<Item> = Vec::new();
-    for (key, _) in LABELS {
+    for (key, label) in LABELS {
         if !keys.iter().any(|k| k == key) {
             continue;
         }
+        if known.restored.contains(&key) {
+            add_restored(&mut items, key, label);
+            continue;
+        }
+        let from = items.len();
         match key {
             "meta" => add_meta_items(&mut items, sections, told),
             "workflow" => add_workflow_item(&mut items, sections, told),
@@ -477,23 +567,47 @@ fn notice_items(keys: &[String], sections: &OwnedSections, told: &Map<String, Va
                 let moved = if order_changed(&was, &now) { ", order changed" } else { "" };
                 add(&mut items, key, full, Some(format!("# Skills\n{added} skills added, {removed} removed{moved}; {LATER}")), None);
             }
-            "instructionFiles" => {
-                let full = instruction_files_section(told, sections);
-                if full.is_empty() {
-                    continue;
-                }
-                if full.contains("instruction files mode is now") {
+            _ if FILE_SECTIONS.contains(&key) => {
+                let full = files_section(key, known, sections);
+                if key == "instructionFiles" && full.contains("instruction files mode is now") {
                     add(&mut items, key, full, None, None);
-                } else {
-                    items.push(instruction_files_item(full, told, sections));
+                } else if !full.is_empty() {
+                    items.push(files_item(key, full, known, sections));
                 }
             }
             "coreMemory" => add_core_memory_item(&mut items, sections, told),
             "language" => add(&mut items, key, language_section(sections), None, None),
             _ => {}
         }
+        // The language section says all there is to it.
+        if known.unknown.contains(&key) && key != "language" {
+            retract_earlier(&mut items, from, key, label, known, sections);
+        }
     }
     items
+}
+
+/// Has the items of section `key`, those from `from` on, replace whatever an earlier notice told of it.
+fn retract_earlier(items: &mut Vec<Item>, from: usize, key: &str, label: &str, known: &Known, sections: &OwnedSections) {
+    for item in &mut items[from..] {
+        for text in [&mut item.full, &mut item.compact, &mut item.minimal] {
+            if let Some(end) = text.find('\n') {
+                text.insert_str(end, &format!("\n{REPLACES}"));
+            }
+        }
+    }
+    let parts = match key {
+        "meta" => vec!["Output Style", "Profile"],
+        // Another workflow's or mode's text is the switch notice's.
+        "workflow" => Vec::new(),
+        "orchestration" if told_text(known.told, "orchestrationMode") != sections.orchestration_mode => Vec::new(),
+        _ => vec![label],
+    };
+    for part in parts {
+        if !items[from..].iter().any(|item| item.full.starts_with(&format!("# {part}\n"))) {
+            add_restored(items, key, part);
+        }
+    }
 }
 
 fn add_meta_items(items: &mut Vec<Item>, sections: &OwnedSections, told: &Map<String, Value>) {
@@ -600,10 +714,10 @@ fn pack_items(items: &[Item], compact_only: bool) -> Vec<(usize, Tier)> {
     chosen
 }
 
-/// One `#` section per changed item of `keys`, diffed against `told`, packed by [`pack_items`]. The overflow line
+/// One `#` section per changed item of `keys`, diffed against what is `known`, packed by [`pack_items`]. The overflow line
 /// names what did not fit; those items are not acknowledged.
-fn build_notice(keys: &[String], sections: &OwnedSections, told: &Map<String, Value>, compact_only: bool) -> Built {
-    let items = notice_items(keys, sections, told);
+fn build_notice(keys: &[String], known: &Known, sections: &OwnedSections, compact_only: bool) -> Built {
+    let items = notice_items(keys, known, sections);
     if items.is_empty() {
         return Built { content: String::new(), emitted: Vec::new(), partial: Map::new() };
     }
@@ -641,13 +755,24 @@ fn build_notice(keys: &[String], sections: &OwnedSections, told: &Map<String, Va
 
 /// The notice text alone.
 pub fn notice_content(keys: &[String], sections: &OwnedSections, told: &Map<String, Value>) -> String {
-    build_notice(keys, sections, told, false).content
+    build_notice(keys, &Known { told, presented: told, unknown: Vec::new(), restored: Vec::new() }, sections, false).content
 }
 
 /// What the model was last told: an acknowledged notice, else its prompt; a staged working-folder change tells its own
 /// instruction files and core memory (workspace notice), so they count as told.
 fn told_record(session: &Header, presented: &Value) -> Value {
-    let told = session.get("promptSettingsTold").filter(|told| !told.is_null()).unwrap_or(presented).clone();
+    let mut told = session.get("promptSettingsTold").filter(|told| !told.is_null()).unwrap_or(presented).clone();
+    // A build before a section recorded none of it: the model knows it as its prompt presents it.
+    for key in SECTIONS {
+        if told["hashes"].get(key).is_none_or(Value::is_null) {
+            told["hashes"][key] = presented["hashes"][key].clone();
+            for field in texts_fields(key) {
+                if let Some(text) = presented["texts"].get(*field) {
+                    told["texts"][*field] = text.clone();
+                }
+            }
+        }
+    }
     let Some(target) = session.get("workspaceReroot").and_then(|reroot| reroot.get("target")).filter(|target| target.is_object()) else { return told };
     let mut hashes = told["hashes"].as_object().cloned().unwrap_or_default();
     let mut texts = texts_of(&told);
@@ -666,6 +791,15 @@ fn told_record(session: &Header, presented: &Value) -> Value {
 
 use mixdog_js::truthy as crate_truthy;
 
+/// The text the model knows of each file the settings name, by path.
+pub fn held_files(session: &Header) -> HeldFiles {
+    let Some(presented) = session.get("promptSettings").filter(|presented| presented.get("hashes").is_some_and(Value::is_object)) else {
+        return HeldFiles::new();
+    };
+    let texts = texts_of(&told_record(session, presented));
+    FILE_SECTIONS.iter().flat_map(|key| instruction_files(told_text(&texts, key))).collect()
+}
+
 /// Compare a conversation's settings with `sections` as they stand now.
 /// Returns the keys that differ from the prompt (a later fold presents them), staging one notice for what differs from
 /// what the model was last told: a setting moved back to the prompt's value is told too.
@@ -682,7 +816,9 @@ pub fn stage_prompt_settings_notice(session: &mut Header, sections: &OwnedSectio
     let built = if fresh.is_empty() {
         Built { content: String::new(), emitted: Vec::new(), partial: Map::new() }
     } else {
-        build_notice(&fresh, sections, &texts_of(&told), compact)
+        let unknown: Vec<&str> = fresh.iter().map(String::as_str).filter(|key| told["hashes"][*key] == UNKNOWN).collect();
+        let restored = unknown.iter().copied().filter(|key| !changed.iter().any(|moved| moved == key)).collect();
+        build_notice(&fresh, &Known { told: &texts_of(&told), presented: &texts_of(&presented), unknown, restored }, sections, compact)
     };
     if built.content.is_empty() {
         session.shift_remove("promptSettingsNotice");
@@ -715,6 +851,11 @@ fn adopt_presented(session: &mut Header, next: &Value) -> Option<Value> {
     for key in SECTIONS {
         if presented["hashes"].get(key).is_none() {
             presented["hashes"][key] = next["hashes"][key].clone();
+            for field in texts_fields(key) {
+                if let Some(text) = next["texts"].get(*field) {
+                    presented["texts"][*field] = text.clone();
+                }
+            }
         }
     }
     session.insert("promptSettings".into(), presented.clone());
@@ -742,6 +883,9 @@ fn texts_fields(key: &str) -> &'static [&'static str] {
         "instructionFiles" => &["instructionFiles", "instructionFilesMode"],
         "coreMemory" => &["coreMemory"],
         "skills" => &["skills"],
+        "projectInstructions" => &["projectInstructions"],
+        "customRules" => &["customRules"],
+        "agentProfile" => &["agentProfile"],
         _ => &[],
     }
 }
@@ -773,12 +917,13 @@ fn told_after(session: &Header, notice: &Value) -> Value {
             }
         }
     }
-    // Instruction files the notice named one by one: those paths alone.
-    if let Some(paths) = notice.get("partial").and_then(|partial| partial.get("instructionFiles")).and_then(Value::as_array) {
+    // Files the notice named one by one: those paths alone.
+    for key in FILE_SECTIONS {
+        let Some(paths) = notice.get("partial").and_then(|partial| partial.get(key)).and_then(Value::as_array) else { continue };
         let paths: Vec<String> = paths.iter().filter_map(Value::as_str).map(str::to_owned).collect();
-        let text = instruction_files_after(told_text(&texts, "instructionFiles"), told_text(&record_texts, "instructionFiles"), &paths);
-        hashes.insert("instructionFiles".into(), Value::String(hash_of(&text)));
-        texts.insert("instructionFiles".into(), Value::String(text));
+        let text = files_after(key, told_text(&texts, key), told_text(&record_texts, key), &paths);
+        hashes.insert(key.into(), Value::String(hash_of(&text)));
+        texts.insert(key.into(), Value::String(text));
     }
     json!({ "revision": revision_of(&hashes), "hashes": hashes, "texts": texts })
 }
@@ -799,12 +944,41 @@ pub fn acknowledge_pending(session: &mut Header, revision: i64) -> bool {
     // Only what the notice carried is told; an item the cap left out stays pending and is told by the next turn's reconcile.
     let told = told_after(session, &pending);
     session.insert("promptSettingsTold".into(), told);
+    let mut keys = told_keys(session);
+    keys.extend(pending.get("emitted").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned));
+    keys.extend(pending.get("partial").and_then(Value::as_object).into_iter().flat_map(Map::keys).cloned());
+    session.insert(TOLD_KEYS.into(), json!(keys));
     let emitted: Vec<&str> = pending.get("emitted").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if pending.get("fresh").and_then(Value::as_array).is_some_and(|fresh| fresh.iter().filter_map(Value::as_str).any(|key| !emitted.contains(&key))) {
         session.insert("promptSettingsRecheck".into(), Value::Bool(true));
     }
     session.shift_remove("promptSettingsNotice");
     true
+}
+
+fn told_keys(session: &Header) -> BTreeSet<String> {
+    session.get(TOLD_KEYS).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// The header change that has the model told again what notices told it since its prompt was written: turns that may have
+/// carried them left the conversation. `None` when none was told.
+pub fn retell_change(header: &Header) -> Option<HeaderChange> {
+    let presented = header.get("promptSettings").filter(|presented| presented.get("hashes").is_some_and(Value::is_object))?;
+    let mut keys = told_keys(header);
+    if let Some(told) = header.get("promptSettingsTold").filter(|told| told.is_object()) {
+        keys.extend(changed_keys(presented, told));
+    }
+    if keys.is_empty() {
+        return None;
+    }
+    let mut told = presented.clone();
+    for key in keys {
+        told["hashes"][key] = json!(UNKNOWN);
+    }
+    let mut change = HeaderChange::default();
+    change.set.insert("promptSettingsTold".into(), told);
+    change.set.insert("promptSettingsRecheck".into(), Value::Bool(true));
+    Some(change)
 }
 
 /// [`acknowledge_pending`] as the header change it makes (`None`: nothing was acknowledged), for a turn's settle that
@@ -850,7 +1024,7 @@ pub fn carry_reminders(message: &Value, block: &str, agent_listing: Option<&Valu
 pub fn note_presented(session: &mut Header, sections: &OwnedSections) {
     session.insert("responseLanguage".into(), sections.response_language.clone());
     session.insert("promptSettings".into(), sections.record());
-    for key in ["promptSettingsNotice", "promptSettingsTold", "promptSettingsRecheck"] {
+    for key in ["promptSettingsNotice", "promptSettingsTold", "promptSettingsRecheck", TOLD_KEYS] {
         session.shift_remove(key);
     }
 }

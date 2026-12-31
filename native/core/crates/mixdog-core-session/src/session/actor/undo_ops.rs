@@ -420,6 +420,9 @@ impl SessionActor {
             if let Some(reset) = self.agent_session_reset() {
                 self.accept_record(reset, Class::Normal, Display::None, Vec::new(), Vec::new());
             }
+            for change in super::super::reminders::retell(&self.projected.header).collect::<Vec<_>>() {
+                self.accept_record(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Normal, Display::None, Vec::new(), Vec::new());
+            }
             let taken = &durable.affected_turns;
             self.reshow_owner_opens(durable.cut_ordinal, &|turn| turn.is_some_and(|turn| taken.iter().any(|taken| taken == turn)));
         }

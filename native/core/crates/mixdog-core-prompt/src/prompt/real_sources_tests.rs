@@ -20,6 +20,8 @@ use super::real_sources::RealSources;
 use super::real_sources::SourceFacts;
 use super::real_sources::SourceWants;
 use super::source_files::FileReads;
+use super::source_files::InstructionHead;
+use super::source_files::PromptFiles;
 use super::sources::PromptSources;
 use mixdog_core_base::support::on_lane;
 use mixdog_rt::InLane;
@@ -165,6 +167,23 @@ async fn nested_folder_instruction_files_walk_from_git_root_to_cwd_in_order() {
     assert!(!agents_out.contains("above repo rule"), "{agents_out}");
     assert!(!agents_out.contains("sibling rule"), "{agents_out}");
     assert_eq!(off_out, "", "default setting remains off");
+}
+
+/// An instruction file a crash left as NUL bytes keeps what the conversation holds of it; one its user emptied does not.
+#[tokio::test]
+async fn a_lost_instruction_file_keeps_what_the_conversation_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("AGENTS.md");
+    let heads = on_lane(mixdog_rt::testing::tokens().interactive_io, &CancellationToken::new(), move |lane| {
+        let held = [(file.to_string_lossy().into_owned(), "held rule".to_owned())];
+        [&b"\0\0"[..], b"", b" \n"].map(|bytes| {
+            fs::write(&file, bytes).unwrap();
+            FileReads::over(lane, held.clone().into()).instruction_head(&file, None)
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(heads, [&b"held rule"[..], b"", b" \n"].map(|bytes| InstructionHead::Bytes(bytes.to_vec())));
 }
 
 #[tokio::test]

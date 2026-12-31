@@ -22,7 +22,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::agent_variants::{VariantError, check_pool};
 use super::assemble::SessionTools;
-use super::tool_surface::{ROUTE_TOOL_ORDER, bind_edit_dialect, filter_model_edit_tool_names, fixed_surface_mode, lists_edit_tool};
+use super::tool_surface::{
+    ROUTE_TOOL_ORDER, bind_edit_dialect, filter_model_edit_tool_names, fixed_surface_mode, lists_edit_tool, unused_model_edit_tool_name,
+};
+use mixdog_tools::fs::READ_LINE_NOTE;
 
 type Tools = Vec<Arc<dyn Tool>>;
 
@@ -134,6 +137,18 @@ pub fn internal_tools(pool: &[Arc<dyn Tool>]) -> Tools {
         .collect();
     tools.sort_by_key(|t| STANDALONE_ORDER.iter().position(|n| *n == name(t)).unwrap_or(STANDALONE_ORDER.len()));
     tools
+}
+
+/// Takes the line-edit note out of `read` for a model offered `apply_patch`, which takes no line numbers. Only for
+/// definitions being given now, never a stored list's.
+pub(super) fn drop_read_line_note(docs: &mut [Value], model: &str) {
+    if unused_model_edit_tool_name(model) != "edit" {
+        return;
+    }
+    for doc in docs.iter_mut().filter(|doc| doc.get("name").and_then(Value::as_str) == Some("read")) {
+        let Some(description) = doc.get("description").and_then(Value::as_str) else { continue };
+        doc["description"] = Value::String(description.replace(READ_LINE_NOTE, ""));
+    }
 }
 
 pub fn session_doc(pool: &[Arc<dyn Tool>], tool: &Arc<dyn Tool>) -> Value {
@@ -891,5 +906,24 @@ mod tests {
             assert!(passes(&grep, args.clone()), "{args}");
         }
         assert!(!passes(&grep, json!({ "path": "src" })));
+    }
+
+    #[test]
+    fn only_a_native_apply_patch_route_loses_reads_edit_note_and_reads_no_loader_name() {
+        use mixdog_tools::fs::{ReadState, ReadTool};
+        let state = Arc::new(ReadState::new(None));
+        state.set_line_edits(true);
+        let whole = ReadTool::new(None, None).with_state(state).spec().description.clone();
+        assert!(whole.contains(READ_LINE_NOTE));
+        for (model, stays) in [("gpt-6.3", false), ("openai/gpt-6", false), ("claude-opus-5", true), ("grok-5", true)] {
+            let mut docs = [json!({ "name": "read", "description": whole })];
+            drop_read_line_note(&mut docs, model);
+            assert_eq!(docs[0]["description"].as_str().unwrap().contains(READ_LINE_NOTE), stays, "{model}");
+        }
+        let roster = super::super::deferred_manifest::build_deferred_tool_manifest(&[("office".to_owned(), String::new())]);
+        let named = |provider: &str, text: &str| super::super::deferred_manifest::name_loader(&json!({ "provider": provider }), text);
+        let openai = named("openai-oauth", &roster);
+        assert!(!openai.contains("load_tool"));
+        assert_eq!(named("anthropic-oauth", &openai), roster);
     }
 }

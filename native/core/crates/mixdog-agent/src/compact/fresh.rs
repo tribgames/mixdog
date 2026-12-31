@@ -757,6 +757,17 @@ static GOAL_STATE_REMINDER: LazyLock<JsRegex> =
 static TODO_STATE_REMINDER: LazyLock<JsRegex> =
     LazyLock::new(|| JsRegex::new_static(r"<system-reminder>\s*<todo_state>[\s\S]*?<\/todo_state>\s*<\/system-reminder>\s*", "gi"));
 
+/// The settings notice (`mixdog_core_prompt::prompt::notice`): the prompt composed anew after the compaction holds the
+/// settings as they stand, which may have moved on from what the notice told.
+static SETTINGS_NOTICE: LazyLock<JsRegex> =
+    LazyLock::new(|| JsRegex::new_static(r"<system-reminder>\s*Settings changed during this conversation;[\s\S]*?<\/system-reminder>\s*", "gi"));
+
+/// Runtime context without what is stated anew after a compaction: a todo snapshot, a settings notice.
+fn without_restated(context: &str) -> String {
+    let context = TODO_STATE_REMINDER.replace_all_with(context, |_| String::new());
+    SETTINGS_NOTICE.replace_all_with(&context, |_| String::new())
+}
+
 /// `withRuntimeUserContext`'s content: text gains `prefix` and `suffix`, parts gain them as text blocks.
 fn with_prefix(content: &Content, prefix: &str, suffix: &str) -> Content {
     match content {
@@ -774,7 +785,7 @@ fn runtime_user_context(meta: &serde_json::Map<String, JsonValue>, message: &Age
     Some((context.get("prefix")?.as_str()?.to_owned(), context.get("suffix")?.as_str()?.to_owned()))
 }
 
-fn strip_todo_state_context(message: &AgentMessage) -> AgentMessage {
+fn strip_restated_context(message: &AgentMessage) -> AgentMessage {
     let Some(stored) = &message.stored else {
         return message.clone();
     };
@@ -783,8 +794,8 @@ fn strip_todo_state_context(message: &AgentMessage) -> AgentMessage {
     let Some((old_prefix, old_suffix)) = runtime_user_context(&meta, message) else {
         return message.clone();
     };
-    let clean_prefix = TODO_STATE_REMINDER.replace_all_with(&old_prefix, |_| String::new());
-    let clean_suffix = TODO_STATE_REMINDER.replace_all_with(&old_suffix, |_| String::new());
+    let clean_prefix = without_restated(&old_prefix);
+    let clean_suffix = without_restated(&old_suffix);
     if clean_prefix == old_prefix && clean_suffix == old_suffix {
         return message.clone();
     }
@@ -817,12 +828,12 @@ fn strip_todo_state_context(message: &AgentMessage) -> AgentMessage {
 
 /// `prependLatestUserContext`: the latest request with `prefix` (trimmed) ahead of its own text
 /// as producer-owned runtime context. Its own context comes off first; a Goal or todo snapshot
-/// its suffix carried is replaced by the one the prefix brings, and any stale todo snapshot is
-/// removed even when the new prefix carries none.
+/// its suffix carried is replaced by the one the prefix brings, and any stale todo snapshot or
+/// settings notice is removed even when the new prefix carries none.
 fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMessage {
     let text = mixdog_js::js_trim(prefix);
     if text.is_empty() {
-        return strip_todo_state_context(message);
+        return strip_restated_context(message);
     }
     // A message the run built has no stored row yet: its text one is the base the meta rides on.
     let mut row = match (&message.stored, &message.message.content) {
@@ -851,7 +862,7 @@ fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMes
     if text.contains("<goal_state>") {
         suffix = GOAL_STATE_REMINDER.replace_all_with(&suffix, |_| String::new());
     }
-    suffix = TODO_STATE_REMINDER.replace_all_with(&suffix, |_| String::new());
+    suffix = without_restated(&suffix);
     let prefix = format!("{text}\n\n");
     let content = with_prefix(&content, &prefix, &suffix);
     if message.stored.is_none()

@@ -134,19 +134,19 @@ pub(super) async fn carry_turn(carry: Carry<'_>) -> Result<(Value, bool), RunOut
     // (`ask-turn-settle.mjs:148-164`); a failed turn leaves them pending.
     let mut input_body = input_body;
     let current_agents = parts.current_agents(thread, header).await.map_err(RunOutcome::Failed)?;
+    let mode_instructions = match turn_reminders::carried_mode(header) {
+        Some(mode) => Some(parts.orchestration_instructions(&mode).await.map_err(RunOutcome::Failed)?),
+        None => None,
+    };
     // A retried failed turn resends its own message as it is (`retainedUserTurn`, `ask-turn-execute.mjs:38-69`): it
-    // keeps the reminders it was built with, learns the agents changed since, and acknowledges its settings notice only.
+    // keeps the reminders it was built with, learns the agents changed since, and acknowledges the ones it carries.
     let retried = turn_reminders::is_retained(&input_body);
     let (mut carried, revisions) = if retried {
-        match turn_reminders::resubmit(&input_body, header, prior, current_agents.as_deref()) {
+        match turn_reminders::resubmit(&input_body, header, prior, current_agents.as_deref(), mode_instructions.as_deref()) {
             Ok(resent) => resent,
             Err(text) => return Err(failed(text, input_body)),
         }
     } else {
-        let mode_instructions = match turn_reminders::carried_mode(header) {
-            Some(mode) => Some(parts.orchestration_instructions(&mode).await.map_err(RunOutcome::Failed)?),
-            None => None,
-        };
         // `promptContentText(prompt)`: a stored text attachment is read from the store; one that cannot be read fails the turn.
         let prompt_content = input_body.get("content").cloned().unwrap_or(Value::Null);
         let prompt_text = match with_blobs_if_read(&**blobs, move |store| turn_reminders::prompt_content_text(&prompt_content, store)).await {

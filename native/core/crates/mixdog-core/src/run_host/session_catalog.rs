@@ -16,6 +16,7 @@ use mixdog_store::schema::record::HeaderChange;
 use mixdog_tools::orch::bridge::CallResolution;
 use mixdog_tools::orch::bridge::CatalogView;
 use mixdog_tools::orch::bridge::ToolDoc;
+use mixdog_tools::policy::surface::loader_subject;
 use serde_json::Map;
 use serde_json::Value;
 use sha2::Digest;
@@ -402,10 +403,11 @@ impl CatalogView for SessionCatalog {
             let set = after.into_iter().filter(|(key, value)| header.get(key) != Some(value)).collect();
             HeaderChange { set, unset: Vec::new(), patch: Default::default() }
         });
+        let loader = loader_subject(header.get("provider").and_then(Value::as_str).unwrap_or_default());
         if let Err(error) = self.updates.update_header(thread, update).await {
-            return Some(Err(format!("load_tool could not update the session: {error:?}")));
+            return Some(Err(format!("{loader} could not update the session: {error:?}")));
         }
-        Some(heard.await.map_err(|_| "load_tool: the header update did not run".to_owned()))
+        Some(heard.await.map_err(|_| format!("{loader}: the header update did not run")))
     }
 
     /// `catalogLacks`: a requested name the deferred catalog does not hold (case-insensitive).

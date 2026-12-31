@@ -73,6 +73,188 @@ fn header_of(value: &Value) -> Header {
     value.as_object().cloned().unwrap_or_default()
 }
 
+// ---- what the model is told across switches ------------------------------------------------------
+
+/// [`Table`] whose workflow instructions name the mode they were written for.
+struct Marked(Table);
+
+#[async_trait]
+impl WorkflowSurface for Marked {
+    async fn target(&self, header: &Header, workflow_id: &str, mode: Option<&str>) -> Result<WorkflowTarget, SurfaceFailure> {
+        let mut target = self.0.target(header, workflow_id, mode).await?;
+        target.orchestration_context = format!("<{}>", mode.unwrap_or("balanced"));
+        Ok(target)
+    }
+
+    async fn live_denied_tools(&self, header: &Header, summary: &Value) -> Result<Vec<String>, SurfaceFailure> {
+        self.0.live_denied_tools(header, summary).await
+    }
+
+    async fn internal_tools(&self, header: &Header) -> Result<Vec<Value>, SurfaceFailure> {
+        self.0.internal_tools(header).await
+    }
+
+    async fn orchestration_instructions(&self, mode: &str) -> Result<String, SurfaceFailure> {
+        self.0.orchestration_instructions(mode).await
+    }
+}
+
+const WORKFLOWS: [(&str, &str); 3] = [("alpha", "Alpha"), ("beta", "Beta"), ("gamma", "Gamma")];
+const MODES: [(&str, &str); 3] = [("balanced", "Balanced"), ("swarm", "Swarm"), ("none", "Solo")];
+
+/// A conversation from the prompt (alpha, balanced): what its prompt carries now and what its model was last told.
+#[derive(Clone)]
+struct Told {
+    header: Header,
+    prompt: (&'static str, &'static str),
+    workflow: &'static str,
+    mode: &'static str,
+    /// The prompt was folded since the last accepted turn.
+    folded: bool,
+    read: Vec<String>,
+    path: String,
+}
+
+fn named(table: [(&'static str, &'static str); 3], id: &str) -> (&'static str, &'static str) {
+    table.into_iter().find(|(known, _)| *known == id).expect("known")
+}
+
+impl Told {
+    /// An accepted turn: the model reads the pending notices and they are acknowledged.
+    async fn send(&mut self, table: &Marked) {
+        use crate::session::reminders;
+        const CARRIED: &str = "the one the system prompt carries";
+        let workflow = reminders::workflow_notice(&self.header);
+        let mode = reminders::orchestration_notice(&self.header);
+        let mut spoken = Vec::new();
+        if let Some(notice) = &workflow {
+            let text = &notice.content;
+            self.workflow = WORKFLOWS.iter().find(|(_, name)| text.contains(&format!("runs the {name} workflow"))).expect("a workflow").0;
+            if text.contains(CARRIED) {
+                assert_eq!(self.workflow, self.prompt.0, "{}: {text}", self.path);
+                spoken.extend(text.contains("orchestration mode, ").then_some(self.prompt.1));
+            } else {
+                let still = format!("are still {}'s", named(WORKFLOWS, self.prompt.0).1);
+                assert!(text.contains(&still), "{}: {text}", self.path);
+                spoken.push(MODES.iter().find(|(id, _)| text.contains(&format!("<{id}>"))).expect("a mode").0);
+            }
+            self.read.push(text.clone());
+        }
+        if let Some(notice) = &mode {
+            let text = match &notice.overlay {
+                Some(text) => text.clone(),
+                None => mode_notice_text(&notice.mode, true, &[], &table.orchestration_instructions(&notice.mode).await.expect("instructions")),
+            };
+            let said = MODES.iter().find(|(_, name)| text.contains(&format!("uses the {name} orchestration mode"))).expect("a mode").0;
+            assert!(!text.contains(CARRIED) || said == self.prompt.1, "{}: {text}", self.path);
+            spoken.push(said);
+            self.read.push(text);
+        }
+        assert!(spoken.len() <= 1, "{}: two notices speak of the mode {spoken:?}", self.path);
+        self.mode = spoken.first().copied().unwrap_or(self.mode);
+        self.folded = false;
+        let revisions = crate::session::prompt_notice::Revisions {
+            workflow: workflow.and_then(|notice| notice.revision),
+            orchestration: mode.and_then(|notice| notice.revision),
+            ..Default::default()
+        };
+        if let Some(change) = reminders::acknowledge(&self.header, &revisions, 1) {
+            self.header.extend(change.set);
+            for key in change.unset {
+                self.header.shift_remove(&key);
+            }
+        }
+    }
+
+    /// A compaction or an expired cache: the prompt is built anew from the choice in force (`folded_prompt`).
+    fn fold(&mut self) {
+        for key in ["workflowOverlay", "orchestrationModeOverlay", "workflowOpenedTools"] {
+            self.header.shift_remove(key);
+        }
+        let workflow = self.header["workflow"]["id"].as_str().expect("a workflow");
+        self.prompt = (named(WORKFLOWS, workflow).0, named(MODES, &current_mode(&self.header)).0);
+        self.folded = true;
+    }
+
+    /// What a turn that starts here reads of the warm prefix (`reminder_dropped`, the prompt's workflow and mode).
+    fn assert_warm(&self) {
+        for (overlay, notice) in [("workflowOverlay", "workflowSwitch"), ("orchestrationModeOverlay", "orchestrationModeSwitch")] {
+            if let Some(overlay) = self.header.get(overlay).filter(|_| !self.header.contains_key(notice)) {
+                let content = overlay["content"].as_str().expect("content");
+                assert!(self.read.iter().any(|text| text == content), "{}: the prefix is rebuilt for {content}", self.path);
+            }
+        }
+        assert_eq!(prompt_mode(&self.header), self.prompt.1, "{}", self.path);
+        let prompt = self.header.get("workflowOverlay").map_or(&self.header["workflow"], |overlay| &overlay["prompt"]);
+        assert_eq!(prompt["id"], self.prompt.0, "{}", self.path);
+    }
+
+    /// Nothing is pending where the model holds what is in force; a folded prompt alone can have it told again.
+    fn assert_pending(&self) {
+        let force = (self.header["workflow"]["id"].as_str().unwrap_or("alpha"), current_mode(&self.header));
+        let pending = self.header.contains_key("workflowSwitch") || self.header.contains_key("orchestrationModeSwitch");
+        if (self.workflow, self.mode.to_owned()) != force {
+            assert!(pending, "{}", self.path);
+        } else if !self.folded && self.prompt == ("alpha", "balanced") {
+            assert!(!pending, "{}", self.path);
+        }
+    }
+
+    /// Everything that can steer what follows, so that runs ending alike are walked once.
+    fn state(&self) -> String {
+        let mut header = self.header.clone();
+        header.shift_remove("updatedAt");
+        for key in ["workflowSwitch", "orchestrationModeSwitch"] {
+            if let Some(pending) = header.get_mut(key).and_then(Value::as_object_mut) {
+                pending.shift_remove("revision");
+            }
+        }
+        format!("{header:?}{:?}{}{}{}", self.prompt, self.workflow, self.mode, self.folded)
+    }
+}
+
+#[tokio::test]
+async fn every_run_of_five_switches_leaves_the_model_told_what_is_in_force() {
+    let table = Marked(Table::of(&inline_golden()));
+    let facts = Facts { now: 1, in_flight: false, conversation: true };
+    let header = header_of(&json!({ "promptIdentity": { "v": 1 }, "workflow": { "id": "alpha", "name": "Alpha" }, "orchestrationMode": "balanced" }));
+    let start = Told { header, prompt: ("alpha", "balanced"), workflow: "alpha", mode: "balanced", folded: false, read: Vec::new(), path: String::new() };
+    let mut seen = std::collections::HashSet::new();
+    let mut runs = vec![start];
+    for _ in 0..5 {
+        for run in std::mem::take(&mut runs) {
+            for (choice, (id, _)) in WORKFLOWS.iter().chain(MODES.iter()).enumerate() {
+                let mut next = run.clone();
+                next.path = format!("{} {id}", run.path);
+                let switched = if choice < WORKFLOWS.len() {
+                    switch_workflow(&mut next.header, &facts, &table, id).await
+                } else {
+                    switch_mode(&mut next.header, &facts, &table, id).await
+                };
+                switched.expect("switched");
+                next.assert_warm();
+                next.assert_pending();
+                let mut folded = next.clone();
+                folded.path.push_str(" fold");
+                folded.fold();
+                folded.assert_warm();
+                for mut run in [next, folded] {
+                    let mut sent = run.clone();
+                    sent.path.push_str(" send");
+                    sent.send(&table).await;
+                    sent.assert_warm();
+                    sent.assert_pending();
+                    assert!(!sent.header.contains_key("workflowSwitch") && !sent.header.contains_key("orchestrationModeSwitch"), "{}", sent.path);
+                    for run in [&mut run, &mut sent] {
+                        if seen.insert(run.state()) {
+                            runs.push(run.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 // ---- the context switch ---------------------------------------------------------------------------
 
 /// The context cache, recording its call.
@@ -97,6 +279,7 @@ fn inline_golden() -> Value {
         "workflows": {
             "alpha": workflow("alpha", "Alpha", json!([]), "ORCH alpha", "AGENTS alpha", true),
             "beta": workflow("beta", "Beta", json!(["shell"]), "", "", true),
+            "gamma": workflow("gamma", "Gamma", json!([]), "", "", true),
         },
         "standalone": [],
         "instructions": { "none": "# Orchestration Mode: Solo", "focused": "# Orchestration Mode: Focused", "balanced": "# Orchestration Mode: Balanced", "swarm": "# Orchestration Mode: Swarm" },
@@ -131,10 +314,10 @@ async fn an_idle_conversation_takes_the_switch_now_and_keeps_its_boundary() {
     assert_eq!(stored["workflow"], beta);
     assert_eq!(stored["workflowOverlay"]["prompt"]["id"], "alpha", "the prompt still carries alpha, so the choice is an overlay");
     assert_eq!(stored["workflowOverlay"]["deniedTools"], json!(["shell"]));
-    assert_eq!(
-        stored["workflowSwitch"],
-        json!({ "version": 1, "revision": 1, "from": { "id": "alpha", "name": "Alpha" }, "to": { "id": "beta", "name": "Beta" } })
-    );
+    let mut pending = stored["workflowSwitch"].clone();
+    let told = pending.as_object_mut().and_then(|pending| pending.shift_remove("told")).expect("what the model holds");
+    assert_eq!((told["workflow"]["id"].as_str(), told["mode"].as_str()), (Some("alpha"), Some("balanced")));
+    assert_eq!(pending, json!({ "version": 1, "revision": 1, "from": { "id": "alpha", "name": "Alpha" }, "to": { "id": "beta", "name": "Beta" } }));
     let anchor = world.anchor("sess_a").await;
     assert_eq!(anchor["meta"]["workflowSwitches"], json!([switch]));
 
@@ -154,7 +337,9 @@ async fn an_idle_conversation_takes_the_switch_now_and_keeps_its_boundary() {
     assert_eq!(mode["mode"], "none");
     assert_eq!(mode["orchestrationModeSwitch"]["from"], "balanced");
     let stored = world.stored("sess_a").await;
-    assert_eq!(stored["orchestrationModeOverlay"]["prompt"], "balanced");
+    assert_eq!(stored["workflowOverlay"]["orchestrationMode"], "none", "beta's notice is still unsent, so it carries the mode");
+    assert_eq!(prompt_mode(&stored), "balanced");
+    assert!(!stored.contains_key("orchestrationModeSwitch"));
     assert_eq!(world.anchor("sess_a").await["meta"]["orchestrationModeSwitches"][0]["to"], "none");
 
     // Each switch republishes the thread's workflow state (`publishRoute()`): the session's workflow and mode, none pending.

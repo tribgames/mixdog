@@ -41,6 +41,7 @@ mod view;
 
 pub use edit::EditTool;
 pub use edit::WriteTool;
+pub use edit_lines::READ_NOTE as READ_LINE_NOTE;
 pub use list::ListTool;
 pub use patch::ApplyPatchTool;
 pub use patch_review::check_edit_syntax_on_durability;

@@ -9,8 +9,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_agent::compact::blob_reads::turn_cancel;
 use mixdog_core_api::domain::tool::ToolIo;
+use mixdog_core_config::config::harness::COMMON_PROJECT_ID;
 use mixdog_core_prompt::prompt::compose::ProfileSkip;
 use mixdog_core_prompt::prompt::notice::OwnedSections;
+use mixdog_core_prompt::prompt::notice::held_files;
 use mixdog_core_prompt::prompt::real_sources::RealSources;
 use mixdog_core_prompt::prompt::real_sources::SourceWants;
 use mixdog_core_session::session::UserCwd;
@@ -60,6 +62,9 @@ pub struct RebuildRequest {
     pub project: Option<String>,
     /// A harness preview's composition, which must not move the shared startup observations.
     pub preview: bool,
+    /// The thread has sent nothing yet: [`PromptRebuild::sections`] follow every rule its prompt is composed from
+    /// (`OwnedSections::base_revision`), not only what a conversation is told of.
+    pub empty: bool,
 }
 
 /// Composes a thread's prompt from the settings as they stand.
@@ -239,7 +244,9 @@ impl ComposedPrompt {
             if source.is_empty() {
                 None
             } else {
-                mixdog_services::memory::project::resolve_project_scope(self.io.durability, Some(source), None).await.ok().flatten()
+                // A folder of no project is told so: the composition would walk its parents for the marker again.
+                let found = mixdog_services::memory::project::resolve_project_scope(self.io.durability, Some(source), None).await;
+                found.ok().map(|project| project.unwrap_or_else(|| COMMON_PROJECT_ID.to_owned()))
             }
         };
         let mut omit = request.denied.clone();
@@ -282,6 +289,7 @@ impl ComposedPrompt {
 impl PromptRebuild for ComposedPrompt {
     async fn rebuild(&self, request: RebuildRequest) -> Result<SessionPrompt, String> {
         let observed = self.observations(&request);
+        let held = held_files(&request.header);
         let (owned, workflow_name) = self.prepare_owned(request).await?;
         let reads = {
             let owned = owned.clone();
@@ -296,7 +304,7 @@ impl PromptRebuild for ComposedPrompt {
             prompt.profile_revision = profile_revision;
             prompt
         });
-        let job: ComposeJob<SessionPrompt> = ComposeJob { wants, reads, assemble };
+        let job: ComposeJob<SessionPrompt> = ComposeJob { wants, reads, assemble, held };
         let mut composed = compose(&self.io, &self.probes, &observed, self.facts.clone(), &turn_cancel(), job).await?;
         composed.sections.workflow_name = workflow_name;
         Ok(composed)
@@ -304,14 +312,16 @@ impl PromptRebuild for ComposedPrompt {
 
     async fn sections(&self, request: &RebuildRequest) -> Result<Option<OwnedSections>, String> {
         let observed = self.observations(request);
+        let base = request.empty;
         let (owned, workflow_name) = self.prepare_owned(request.clone()).await?;
         let reads = {
             let owned = owned.clone();
-            Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_sections_files(&owned.input(), &paths))
+            Arc::new(move |paths: PromptPaths<'_>| read_session_prompt_sections_files(&owned.input(), &paths, base))
         };
-        let wants = session_prompt_sections_wants(&owned.input());
-        let assemble = Arc::new(move |paths: PromptPaths<'_>, sources: &RealSources<'_>| compose_session_prompt_sections(&owned.input(), &paths, sources));
-        let job: ComposeJob<OwnedSections> = ComposeJob { wants, reads, assemble };
+        let wants = session_prompt_sections_wants(&owned.input(), base);
+        let assemble =
+            Arc::new(move |paths: PromptPaths<'_>, sources: &RealSources<'_>| compose_session_prompt_sections(&owned.input(), &paths, sources, base));
+        let job: ComposeJob<OwnedSections> = ComposeJob { wants, reads, assemble, held: held_files(&request.header) };
         let mut sections = compose(&self.io, &self.probes, &observed, self.facts.clone(), &turn_cancel(), job).await?;
         sections.workflow_name = workflow_name;
         Ok(Some(sections))
@@ -404,6 +414,7 @@ pub(crate) mod tests {
             git_context: false,
             project: None,
             preview: false,
+            empty: false,
         }
     }
 

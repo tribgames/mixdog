@@ -172,6 +172,7 @@ impl HostRuntime for LiveHostRuntime {
                     mixdog_core::run_host::prompt_session::workspace_prompt_context(&facts, &cwd_owned, Some(&mode), sources)
                 },
             ),
+            held: mixdog_core_prompt::prompt::notice::held_files(&header),
         };
         let cancel = mixdog_agent::compact::blob_reads::turn_cancel();
         let prompt = mixdog_core::run_host::prewarm::compose(&self.prompt_io, &self.probes, &self.observed, self.facts.clone(), &cancel, job)

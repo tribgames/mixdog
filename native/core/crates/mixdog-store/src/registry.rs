@@ -413,17 +413,23 @@ fn try_marker<L: WriteLane>(lane: &InLane<L>, abs: &str, name: &str) -> io::Resu
         return Ok(());
     }
     let bytes = format!("{value}\n");
-    if present {
-        write_file(lane, &marker, bytes.as_bytes(), &Opts::default()).map(drop).map_err(state_error_plain)
-    } else {
-        // Created only if still missing: a concurrent creator's marker wins.
-        fs::create_dir_all(marker.parent().unwrap_or(dir))?;
-        match fs::OpenOptions::new().write(true).create_new(true).open(&marker) {
-            Ok(mut file) => io::Write::write_all(&mut file, bytes.as_bytes()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(()),
-            Err(e) => Err(e),
-        }
+    let write =
+        |create_only| write_file(lane, &marker, bytes.as_bytes(), &Opts { mode: 0o644, create_only, ..Opts::default() }).map(drop).map_err(state_error_plain);
+    // Created only if still missing: a concurrent creator's marker wins.
+    match write(!present) {
+        Err(error) if !present && links_unsupported(&error) => write(false),
+        written => written,
     }
+}
+
+/// Whether `error` says that the drive makes no hard links, which `create_only` publishes by.
+fn links_unsupported(error: &io::Error) -> bool {
+    // Linux answers EPERM for a file system without them (exFAT, FAT).
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::EPERM) {
+        return true;
+    }
+    crate::named_copies::is_unsupported(error)
 }
 
 #[cfg(test)]
@@ -454,6 +460,31 @@ mod tests {
 
     fn names(entries: &[ProjectEntry]) -> Vec<&str> {
         entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    /// Writers racing for a missing marker all read one id once their own write returned.
+    #[test]
+    fn the_first_marker_of_a_race_stands() {
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let start = std::sync::Barrier::new(4);
+            let read: Vec<String> = std::thread::scope(|scope| {
+                let racers: Vec<_> = (0..4)
+                    .map(|id| {
+                        let (start, abs) = (&start, dir.path().to_string_lossy().into_owned());
+                        scope.spawn(move || {
+                            start.wait();
+                            on_lane(move |lane| {
+                                ensure_project_id_marker(lane, &abs, &format!("id-{id}"));
+                                fs::read_to_string(Path::new(&abs).join(".mixdog/project.id")).unwrap_or_default()
+                            })
+                        })
+                    })
+                    .collect();
+                racers.into_iter().map(|racer| racer.join().unwrap()).collect()
+            });
+            assert!(!read[0].is_empty() && read.iter().all(|id| *id == read[0]), "{read:?}");
+        }
     }
 
     #[test]

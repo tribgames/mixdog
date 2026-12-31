@@ -1,9 +1,12 @@
 use mixdog_core_session::session::prompt_notice::Revisions;
+use mixdog_core_session::session::reminders;
+use mixdog_core_session::session::thread_switches::mode_notice_text;
 use mixdog_store::schema::record::Header;
 use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use super::deferred;
 use super::listing;
 use super::listing::AgentEntry;
 
@@ -49,11 +52,41 @@ fn stripped(content: &Value, role: Option<&Value>, context: Option<&Value>) -> O
     }
 }
 
+/// The staged reminders the message's suffix already says as they stand now: the retry tells them, so it acknowledges
+/// them. One staged or reworded since is not in it and stays pending.
+fn told_reminders(message: &Value, header: &Header, mode_instructions: Option<&str>) -> Revisions {
+    // A bare or trimmed prompt may still record the context it no longer carries.
+    let context = message.pointer("/meta/runtimeUserContext");
+    if message.get("content").and_then(|content| stripped(content, message.get("role"), context)).is_none() {
+        return Revisions::default();
+    }
+    let suffix = message.pointer("/meta/runtimeUserContext/suffix").and_then(Value::as_str).unwrap_or_default();
+    let staged = |notice: Option<reminders::Notice>| notice.filter(|notice| suffix.contains(&notice.content)).and_then(|notice| notice.revision);
+    let orchestration = reminders::orchestration_notice(header).and_then(|mode| {
+        let content = mode.overlay.or_else(|| mode_instructions.map(|instructions| mode_notice_text(&mode.mode, true, &[], instructions)))?;
+        mode.revision.filter(|_| suffix.contains(&content))
+    });
+    Revisions {
+        settings: message.pointer("/meta/promptSettingsNoticeRevision").filter(|revision| truthy(revision)).and_then(Value::as_i64),
+        workflow: staged(reminders::workflow_notice(header)),
+        orchestration,
+        workspace: staged(reminders::workspace_notice(header)),
+        setup: staged(reminders::setup_notice(header)),
+        deferred: deferred::notice(header).filter(|delta| suffix.contains(&delta.content)).map(|delta| delta.revision),
+    }
+}
+
 /// `withAgentListingNotice(session, index, message, current)`, and the revisions the retried turn acknowledges (the
-/// settings notice the message carried). `prior` is the history before the message; `current` the agents enabled now.
-pub fn resubmit(message: &Value, header: &Header, prior: &[Value], current: Option<&[AgentEntry]>) -> Result<(Value, Revisions), String> {
-    let settings = message.pointer("/meta/promptSettingsNoticeRevision").filter(|revision| truthy(revision)).and_then(Value::as_i64);
-    let revisions = Revisions { settings, ..Revisions::default() };
+/// reminders the message carried). `prior` is the history before the message; `current` the agents enabled now;
+/// `mode_instructions` as in [`super::Facts`].
+pub fn resubmit(
+    message: &Value,
+    header: &Header,
+    prior: &[Value],
+    current: Option<&[AgentEntry]>,
+    mode_instructions: Option<&str>,
+) -> Result<(Value, Revisions), String> {
+    let revisions = told_reminders(message, header, mode_instructions);
     // The conversation as it stands, the message included: what it was told counts.
     let mut held = prior.to_vec();
     held.push(message.clone());

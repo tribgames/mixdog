@@ -1,6 +1,7 @@
 //! The file reads of a prompt composition. [`LiveFiles`] reads the disk; [`FileReads`] reads it inside an
 //! io-interactive lane job and keeps every answer; the [`FileSnapshot`] it becomes answers from what was kept, so the
-//! composition itself runs on a compute lane and reads nothing.
+//! composition itself runs on a compute lane and reads nothing. A file that is there but cannot serve answers with what
+//! the conversation holds of it ([`HeldFiles`]): only one that is gone or empty is a deletion.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "LiveFiles is the composition's one disk reader; it runs in a lane job")]
 
 use std::cell::RefCell;
@@ -12,6 +13,7 @@ use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 
+use mixdog_core_config::config::harness::decode_file;
 use mixdog_js::js_trim;
 use mixdog_rt::InLane;
 use mixdog_rt::InteractiveIo;
@@ -143,6 +145,19 @@ fn instruction_head(path: &Path, root: Option<&Path>) -> std::io::Result<Instruc
     Ok(InstructionHead::Bytes(head))
 }
 
+/// The text a conversation knows of each file its prompt settings name, by path.
+pub type HeldFiles = HashMap<String, String>;
+
+/// Whether `bytes` are a file its user left empty; NUL bytes are what a crash leaves.
+fn emptied(bytes: &[u8]) -> bool {
+    bytes.iter().all(u8::is_ascii_whitespace)
+}
+
+/// Whether `error` says that nothing is at the path.
+fn missing(error: &std::io::Error) -> bool {
+    matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+}
+
 #[derive(Debug, Default)]
 struct Kept {
     read: HashMap<PathBuf, Option<Vec<u8>>>,
@@ -156,11 +171,53 @@ struct Kept {
 pub struct FileReads<'a> {
     _lane: &'a InLane<InteractiveIo>,
     kept: RefCell<Kept>,
+    held: HeldFiles,
 }
 
 impl<'a> FileReads<'a> {
     pub fn new(lane: &'a InLane<InteractiveIo>) -> Self {
-        Self { _lane: lane, kept: RefCell::new(Kept::default()) }
+        Self::over(lane, HeldFiles::new())
+    }
+
+    /// Reads for a conversation that holds `held`.
+    pub fn over(lane: &'a InLane<InteractiveIo>, held: HeldFiles) -> Self {
+        Self { _lane: lane, kept: RefCell::new(Kept::default()), held }
+    }
+
+    fn held(&self, path: &Path) -> Option<Vec<u8>> {
+        self.held.get(path.to_string_lossy().as_ref()).map(|text| text.clone().into_bytes())
+    }
+
+    fn read_or_held(&self, path: &Path) -> Option<Vec<u8>> {
+        match fs::read(path) {
+            Ok(bytes) if emptied(&bytes) || decode_file(&bytes).is_ok() => Some(bytes),
+            Ok(bytes) => self.held(path).or(Some(bytes)),
+            Err(error) if missing(&error) => None,
+            Err(_) => self.held(path),
+        }
+    }
+
+    fn entries_or_held(&self, dir: &Path) -> Option<Vec<Entry>> {
+        if let Some(entries) = LiveFiles.entries(dir) {
+            return Some(entries);
+        }
+        if fs::metadata(dir).is_err_and(|error| missing(&error)) {
+            return None;
+        }
+        let paths = self.held.keys().map(Path::new).filter(|path| path.parent() == Some(dir));
+        let names: Vec<Entry> =
+            paths.filter_map(|path| Some(Entry { name: path.file_name()?.to_owned(), kind: Some(EntryKind { dir: false, file: true }) })).collect();
+        (!names.is_empty()).then_some(names)
+    }
+
+    fn head_or_held(&self, path: &Path, root: Option<&Path>) -> InstructionHead {
+        let head = LiveFiles.instruction_head(path, root);
+        let lost = match &head {
+            InstructionHead::Bytes(bytes) => !emptied(bytes) && decode_file(bytes) == Err("empty"),
+            InstructionHead::Failed { kind, .. } => !missing(&std::io::Error::from(*kind)),
+            InstructionHead::NotAFile | InstructionHead::Outside => false,
+        };
+        self.held(path).filter(|_| lost).map_or(head, InstructionHead::Bytes)
     }
 
     /// What was read, owned.
@@ -175,15 +232,15 @@ fn keep<K: Eq + Hash, V: Clone>(map: &mut HashMap<K, V>, key: K, read: impl FnOn
 
 impl PromptFiles for FileReads<'_> {
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
-        keep(&mut self.kept.borrow_mut().read, path.to_path_buf(), || LiveFiles.read(path))
+        keep(&mut self.kept.borrow_mut().read, path.to_path_buf(), || self.read_or_held(path))
     }
 
     fn exists(&self, path: &Path) -> bool {
-        keep(&mut self.kept.borrow_mut().exists, path.to_path_buf(), || LiveFiles.exists(path))
+        keep(&mut self.kept.borrow_mut().exists, path.to_path_buf(), || path.try_exists().unwrap_or_else(|_| self.held(path).is_some()))
     }
 
     fn entries(&self, dir: &Path) -> Option<Vec<Entry>> {
-        keep(&mut self.kept.borrow_mut().entries, dir.to_path_buf(), || LiveFiles.entries(dir))
+        keep(&mut self.kept.borrow_mut().entries, dir.to_path_buf(), || self.entries_or_held(dir))
     }
 
     fn repository_root(&self, start: &str) -> RepositoryRoot {
@@ -191,7 +248,7 @@ impl PromptFiles for FileReads<'_> {
     }
 
     fn instruction_head(&self, path: &Path, root: Option<&Path>) -> InstructionHead {
-        keep(&mut self.kept.borrow_mut().heads, (path.to_path_buf(), root.map(Path::to_path_buf)), || LiveFiles.instruction_head(path, root))
+        keep(&mut self.kept.borrow_mut().heads, (path.to_path_buf(), root.map(Path::to_path_buf)), || self.head_or_held(path, root))
     }
 }
 

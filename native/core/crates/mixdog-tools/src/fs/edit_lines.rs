@@ -21,7 +21,7 @@ use super::view::locate;
 /// What `edit`'s description adds while the line-edit setting is on.
 const EDIT_NOTE: &str = " By lines: edits=[{lines:[first,last]|before:n|after:n, text}], inclusive numbers of whole rows shown by read, grep, code_graph bodies or edit in an earlier response; pass view for [path#TAG]. Text replaces those lines (\"\" deletes).";
 /// What `read`'s description adds while the line-edit setting is on.
-const READ_NOTE: &str = " `[path#TAG]` names the view edit takes line numbers from.";
+pub const READ_NOTE: &str = " `[path#TAG]` names the view edit takes line numbers from.";
 
 /// `edit`'s definition while the line-edit setting is on.
 pub(super) fn edit_line_spec(base: &ToolSpec) -> ToolSpec {

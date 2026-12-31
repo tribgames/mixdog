@@ -12,6 +12,11 @@ pub trait PromptSources {
     /// `agentModeIdentityLine(agent)`: `You are <name>…`.
     fn agent_mode_identity_line(&self, agent: &str) -> String;
 
+    /// The role and persona files a bot's prompt carries, as the `agentProfile` settings section (`notice::render_files`).
+    fn agent_profile_files(&self, _agent: &str) -> String {
+        String::new()
+    }
+
     /// `process.platform === 'win32' ? 'PowerShell' : 'Bash'`.
     fn shell_name(&self) -> &'static str;
     /// `sessionScratchDir(sessionId)`, the session's scratch directory.

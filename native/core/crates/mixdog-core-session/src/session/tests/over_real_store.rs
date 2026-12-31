@@ -538,6 +538,97 @@ async fn a_fork_keeps_the_skill_grants_of_the_turns_it_holds() {
     assert_eq!(invoked(&source.cell.header.load()), ["deploy", "ship", "publish"], "the source keeps its own");
 }
 
+fn settings_record(skills: &str) -> Value {
+    mixdog_core_prompt::prompt::notice::OwnedSections { skills: skills.into(), ..Default::default() }.record()
+}
+
+/// A conversation told of a changed skill list, of a move and of an MCP server's instructions, whose prompt presents none.
+async fn told_of_changes(source: &SessionHandle) {
+    let slices = |cwd: &str| json!({ "cwd": cwd, "environmentContext": "- facts", "coreMemoryContext": "", "instructionFilesContext": "" });
+    let set = json!({
+        "cwd": "/repo/b", "bp3EnvSplit": true, "bp3EnvironmentContext": "- facts", "promptEnv": "# Session\nCwd: /repo/a\n\n---\n\n- facts",
+        "promptSettings": settings_record("- tidy: x"), "promptSettingsTold": settings_record("- tidy: x\n- docx: y"),
+        "workspaceReroot": { "version": 1, "revision": 2, "rootCwd": "/repo/a", "seen": slices("/repo/b"), "target": slices("/repo/b") },
+        "mcpInstructionsAnnounced": ["srv"], "mcpInstructionHashes": { "srv": "h" },
+    });
+    let patch = CoreRequest {
+        method: Method("thread/header/patch"),
+        params: json!({ "threadId": source.id, "set": set, "unset": ["desktopSession"] }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    source.request(patch).await.expect("the header");
+}
+
+/// What the next turn of `header` tells of the skills and of the folder.
+fn told_next(header: &mixdog_store::schema::record::Header, skills: &str) -> (String, String) {
+    use mixdog_core_prompt::prompt::notice::{OwnedSections, snapshot_pending, stage_prompt_settings_notice};
+    let mut header = header.clone();
+    stage_prompt_settings_notice(&mut header, &OwnedSections { skills: skills.into(), ..Default::default() }, 1);
+    let folder = super::super::reminders::workspace_notice(&header).map(|notice| notice.content).unwrap_or_default();
+    (snapshot_pending(&header).map(|(_, content)| content).unwrap_or_default(), folder)
+}
+
+/// A cut takes the notices of the turns it removes with them: what they told is told again, also where the setting went
+/// back to what the prompt presents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_cut_took_away_is_told_again() {
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data.path()).await));
+    let source = start_thread(&directory).await;
+    rig.set_script(answers());
+    echoed(&source, "one").await;
+    echoed(&source, "two").await;
+    told_of_changes(&source).await;
+    let now = "- tidy: x\n- docx: y";
+    assert_eq!(told_next(&source.cell.header.load(), now), (String::new(), String::new()), "all of it was told");
+
+    let through = json!({ "throughPosition": position_of(&source, "assistant", 0).await });
+    let fork = fork_of(&directory, &source, "op-cut", through).await;
+    let item = source.view_items()[2].id().clone();
+    source.request(request("thread/rewind", json!({ "threadId": source.id, "opId": "op-rw", "itemId": item }), "op-rw")).await.expect("rewind");
+    for (case, header) in [("fork", fork.cell.header.load_full()), ("rewind", source.cell.header.load_full())] {
+        let (settings, folder) = told_next(&header, now);
+        assert!(settings.contains("Added: docx"), "{case}: {settings:?}");
+        assert!(folder.contains("The working folder is now /repo/b"), "{case}: {folder:?}");
+        assert!(told_next(&header, "- tidy: x").0.contains("# Skills"), "{case}: the kept part may still tell the old list");
+        for key in ["mcpInstructionsAnnounced", "mcpInstructionHashes"] {
+            assert!(!header.contains_key(key), "{case}: {key}: the server's instructions come again");
+        }
+    }
+}
+
+/// A warm fork of a conversation in a worktree starts in the project folder: its prompt still names the worktree, so its
+/// model is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_warm_fork_out_of_a_worktree_is_told_its_folder() {
+    let data = tempfile::tempdir().expect("data dir");
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps_on(real_store(data.path()).await));
+    let source = start_thread(&directory).await;
+    rig.set_script(answers());
+    echoed(&source, "one").await;
+    let mut workspace = super::super::worktree::Workspace::project("/repo", "/repo/.wt/feat");
+    (workspace.worktree_id, workspace.repo_common_dir, workspace.branch) = (Some("w1".into()), Some("/repo/.git".into()), Some("feat".into()));
+    let workspace = workspace.to_value();
+    let set = json!({
+        "cwd": "/repo/.wt/feat", "bp3EnvSplit": true, "bp3EnvironmentContext": "- facts", "promptEnv": "# Session\nCwd: /repo/.wt/feat\n\n---\n\n- facts",
+        "workspace": workspace, "lastProviderSendAt": 1,
+    });
+    let patch = CoreRequest {
+        method: Method("thread/header/patch"),
+        params: json!({ "threadId": source.id, "set": set, "unset": ["desktopSession"] }),
+        op: None,
+        ctx: CallContext::internal("test"),
+    };
+    source.request(patch).await.expect("the header");
+    let fork = fork_of(&directory, &source, "op-wt", through_last(&source).await).await;
+    let header = fork.cell.header.load_full();
+    assert_eq!(header["cwd"], "/repo");
+    assert!(told_next(&header, "").1.contains("The working folder is now /repo."), "{:?}", header.get("workspaceReroot"));
+}
+
 /// Holds each composition of an empty thread's surface while the gate is shut, and tells which thread one is reached for.
 struct HeldSurface(tokio::sync::watch::Receiver<bool>, tokio::sync::mpsc::UnboundedSender<ThreadId>);
 

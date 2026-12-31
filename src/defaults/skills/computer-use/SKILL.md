@@ -25,7 +25,7 @@ wins.
 - **Tool before screen.** Before the first `computer` call, check the
   available tools for the target app or service, including deferred
   `mcp__<server>__*` tools that are listed by name only. When one covers the
-  step, load its schema (`load_tool`) and use it. A user naming an app or its
+  step, load its schema and use it. A user naming an app or its
   window (Unity Editor, a database client, a design tool) does not make the
   work GUI-only; only the steps that tool cannot do move to the screen.
 - The user's own Chrome/Edge/Firefox window that they are viewing or hand over,
@@ -43,7 +43,7 @@ wins.
   Browser Use pages).
 - Use the screen when a UI itself is the subject: checking a desktop app's GUI
   after a change, a GUI-only bug, UI-only settings, a cross-app flow.
-- Service CLIs and deterministic file, process, or config work → `shell`/`edit`;
+- Service CLIs and deterministic file, process, or config work → `shell` or the file edit tool;
   Word, Excel, PowerPoint, and PDF files → `office` even when the app is named,
   unless its own UI is the subject. URL reading and research use
   `web_fetch`/`web_search` when no particular window is required.
@@ -226,7 +226,7 @@ aimed at that step alone). Never type a password or such a code with
 
 An e-mailed one-time code is the exception when Mixdog started the sign-up or
 sign-in and a connected mailbox tool can read it (for example deferred
-`mcp__gmail__*`; load its schema with `load_tool`). Do not hand it to the user:
+`mcp__gmail__*`; load its schema first). Do not hand it to the user:
 search the site's domain (`from:<domain> newer_than:1d`), read the newest mail
 dated after the flow started, then `type` the code with the first code box's
 `ref` and `delivery: "foreground"` (real keystrokes fill every box of a

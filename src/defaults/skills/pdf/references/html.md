@@ -33,7 +33,7 @@ Load the `pptx` skill and follow it as written for the brief (its §3 and `refer
 
 - Returns `session`, `pageCount`, `printableArea` (CSS px), `warnings`, `facts` (flowing, §4), `htmlSource`, and unless `render:false` the rendered pages with `render.reviewToken`; designed pages add what §2 lists.
 - Refusals land nothing; the target and any session on it stay as they were. `html_failed` — the browser could not run or the contract broke (the error names it, e.g. the missing `@page` size). `layout_gate` — `findings`, each with its `code`, the `element` (tag, class, first words), and the measure: `remote_image`, `image_missing`, `overflow_x`.
-- Re-authoring the same path replaces the file and the session holding it; an existing file this runtime does not hold needs `overwrite:true`. The HTML is kept as `<file>.pdf.mixdog-source.html`. **Default — fix by editing that file**: change the lines that need it with the edit tool, then `author path:<file.pdf>` with no `script` re-authors from it (no `overwrite` needed); send the whole document again only when most of it changes.
+- Re-authoring the same path replaces the file and the session holding it; an existing file this runtime does not hold needs `overwrite:true`. The HTML is kept as `<file>.pdf.mixdog-source.html`. **Default — fix by editing that file**: change the lines that need it with the file edit tool, then `author path:<file.pdf>` with no `script` re-authors from it (no `overwrite` needed); send the whole document again only when most of it changes.
 - `<title>` becomes the PDF title; `properties` overrides it and sets author, subject, keywords.
 
 ## 4. Flowing text: document contract

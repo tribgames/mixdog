@@ -241,8 +241,14 @@ impl SessionHandle {
             {
                 header.insert(PREFIX_SENT_AT.into(), sent.clone());
             }
-            if let Some(change) = (prompt.is_some() || !left.is_empty()).then(|| retell_tool_list(&header)).flatten() {
-                mixdog_store::header_patch::apply(&mut header, &change);
+            if let Some(reroot) = super::super::worktree::heir_reroot(&source, &header) {
+                header.insert("workspaceReroot".into(), reroot);
+            }
+            if prompt.is_some() || !left.is_empty() {
+                let changes: Vec<_> = retell_tool_list(&header).into_iter().chain(super::super::reminders::retell(&header)).collect();
+                for change in changes {
+                    mixdog_store::header_patch::apply(&mut header, &change);
+                }
             }
         }
         // Forked ahead of the first prompt it is a new conversation, which that prompt names.

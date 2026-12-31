@@ -9,9 +9,9 @@ use serde_json::Value;
 use super::rules::{KEY_VALUE, QUOTE_EDGES, file_names, read_optional, split_lines, strip_frontmatter};
 use mixdog_core_config::config::PROFILE_EXPERIENCE_LEVELS;
 use mixdog_core_config::config::PROFILE_LANGUAGES;
+use mixdog_core_config::config::harness::decode_file;
 use mixdog_core_config::config::normalize_profile;
 use mixdog_core_config::config::output_style::style_slug;
-use mixdog_core_domains::domains::instructions::decode_file;
 
 const DEFAULT_OUTPUT_STYLE_ID: &str = "simple";
 const OUTPUT_STYLE_ORDER: [&str; 4] = ["detailed", "simple", "minimal", "extreme-minimal"];

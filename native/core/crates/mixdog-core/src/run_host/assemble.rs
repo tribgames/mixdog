@@ -593,10 +593,7 @@ struct RequestSource<'a> {
 /// transcript repair of the loop's request boundary (a tool call the interrupted turn never answered
 /// gets its stub, a stray result is dropped) applied to this local copy only; nothing is persisted.
 fn rebuilt_messages(header: &Header, rows: &[Value]) -> Option<Vec<mixdog_agent::message::AgentMessage>> {
-    let mut messages = super::factory::system_messages(header);
-    for body in rows {
-        messages.push(super::message_row::message_of(body).ok()?);
-    }
+    let mut messages = super::factory::session_messages(header, rows).ok()?;
     mixdog_agent::repair::repair_before_send(&mut messages);
     Some(messages)
 }
@@ -606,6 +603,15 @@ mod rebuilt_tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_stored_leading_system_row_is_not_sent_beside_the_headers_prompt() {
+        let header = json!({ "promptBlocks": {} }).as_object().unwrap().clone();
+        let rows = vec![json!({ "role": "system", "content": "OLD PROMPT" }), json!({ "role": "user", "content": "go" })];
+        let messages = rebuilt_messages(&header, &rows).unwrap();
+        assert!(!messages.iter().any(|message| message.text() == "OLD PROMPT"));
+        assert_eq!(messages.last().unwrap().text(), "go");
+    }
 
     #[test]
     fn a_dangling_tool_call_is_answered_with_the_missing_stub_in_the_rebuilt_request() {

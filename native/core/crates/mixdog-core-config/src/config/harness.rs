@@ -240,6 +240,24 @@ impl HarnessMeta {
     }
 }
 
+/// The most an instruction file (a rule, a project's instructions, an agent's text) may hold.
+pub const FILE_MAX_BYTES: usize = 256 * 1024;
+
+/// `decodeInstructionFile`: the text, or why the bytes cannot serve.
+pub fn decode_file(bytes: &[u8]) -> Result<String, &'static str> {
+    if bytes.len() > FILE_MAX_BYTES {
+        return Err("too-large");
+    }
+    if holds_no_data(bytes) {
+        return Err("empty");
+    }
+    if bytes.contains(&0) {
+        return Err("not-text");
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| "not-text")?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text).to_owned())
+}
+
 /// Parses `harness.json` bytes, returning defaults on empty or unreadable input.
 pub fn parse_harness_meta(bytes: &[u8]) -> HarnessMeta {
     parse_harness_meta_strict(bytes).unwrap_or_default()

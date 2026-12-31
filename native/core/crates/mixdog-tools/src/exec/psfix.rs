@@ -19,8 +19,8 @@ const UNIX_EQUIVALENTS: [(&str, &str); 7] = [
     ("tail", "Select-Object -Last N"),
     ("wc", "Measure-Object -Line"),
     ("grep", "the grep tool"),
-    ("sed", "the edit tool"),
-    ("awk", "ForEach-Object / the edit tool"),
+    ("sed", "the file edit tool"),
+    ("awk", "ForEach-Object / the file edit tool"),
     ("pgrep", "Get-Process -Name <name>"),
 ];
 
