@@ -79,6 +79,7 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - Correction du remplacement de texte dans les gros documents ou feuilles de calcul qui prenait plusieurs minutes.
 - Correction des cartes de confirmation d’e-mail qui n’affichaient pas Copie cachée (Cci), et de Maj+clic pour désélectionner une plage dans le nettoyage du stockage qui sélectionnait tout à la place (#722).
 - Correction de la suppression de pages PDF, du remplacement de texte dans Word ou Excel et de l’exportation PDF avec LibreOffice qui pouvaient altérer d’autres contenus ou fichiers (#722).
+- Correction de `mixdog exec` qui restait ouvert jusqu’à une heure après sa réponse lorsqu’un serveur qu’il avait démarré tournait encore ; il se termine désormais aussitôt tout en laissant le serveur actif.
 
 ## v1.5.10 - 2026-12-28
 

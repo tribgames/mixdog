@@ -78,6 +78,7 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 - Das Ersetzen von Text in großen Dokumenten oder Tabellen dauerte mehrere Minuten.
 - E-Mail-Bestätigungskarten zeigten Blindkopie (Bcc) nicht an, und ein Umschalt-Klick zum Abwählen eines Bereichs in der Speicherbereinigung wählte stattdessen alles aus (#722).
 - Das Löschen von PDF-Seiten, das Ersetzen von Text in Word oder Excel und der PDF-Export mit LibreOffice konnten andere Inhalte oder Dateien verändern (#722).
+- `mixdog exec` blieb nach seiner Antwort bis zu einer Stunde geöffnet, wenn ein von ihm gestarteter Server noch lief; es beendet sich jetzt sofort und lässt den Server weiterlaufen.
 
 ## v1.5.10 - 2026-12-28
 

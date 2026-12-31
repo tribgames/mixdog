@@ -79,6 +79,7 @@ Esta actualización te permite responder con tus propias palabras a cualquier ta
 - Se corrigió que reemplazar texto en documentos u hojas de cálculo grandes tardara varios minutos.
 - Se corrigió que las tarjetas de confirmación de correo no mostraran CCO y que hacer Shift+clic para deseleccionar un rango en la limpieza de Almacenamiento seleccionara todo en su lugar (#722).
 - Se corrigió que eliminar páginas de un PDF, reemplazar texto en Word o Excel y exportar PDF con LibreOffice pudieran alterar otro contenido u otros archivos (#722).
+- Se corrigió que `mixdog exec` permaneciera abierto hasta una hora después de su respuesta cuando un servidor que había iniciado seguía en ejecución; ahora termina de inmediato y deja el servidor funcionando.
 
 ## v1.5.10 - 2026-12-28
 

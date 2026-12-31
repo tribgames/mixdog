@@ -78,6 +78,7 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 - Corrigido o problema em que substituir texto em documentos ou planilhas grandes levava vários minutos.
 - Corrigidos os cartões de confirmação de e-mail que não exibiam Cópia oculta (Cco) e o Shift+clique para desmarcar um intervalo na limpeza de Armazenamento que acabava selecionando tudo (#722).
 - Corrigido o problema em que excluir páginas de PDF, substituir texto no Word ou Excel e exportar PDFs com o LibreOffice podiam alterar outros conteúdos ou arquivos (#722).
+- Corrigido o problema em que o `mixdog exec` ficava aberto por até uma hora após a resposta quando um servidor iniciado por ele continuava em execução; agora ele encerra imediatamente e deixa o servidor rodando.
 
 ## v1.5.10 - 2026-12-28
 
