@@ -24,7 +24,9 @@ type VisualizeNote =
   | { type: 'preview'; sessionId: string; target: string; exact: boolean; silent: boolean }
   | { type: 'missing'; sessionId: string; target: string }
   | { type: 'link'; sessionId: string; url: string }
-  | { type: 'feedback'; sessionId: string; feedback: VisualizeFeedback }
+  /** `sent`: the picks (visualizeChoiceKey) that left the queue with a message; `picked`: the group the user picked or
+   *  unpicked in. */
+  | { type: 'feedback'; sessionId: string; feedback: VisualizeFeedback; sent: readonly string[]; picked?: string }
   | { type: 'pin-open'; sessionId: string; pinId: string };
 type NoteOf<T extends VisualizeNote['type']> = Extract<VisualizeNote, { type: T }>;
 

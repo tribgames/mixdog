@@ -49,13 +49,12 @@ function fakeWindow() {
   mainFrame.framesInSubtree = [mainFrame, pane, nested];
   const events = [];
   // The panel renderer the hit query runs in: a pane's iframe, with the
-  // panel's own confirm bar and Comment layer drawn over it.
+  // panel's own Comment layer drawn over it.
   const renderer = new JSDOM(
     `<section class="visualize-pane"><div data-visualize-body data-visualize-session="s1" data-visualize-tab="v1">
       <div class="visualize-pane-cell" data-visualize-pane="0"><div class="visualize-pane-content">
         <iframe title="page"></iframe>
         <div class="visualize-region-layer"></div>
-        <div class="visualize-choice-confirm"><button>Choose</button><button>Cancel</button></div>
       </div></div>
     </div></section><textarea class="composer"></textarea>`,
     { runScripts: 'outside-only' }
@@ -165,15 +164,9 @@ test('main mints choice gestures only from real input that lands in a pane', asy
     assert.deepEqual(fake.hit.points.at(-1), [250, 150], 'hit-tested at the click point');
     assert.equal(await service.consumeChoiceGesture(target), false, 'spent');
 
-    // Panel UI over the frame is hit instead: the confirm bar's buttons, the
-    // Comment layer, the bar itself, the composer. None is a page gesture.
-    for (const element of [
-      ...doc.querySelectorAll('.visualize-choice-confirm button'),
-      doc.querySelector('.visualize-choice-confirm'),
-      doc.querySelector('.visualize-region-layer'),
-      doc.querySelector('.composer'),
-      null,
-    ]) {
+    // Panel UI over the frame is hit instead: the Comment layer, the composer.
+    // None is a page gesture.
+    for (const element of [doc.querySelector('.visualize-region-layer'), doc.querySelector('.composer'), null]) {
       fake.hit.element = element;
       mouse('mouseUp', ...screen(250, 150));
       assert.equal(

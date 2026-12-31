@@ -17,9 +17,12 @@ import {
   updateVisualizePinNote,
   visualizeFeedbackFor,
   visualizeFeedbackPrompt,
+  visualizePaneChoices,
   visualizePaneFile,
   visualizeStoredPin,
 } from './visualize-feedback-store.ts';
+import { applyVisualizeEvent, releaseVisualizeSession } from './visualize-store.ts';
+import { resetVisualizeWindows } from './visualize-windows.ts';
 
 const { dom } = installTestDom(null, {
   html: '<html><body></body></html>',
@@ -259,6 +262,102 @@ test('a sent message consumes exactly what it carried', () => {
     left.choices.map((entry) => entry.choice),
     ['c']
   );
+});
+
+/** The other windows' ends of the channel this one tells its feedback on. */
+function otherWindows(t) {
+  let channel = null;
+  Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Electron' });
+  window.BroadcastChannel = class {
+    notes = [];
+    constructor() {
+      channel = this;
+    }
+    postMessage(note) {
+      this.notes.push(structuredClone(note));
+    }
+    close() {}
+  };
+  t.after(() => {
+    resetVisualizeWindows();
+    delete window.BroadcastChannel;
+    delete navigator.userAgent;
+    resetVisualizeFeedback();
+  });
+  const marks = () => visualizePaneChoices('s1', choice().tabId, choice().pane).map((pick) => pick.choice);
+  /** What another window marks once it has heard of `act`; both begin as `before` leaves them. */
+  return (before, act) => {
+    const begin = () => {
+      resetVisualizeFeedback();
+      setVisualizeChoice('s1', choice(), true);
+      before();
+    };
+    begin();
+    act();
+    const note = channel.notes.at(-1);
+    begin();
+    channel.onmessage({ data: note });
+    assert.deepEqual(visualizeFeedbackFor('s1').choices, []);
+    return marks();
+  };
+}
+const send = () => consumeVisualizeFeedback('s1', visualizeFeedbackFor('s1'));
+const unpick = () => setVisualizeChoice('s1', choice(), false);
+
+test('the window with the page goes on marking a pick sent from another one, not one removed there', (t) => {
+  const marksAfter = otherWindows(t);
+  const queued = () => {};
+  assert.deepEqual(marksAfter(queued, send), [choice().choice]);
+  assert.deepEqual(marksAfter(queued, unpick), []);
+});
+
+test('a sent pick taken back in one window is marked in no other', (t) => {
+  const marksAfter = otherWindows(t);
+  assert.deepEqual(marksAfter(send, unpick), []);
+});
+
+test('sent picks go with their pane, their tab and their session', (t) => {
+  const pages = (count) =>
+    Array.from({ length: count }, () => ({ kind: 'html', label: 'p', target: 'p.html', url: '' }));
+  const show = (...tabs) => {
+    const state = {
+      sessionId: 's1',
+      active: 'v1',
+      tabs: tabs.map(([id, panes]) => ({ id, label: id, revision: 0, panes: pages(panes) })),
+    };
+    applyVisualizeEvent({ sessionId: 's1', state });
+  };
+  const marked = () =>
+    [
+      ['v1', 0],
+      ['v1', 1],
+      ['v2', 0],
+    ].filter(([tabId, pane]) => visualizePaneChoices('s1', tabId, pane).length);
+  t.after(() => {
+    releaseVisualizeSession('s1');
+    resetVisualizeFeedback();
+  });
+  resetVisualizeFeedback();
+  show(['v1', 2], ['v2', 1]);
+  setVisualizeChoice('s1', choice({ tabId: 'v1', pane: 0 }), true);
+  setVisualizeChoice('s1', choice({ tabId: 'v1', pane: 1 }), true);
+  setVisualizeChoice('s1', choice({ tabId: 'v2', pane: 0 }), true);
+  send();
+  assert.equal(marked().length, 3);
+  show(['v1', 1], ['v2', 1]);
+  assert.deepEqual(marked(), [
+    ['v1', 0],
+    ['v2', 0],
+  ]);
+  show(['v1', 1]);
+  assert.deepEqual(marked(), [['v1', 0]]);
+  releaseVisualizeSession('s1');
+  assert.deepEqual(marked(), []);
+  // Sent once the panel had nothing of the session left.
+  setVisualizeChoice('s1', choice({ tabId: 'v1', pane: 0 }), true);
+  send();
+  releaseVisualizeSession('s1');
+  assert.deepEqual(marked(), []);
 });
 
 test('a note edited while its message travels stays queued with the new note', () => {

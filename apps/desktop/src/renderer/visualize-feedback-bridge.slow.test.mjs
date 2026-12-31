@@ -57,11 +57,9 @@ const {
   useVisualizeFeedbackBridge,
   VisualizeCommentLayer,
 } = await import('./VisualizeFeedback.tsx');
-const { resetVisualizeFeedback, visualizeFeedbackFor } = await import('./visualize-feedback-store.ts');
-const { resetVisualizeChoiceProposals, VISUALIZE_PROPOSAL_MIN_INTERVAL_MS } = await import(
-  './visualize-feedback-gate.ts'
+const { consumeVisualizeFeedback, resetVisualizeFeedback, setVisualizeChoice, visualizeFeedbackFor } = await import(
+  './visualize-feedback-store.ts'
 );
-const consumeGesture = window.mixdogDesktop.visualizeConsumeGesture;
 
 // jsdom marks every script-dispatched event untrusted; a real user click is
 // stood in for by dispatching through jsdom's internals with the flag set.
@@ -89,9 +87,6 @@ async function type(textarea, text) {
 const sized = (node, left, top, width, height) => {
   node.getBoundingClientRect = () => ({ left, top, width, height, right: left + width, bottom: top + height });
 };
-async function scriptClick(node) {
-  await act(async () => node.dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true })));
-}
 
 const tab = {
   id: 'v1',
@@ -115,8 +110,6 @@ const settle = () => act(async () => new Promise((resolve) => realSetTimeout(res
 
 async function mount(t, comment, shown = tab) {
   resetVisualizeFeedback();
-  resetVisualizeChoiceProposals();
-  window.mixdogDesktop.visualizeConsumeGesture = consumeGesture;
   gestures.length = 0;
   consumed.length = 0;
   const exits = [];
@@ -196,25 +189,39 @@ test('a page cannot make a pin: unsolicited answers and old-style pins are dropp
   );
 });
 
-const choice = { type: 'choice', group: 'layout', choice: 'b', label: 'Two columns', selected: true };
+const choice = { type: 'choice', group: 'layout', choice: 'b', label: 'Two columns', selected: true, by: 'person' };
 const here = { sessionId: 's1', tabId: 'v1', pane: 0 };
-const bar = (host) => host.querySelector('.visualize-choice-confirm');
-const buttons = (host) => bar(host).querySelectorAll('button');
 const queued = () => visualizeFeedbackFor('s1').choices.map((entry) => [entry.group, entry.choice, entry.file]);
+/** The marks the page was last told to show. */
+const marks = (toPage) =>
+  toPage
+    .findLast((message) => message.type === 'state' && message.choices)
+    ?.choices.map((entry) => [entry.group, entry.choice]);
 
-test('a gesture main saw in that pane queues one choice directly; a burst after it only proposes', async (t) => {
-  const { host, fromPage } = await mount(t, false);
+test('desktop: a gesture main saw in that pane queues one choice; one with no gesture puts the page’s marks back', async (t) => {
+  const { fromPage, toPage } = await mount(t, false);
   // A gesture in another pane cannot be spent here.
   gestures.push({ ...here, pane: 1 });
-  gestures.push(here);
   await fromPage(choice);
   assert.deepEqual(consumed.at(-1), here);
+  assert.deepEqual(queued(), [], 'this window is active, and that alone is no gesture in the page');
+  assert.deepEqual(marks(toPage), []);
+  const { nouns, ...reset } = toPage.at(-1);
+  assert.deepEqual(reset, { type: 'state', comment: false, markers: [], choices: [], [VISUALIZE_FEEDBACK_TAG]: 1 });
+  assert.equal(nouns.button, 'Button', 'the page gets the element nouns for its hover label');
+
+  gestures.push(here);
+  await fromPage(choice);
   assert.deepEqual(queued(), [['layout', 'b', 'site/index.html']]);
-  assert.equal(bar(host), null, 'no bar when the gesture was seen');
 
   await fromPage({ ...choice, group: 'theme', choice: 'dark', label: 'Dark' });
-  assert.equal(queued().length, 1, 'the same gesture is not spent twice');
-  assert.match(bar(host).textContent, /Dark/);
+  await fromPage({ ...choice, selected: false });
+  assert.deepEqual(queued(), [['layout', 'b', 'site/index.html']], 'the same gesture is not spent twice');
+  assert.deepEqual(marks(toPage), [['layout', 'b']], 'the page shows what is queued');
+
+  gestures.push(here);
+  await fromPage({ ...choice, selected: false });
+  assert.deepEqual(queued(), [], 'a second pick takes it back');
 
   // From some other window: ignored whatever its shape, and no gesture is spent.
   gestures.push(here);
@@ -223,60 +230,74 @@ test('a gesture main saw in that pane queues one choice directly; a burst after 
   assert.equal(consumed.length, spent);
 });
 
-test('without a gesture the panel asks: only a trusted click on its own button queues the choice', async (t) => {
-  let now = Math.ceil(performance.now());
-  t.mock.method(performance, 'now', () => now);
-  const { host, fromPage } = await mount(t, false);
-  // The user is typing in the composer; the page proposes on its own.
-  await fromPage(choice);
-  assert.deepEqual(queued(), [], 'nothing queued from the page alone');
-  assert.equal(bar(host).querySelector('.visualize-choice-confirm-text').textContent, 'Choose Two columns?');
-  const [confirm] = buttons(host);
+test('the page’s marks equal the queued picks, however close an accepted and a refused one come', async (t) => {
+  const { frame, toPage } = await mount(t, false);
+  const source = frame.contentWindow;
+  /** Picks that come before the panel renders again; main saw a gesture behind those `meant`. */
+  const burst = async (picks, ...meant) => {
+    await act(async () => {
+      for (const pick of picks) {
+        if (meant.includes(pick)) gestures.push(here);
+        window.dispatchEvent(new window.MessageEvent('message', { data: tagged(pick), source }));
+      }
+    });
+    await settle();
+    return [queued().map(([group, id]) => [group, id]), marks(toPage)];
+  };
+  const one = { ...choice, choice: 'a' };
+  const dark = { ...choice, group: 'theme', choice: 'dark', label: 'Dark' };
+  const light = { ...dark, selected: false };
+  const first = [['layout', 'b']];
+  const both = [...first, ['theme', 'dark']];
+  toPage.length = 0;
+  assert.deepEqual(await burst([choice, dark], choice), [first, first], 'refused right after an accepted one');
+  const told = toPage.filter(({ type }) => type === 'state').map(({ choices }) => choices.length);
+  assert.deepEqual([...new Set(told)], [1], 'nor is the accepted mark taken off for a moment');
+  // What the refused one has the page mark reaches it after the mark of the next pick.
+  assert.deepEqual(await burst([one, dark], dark), [both, both], 'refused right before an accepted one');
+  toPage.length = 0;
+  assert.deepEqual(await burst([light, one, dark], light, dark), [both, both], 'queued again as it was');
 
-  await scriptClick(confirm);
-  assert.deepEqual(queued(), [], 'a script-made click does not confirm');
-  assert.ok(bar(host), 'the bar stays');
-
-  await userClick(confirm);
-  assert.deepEqual(queued(), [['layout', 'b', 'site/index.html']]);
-  assert.equal(bar(host), null);
-
-  // A paired remote client has no gesture source at all: same bar, same rule.
-  window.mixdogDesktop.visualizeConsumeGesture = undefined;
-  now += VISUALIZE_PROPOSAL_MIN_INTERVAL_MS;
-  await fromPage({ ...choice, group: 'theme', choice: 'dark', label: 'Dark' });
-  assert.match(bar(host).textContent, /Choose Dark\?/);
-  await userClick(buttons(host)[0]);
-  assert.deepEqual(queued().at(-1), ['theme', 'dark', 'site/index.html']);
+  await act(async () => setVisualizeChoice('s1', visualizeFeedbackFor('s1').choices[0], false));
+  assert.deepEqual(marks(toPage), [['theme', 'dark']], 'a card taken out of the composer');
 });
 
-test('a proposal flood updates the bar at most once per interval, and Cancel resets the page marks', async (t) => {
-  let now = Math.ceil(performance.now());
-  t.mock.method(performance, 'now', () => now);
-  const { host, fromPage, toPage } = await mount(t, false);
-  await fromPage(choice);
-  const before = toPage.length;
-  for (let i = 0; i < 5; i += 1) await fromPage({ ...choice, choice: `c${i}`, label: `Flood ${i}` });
-  assert.match(bar(host).textContent, /Two columns/, 'the bar is not replaced inside the interval');
+test('a sent pick stays marked until it is picked anew or its page is; a card removed by hand takes its mark along', async (t) => {
+  const { fromPage, toPage } = await mount(t, false);
+  const pickIt = (message) => {
+    gestures.push(here);
+    return fromPage(message);
+  };
+  const dark = { ...choice, group: 'theme', choice: 'dark', label: 'Dark' };
+  const b = ['layout', 'b'];
+  await pickIt(choice);
+  toPage.length = 0;
+  await act(async () => consumeVisualizeFeedback('s1', visualizeFeedbackFor('s1')));
+  assert.deepEqual(queued(), []);
+  await fromPage(dark);
+  assert.deepEqual(marks(toPage), [b], 'a refused pick in another group');
+  await fromPage({ ...choice, choice: 'a' });
+  assert.deepEqual(marks(toPage), [b], 'a refused pick in its own');
+  await pickIt(dark);
+  assert.deepEqual(marks(toPage), [b, ['theme', 'dark']]);
+  await act(async () => setVisualizeChoice('s1', visualizeFeedbackFor('s1').choices[0], false));
+  assert.deepEqual(marks(toPage), [b], 'the card removed by hand');
+  const told = toPage.filter(({ type }) => type === 'state');
   assert.ok(
-    toPage.slice(before).filter((message) => message.type === 'state' && Array.isArray(message.choices)).length >= 5,
-    'every dropped proposal puts the page marks back'
+    told.every(({ choices }) => choices.some((entry) => entry.choice === 'b')),
+    'the sent one is not taken off for a moment'
   );
 
-  // Past the interval the latest proposal replaces the bar.
-  now += VISUALIZE_PROPOSAL_MIN_INTERVAL_MS;
-  await fromPage({ ...choice, choice: 'a', label: 'One column' });
-  assert.match(bar(host).textContent, /One column/);
-  assert.equal(host.querySelectorAll('.visualize-choice-confirm').length, 1, 'one bar per pane');
+  await pickIt({ ...choice, selected: false });
+  assert.deepEqual(marks(toPage), [], 'taken back in the page');
 
-  const marks = toPage.length;
-  await scriptClick(buttons(host)[1]);
-  assert.equal(bar(host), null);
-  assert.deepEqual(queued(), []);
-  const { nouns, ...reset } = toPage.at(-1);
-  assert.deepEqual(reset, { type: 'state', comment: false, markers: [], choices: [], [VISUALIZE_FEEDBACK_TAG]: 1 });
-  assert.equal(nouns.button, 'Button', 'the page gets the element nouns for its hover label');
-  assert.ok(toPage.length > marks);
+  await pickIt(choice);
+  await act(async () => consumeVisualizeFeedback('s1', visualizeFeedbackFor('s1')));
+  await pickIt({ ...choice, choice: 'a' });
+  assert.deepEqual(marks(toPage), [['layout', 'a']], 'another option of its group');
+  await act(async () => consumeVisualizeFeedback('s1', visualizeFeedbackFor('s1')));
+  await fromPage({ type: 'ready' });
+  assert.deepEqual(marks(toPage), [], 'a page that loads anew');
 });
 
 test('a crop re-describes the element: only the answer to its own request counts, within a short wait', async (t) => {

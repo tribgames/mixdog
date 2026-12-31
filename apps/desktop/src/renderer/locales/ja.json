@@ -1414,7 +1414,6 @@
   "Choose {{label}} = \"{{value}}\"": "{{label}}で「{{value}}」を選択",
   "Choose {{label}} = \"{{value}}\" and submit": "{{label}}で「{{value}}」を選択して送信",
   "Choose {{label}} and submit": "{{label}}を選択して送信",
-  "Choose {{label}}?": "{{label}} を選択しますか？",
   "Choose a branch to merge into": "マージ先のブランチを選択",
   "Choose a branch to merge into {{branch}}": "{{branch}} にマージするブランチを選択",
   "Choose a branch to merge into {{value0}}": "{{value0}} にマージするブランチを選択",

@@ -1414,7 +1414,6 @@
   "Choose {{label}} = \"{{value}}\"": "在{{label}}中選擇「{{value}}」",
   "Choose {{label}} = \"{{value}}\" and submit": "在{{label}}中選擇「{{value}}」並提交",
   "Choose {{label}} and submit": "選擇{{label}}並提交",
-  "Choose {{label}}?": "選擇 {{label}}？",
   "Choose a branch to merge into": "選擇要合併到的分支",
   "Choose a branch to merge into {{branch}}": "選擇要合併至 {{branch}} 的分支",
   "Choose a branch to merge into {{value0}}": "選擇要合併至 {{value0}} 的分支",

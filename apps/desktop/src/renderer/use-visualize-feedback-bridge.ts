@@ -10,11 +10,13 @@ import {
 import { tweakOps } from '../shared/visualize-tweaks';
 import { t } from './i18n';
 import { queueChoiceThumbnail } from './visualize-feedback-capture';
-import { consumeVisualizeChoiceGesture, proposeVisualizeChoice, visualizeProposalKey } from './visualize-feedback-gate';
+import { consumeVisualizeChoiceGesture } from './visualize-feedback-gate';
 import {
+  forgetVisualizeSentPicks,
   setVisualizeChoice,
   useVisualizeFeedback,
   useVisualizePinOpenPending,
+  visualizeFeedbackFor,
   visualizePaneChoices,
   visualizePaneFile,
   visualizePaneMarkers,
@@ -37,8 +39,7 @@ function settlePageChoice({
   index,
   frame,
   message,
-  commenting,
-  reset,
+  tellMarks,
 }: {
   session: string;
   shown: VisualizeTabView;
@@ -46,8 +47,8 @@ function settlePageChoice({
   index: number;
   frame: HTMLIFrameElement;
   message: Extract<VisualizeFeedbackPageMessage, { type: 'choice' }>;
-  commenting(): boolean;
-  reset(): void;
+  /** Has the page mark what is really picked. */
+  tellMarks(): void;
 }): void {
   const choice = {
     tabId: shown.id,
@@ -59,33 +60,20 @@ function settlePageChoice({
     label: message.label,
   };
   const { selector } = message;
-  const queued = () => {
-    if (selector) queueChoiceThumbnail(session, choice, frame, selector);
-  };
-  void consumeVisualizeChoiceGesture({ sessionId: session, tabId: shown.id, pane: index }).then((spent) => {
-    if (spent) {
-      if (!setVisualizeChoice(session, choice, message.selected)) reset();
-      else if (message.selected) queued();
-      return;
-    }
-    // An unpick without a gesture leaves the queue as it is (the chip clears it).
-    const proposed =
-      message.selected &&
-      !commenting() &&
-      proposeVisualizeChoice(
-        visualizeProposalKey(session, shown.id, index),
-        { sessionId: session, choice, reset, queued },
-        performance.now()
-      );
-    if (!proposed) reset();
+  const target = { sessionId: session, tabId: shown.id, pane: index };
+  void consumeVisualizeChoiceGesture(target, message.by, frame).then((meant) => {
+    const settled = meant && setVisualizeChoice(session, choice, message.selected);
+    // After every pick, taken or not: what was told for an earlier one may have reached the page after this one's mark.
+    tellMarks();
+    if (settled && message.selected && selector) queueChoiceThumbnail(session, choice, frame, selector);
   });
 }
 
 /** Wires the active tab's HTML panes to the feedback store: injects the page
  *  script on the desktop, answers page readiness, takes `data-choice` picks
- *  made with a real user gesture, mirrors Comment mode and the pin numbers
- *  into every page, and ends Comment mode on Esc. Pins come only from the
- *  Comment layer. */
+ *  made with a real user gesture, mirrors Comment mode, the pin numbers and
+ *  the picks into every page, and ends Comment mode on Esc. Pins come
+ *  only from the Comment layer. */
 export function useVisualizeFeedbackBridge({
   sessionId,
   tab,
@@ -99,9 +87,9 @@ export function useVisualizeFeedbackBridge({
   comment: boolean;
   setComment(on: boolean): void;
 }): void {
-  const value = useVisualizeFeedback(sessionId);
-  const live = useRef({ sessionId, tab, comment, value, setComment });
-  live.current = { sessionId, tab, comment, value, setComment };
+  useVisualizeFeedback(sessionId);
+  const live = useRef({ sessionId, tab, comment, setComment });
+  live.current = { sessionId, tab, comment, setComment };
 
   // A pin's composer card was clicked: its card is reopened in Comment mode.
   const pinOpenPending = useVisualizePinOpenPending(sessionId, tab?.id ?? '');
@@ -109,14 +97,16 @@ export function useVisualizeFeedbackBridge({
     if (pinOpenPending && !live.current.comment) live.current.setComment(true);
   }, [pinOpenPending]);
 
-  const stateFor = (index: number, withChoices: boolean): VisualizeFeedbackParentMessage => {
+  // Read from the store itself: a pick just settled is in it before this renders again.
+  const stateFor = (index: number): VisualizeFeedbackParentMessage => {
     const current = live.current;
+    const queued = visualizeFeedbackFor(current.sessionId);
     const tabId = current.tab?.id ?? '';
     return {
       type: 'state',
       comment: current.comment,
-      markers: visualizePaneMarkers(current.value, tabId, index).markers,
-      ...(withChoices ? { choices: visualizePaneChoices(current.value, tabId, index) } : {}),
+      markers: visualizePaneMarkers(queued, tabId, index).markers,
+      choices: visualizePaneChoices(current.sessionId, tabId, index),
       nouns: visualizeElementNouns(t),
     };
   };
@@ -164,7 +154,8 @@ export function useVisualizeFeedbackBridge({
       if (message.type === 'ready') {
         if (now - (answered.get(event.source) ?? Number.NEGATIVE_INFINITY) < READY_ANSWER_MS) return;
         answered.set(event.source, now);
-        postToPage(frame, stateRef.current(index, true));
+        forgetVisualizeSentPicks(session, shown.id, index);
+        postToPage(frame, stateRef.current(index));
       } else if (message.type === 'tweaks') {
         const defs = setVisualizeTweakDefs(session, shown.id, index, message.raw);
         const replay = tweaksRef.current(index);
@@ -185,8 +176,7 @@ export function useVisualizeFeedbackBridge({
           index,
           frame: page,
           message,
-          commenting: () => live.current.comment,
-          reset: () => postToPage(page, stateRef.current(index, true)),
+          tellMarks: () => postToPage(page, stateRef.current(index)),
         });
       }
     };
@@ -201,7 +191,7 @@ export function useVisualizeFeedbackBridge({
           tab.id,
           tab.revision,
           tab.panes.map((pane, index) =>
-            visualizeCommentPage(pane.kind) ? [pane.kind, pane.url, stateFor(index, false), tweaksFor(index)] : null
+            visualizeCommentPage(pane.kind) ? [pane.kind, pane.url, stateFor(index), tweaksFor(index)] : null
           ),
         ])
       : '';
@@ -213,7 +203,7 @@ export function useVisualizeFeedbackBridge({
       if (!visualizeCommentPage(pane.kind)) return;
       const frame = body.querySelector<HTMLIFrameElement>(`[data-visualize-pane="${index}"] iframe`);
       if (!frame) return;
-      postToPage(frame, stateRef.current(index, false));
+      postToPage(frame, stateRef.current(index));
       const tweaks = tweaksRef.current(index);
       if (tweaks) postToPage(frame, tweaks);
     });

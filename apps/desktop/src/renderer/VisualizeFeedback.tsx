@@ -21,9 +21,7 @@ import {
 } from '../shared/visualize-feedback';
 import { showDesktopToast } from './desktop-toasts';
 import { t } from './i18n';
-import { useMobileBack } from './mobile-back';
 import { touchPrimaryPointer } from './surface-input-focus';
-import { Button } from './ui/primitives';
 import { takeVisualizeElementPin, useVisualizeElementPinPending } from './visualize-elements-store';
 import { useVisualizeCommentCardPlace, VisualizeCommentCard } from './visualize-comment-card';
 import { type CommentDraft, commentDraftLabel, fullNotice, pinElement } from './visualize-comment-draft';
@@ -44,18 +42,10 @@ import {
   showRegion,
 } from './visualize-comment-pane';
 import { useVisualizePickAnswers, type VisualizePickReason } from './visualize-comment-picks';
-import {
-  beginVisualizeCapture,
-  createVisualizePickGate,
-  takeVisualizeChoiceProposal,
-  useVisualizeChoiceProposal,
-  VISUALIZE_PROPOSAL_TTL_MS,
-  visualizeProposalKey,
-} from './visualize-feedback-gate';
+import { beginVisualizeCapture, createVisualizePickGate } from './visualize-feedback-gate';
 import {
   peekVisualizePinOpen,
   removeVisualizePin,
-  setVisualizeChoice,
   setVisualizePinImage,
   takeVisualizePinOpen,
   updateVisualizePinNote,
@@ -317,12 +307,9 @@ export function VisualizeCommentLayer({
       : null
   );
 
-  const confirmBar = paged ? (
-    <VisualizeChoiceConfirm proposalKey={visualizeProposalKey(sessionId, tab.id, index)} active={active} />
-  ) : null;
   // The page draws anchored regions itself (they follow its scroll and reflow).
   const drawnRegions = paged ? regions.filter(({ target }) => !target.anchor) : regions;
-  if (!spec || (!comment && !capturing && (media || !drawnRegions.length))) return confirmBar;
+  if (!spec || (!comment && !capturing && (media || !drawnRegions.length))) return null;
 
   // Region pins on screen now (a video's only near its current time), and where.
   const shownRegions = drawnRegions
@@ -521,121 +508,79 @@ export function VisualizeCommentLayer({
     draftBox = <div className="visualize-region-box is-anchor" style={fractionStyle(draft.rect)} />;
   }
   return (
-    <>
-      {confirmBar}
-      {/* biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a pointer surface over the pane; keyboard users pin through the Elements list and move targets with Alt+↑/↓ */}
-      <div
-        ref={attachLayer}
-        className={`visualize-region-layer${comment ? ' is-commenting' : ''}`}
-        style={capturing ? { visibility: 'hidden' } : undefined}
-        data-trusted-click=""
-        onClick={onClick}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerLeave={() => {
-          setHovered(null);
-          if (picks && !draft) hoverPage(-1, -1);
-        }}
-        onPointerCancel={() => {
-          start.current = null;
-          setDrag(null);
-        }}
-        onWheel={onWheel}
-      >
-        {shownRegions.map(({ n, pin, rect }) => {
-          const open = draft?.mode === 'edit' && draft.pinId === pin.id;
-          const over = hovered === pin.id && !draft;
-          let state = '';
-          if (open) state = ' is-selected';
-          else if (over) state = ' is-hover';
-          return (
-            <div key={pin.id} className={`visualize-region-box${state}`} style={fractionStyle(rect)}>
-              <span className="visualize-region-number">{n}</span>
-              {over ? (
-                <span className="visualize-region-tag">
-                  {pin.label}
-                  <em>{sizeOf(rect)}</em>
-                </span>
-              ) : null}
-            </div>
-          );
-        })}
-        {drag && (
-          <div className="visualize-region-box is-draft" style={fractionStyle(drag)}>
-            <span className="visualize-region-tag">
-              {t('Region')}
-              <em>{sizeOf(drag)}</em>
-            </span>
+    // biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: a pointer surface over the pane; keyboard users pin through the Elements list and move targets with Alt+↑/↓
+    <div
+      ref={attachLayer}
+      className={`visualize-region-layer${comment ? ' is-commenting' : ''}`}
+      style={capturing ? { visibility: 'hidden' } : undefined}
+      data-trusted-click=""
+      onClick={onClick}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerLeave={() => {
+        setHovered(null);
+        if (picks && !draft) hoverPage(-1, -1);
+      }}
+      onPointerCancel={() => {
+        start.current = null;
+        setDrag(null);
+      }}
+      onWheel={onWheel}
+    >
+      {shownRegions.map(({ n, pin, rect }) => {
+        const open = draft?.mode === 'edit' && draft.pinId === pin.id;
+        const over = hovered === pin.id && !draft;
+        let state = '';
+        if (open) state = ' is-selected';
+        else if (over) state = ' is-hover';
+        return (
+          <div key={pin.id} className={`visualize-region-box${state}`} style={fractionStyle(rect)}>
+            <span className="visualize-region-number">{n}</span>
+            {over ? (
+              <span className="visualize-region-tag">
+                {pin.label}
+                <em>{sizeOf(rect)}</em>
+              </span>
+            ) : null}
           </div>
-        )}
-        {notice && (
-          <div className="visualize-region-notice" role="status">
-            {notice}
-          </div>
-        )}
-        {draft && (
-          <>
-            {draftBox}
-            <VisualizeCommentCard
-              cardRef={card}
-              number={editing ? value.pins.findIndex((pin) => pin.id === draft.pinId) + 1 : next}
-              label={commentDraftLabel(draft, editedPin, pane)}
-              editing={editing}
-              pick={draft.mode === 'new' ? draft.pick : undefined}
-              note={note}
-              setNote={setNote}
-              submit={submit}
-              remove={remove}
-              close={close}
-              retarget={retarget}
-              active={active}
-            />
-          </>
-        )}
-        {video && mediaState ? (
-          <VisualizeCommentMediaBar video={video} mediaState={mediaState} regions={regions} />
-        ) : null}
-      </div>
-    </>
-  );
-}
-
-/** A pane's confirm bar for a choice made without a gesture main could see.
- *  Only a trusted click or key press on its own button queues the choice;
- *  Cancel, a replacement or the timeout put the page's marks back. */
-function VisualizeChoiceConfirm({ proposalKey, active = true }: { proposalKey: string; active?: boolean }) {
-  const proposal = useVisualizeChoiceProposal(proposalKey);
-  useEffect(() => {
-    if (!proposal) return;
-    const timer = setTimeout(() => {
-      if (takeVisualizeChoiceProposal(proposalKey, proposal.id)) proposal.reset();
-    }, VISUALIZE_PROPOSAL_TTL_MS);
-    return () => clearTimeout(timer);
-  }, [proposal, proposalKey]);
-  const cancel = () => {
-    if (proposal && takeVisualizeChoiceProposal(proposalKey, proposal.id)) proposal.reset();
-  };
-  useMobileBack(active && Boolean(proposal), cancel, 'modal');
-  if (!proposal) return null;
-  const label = proposal.choice.label || proposal.choice.choice;
-  const confirm = (event: MouseEvent<HTMLButtonElement>) => {
-    // A button's Enter/Space arrives as a click too; script-made ones do not count.
-    if (!event.nativeEvent.isTrusted) return;
-    if (!takeVisualizeChoiceProposal(proposalKey, proposal.id)) return;
-    if (setVisualizeChoice(proposal.sessionId, proposal.choice, true)) proposal.queued();
-    else proposal.reset();
-  };
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a floating confirm bar, not a form fieldset
-    <div className="visualize-choice-confirm" role="group" aria-label={t('Choose {{label}}?', { label })}>
-      <span className="visualize-choice-confirm-text">{t('Choose {{label}}?', { label })}</span>
-      <Button variant="primary" size="sm" data-trusted-click="" onClick={confirm}>
-        {t('Choose')}
-      </Button>
-      <Button variant="quiet" size="sm" onClick={cancel}>
-        {t('Cancel')}
-      </Button>
+        );
+      })}
+      {drag && (
+        <div className="visualize-region-box is-draft" style={fractionStyle(drag)}>
+          <span className="visualize-region-tag">
+            {t('Region')}
+            <em>{sizeOf(drag)}</em>
+          </span>
+        </div>
+      )}
+      {notice && (
+        <div className="visualize-region-notice" role="status">
+          {notice}
+        </div>
+      )}
+      {draft && (
+        <>
+          {draftBox}
+          <VisualizeCommentCard
+            cardRef={card}
+            number={editing ? value.pins.findIndex((pin) => pin.id === draft.pinId) + 1 : next}
+            label={commentDraftLabel(draft, editedPin, pane)}
+            editing={editing}
+            pick={draft.mode === 'new' ? draft.pick : undefined}
+            note={note}
+            setNote={setNote}
+            submit={submit}
+            remove={remove}
+            close={close}
+            retarget={retarget}
+            active={active}
+          />
+        </>
+      )}
+      {video && mediaState ? (
+        <VisualizeCommentMediaBar video={video} mediaState={mediaState} regions={regions} />
+      ) : null}
     </div>
   );
 }

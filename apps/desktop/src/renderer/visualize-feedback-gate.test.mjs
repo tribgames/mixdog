@@ -4,14 +4,8 @@ import test from 'node:test';
 import {
   consumeVisualizeChoiceGesture,
   createVisualizePickGate,
-  proposeVisualizeChoice,
-  resetVisualizeChoiceProposals,
-  takeVisualizeChoiceProposal,
   VISUALIZE_PICK_TTL_MS,
-  VISUALIZE_PROPOSAL_MIN_INTERVAL_MS,
-  visualizeChoiceProposal,
   visualizeFreshCrop,
-  visualizeProposalKey,
   visualizeSameDescription,
   visualizeSameMeasure,
 } from './visualize-feedback-gate.ts';
@@ -36,39 +30,65 @@ test('a pick answer is taken only for the open request, once, and in time', () =
   assert.match(createVisualizePickGate().request(0), /^[0-9a-f]{32}$/, 'real ids are unguessable');
 });
 
-test('a choice spends a gesture main saw in that pane; without main it fails closed', async () => {
-  const previous = globalThis.window;
-  const calls = [];
+/** Runs `ask` where the panel stands in `window` with its activation, focus and touchscreen as given. */
+async function standing({ desktop, activation, focused = null, touchPoints = 0 }, ask) {
+  const globals = {
+    window: { mixdogDesktop: desktop },
+    navigator: { userActivation: activation, maxTouchPoints: touchPoints },
+    document: { activeElement: focused },
+  };
+  const previous = Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  for (const [name, value] of Object.entries(globals))
+    Object.defineProperty(globalThis, name, { configurable: true, value });
   try {
-    globalThis.window = { mixdogDesktop: {} };
-    assert.equal(
-      await consumeVisualizeChoiceGesture({ sessionId: 's1', tabId: 'v1', pane: 0 }),
-      false,
-      'remote client'
-    );
-    globalThis.window = {
-      mixdogDesktop: {
-        visualizeConsumeGesture: async (target) => {
-          calls.push(target);
-          return calls.length === 1;
-        },
-      },
-    };
-    assert.equal(await consumeVisualizeChoiceGesture({ sessionId: 's1', tabId: 'v1', pane: 2 }), true);
-    assert.equal(await consumeVisualizeChoiceGesture({ sessionId: 's1', tabId: 'v1', pane: 2 }), false);
-    assert.deepEqual(calls[0], { sessionId: 's1', tabId: 'v1', pane: 2 });
-    globalThis.window = {
-      mixdogDesktop: {
-        visualizeConsumeGesture: async () => {
-          throw new Error('ipc down');
-        },
-      },
-    };
-    assert.equal(await consumeVisualizeChoiceGesture({ sessionId: 's1', tabId: 'v1', pane: 0 }), false);
+    return await ask();
   } finally {
-    if (previous === undefined) delete globalThis.window;
-    else globalThis.window = previous;
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete globalThis[name];
+    }
   }
+}
+const pane = { sessionId: 's1', tabId: 'v1', pane: 2 };
+const frame = {};
+const choiceMeant = (by) => consumeVisualizeChoiceGesture(pane, by, frame);
+
+test('desktop: a choice spends a gesture main saw in that pane, whatever this window’s own activation', async () => {
+  const calls = [];
+  const desktop = { visualizeConsumeGesture: async (target) => calls.push(target) === 1 };
+  await standing({ desktop, activation: { isActive: true }, focused: frame }, async () => {
+    assert.equal(await choiceMeant('person'), true);
+    assert.equal(await choiceMeant('person'), false, 'one gesture, one choice');
+    assert.equal(await choiceMeant('script'), false);
+  });
+  assert.deepEqual(calls[0], pane);
+  const broken = { visualizeConsumeGesture: () => Promise.reject(new Error('ipc down')) };
+  assert.equal(await standing({ desktop: broken, activation: { isActive: true } }, () => choiceMeant('person')), false);
+});
+
+test('desktop: a finger, a pen or an arrow key, which main does not count, picks in the pane that has the focus', async () => {
+  const desktop = { visualizeConsumeGesture: async () => false };
+  const picks = (state) => standing({ desktop, ...state }, () => choiceMeant('unheard'));
+  assert.equal(await picks({ activation: { isActive: true }, focused: frame }), true);
+  assert.equal(await picks({ activation: { isActive: false }, focused: frame }), false, 'nobody touched the window');
+  const typing = { activation: { isActive: true }, focused: {} };
+  assert.equal(await picks(typing), false, 'the user is typing elsewhere');
+  assert.equal(await picks({ ...typing, touchPoints: 10 }), true, 'a finger may leave the focus there');
+  const untouched = { activation: { isActive: false }, touchPoints: 10 };
+  assert.equal(await picks(untouched), false, 'a touchscreen nobody touched');
+  const { activation, focused } = typing;
+  const byPage = standing({ desktop, activation, focused, touchPoints: 10 }, () => choiceMeant('script'));
+  assert.equal(await byPage, false, 'the page’s own click');
+});
+
+test('without main the activation a tap in the frame gives this window stands behind a choice', async () => {
+  const picks = (activation, by) => standing({ desktop: {}, activation }, () => choiceMeant(by));
+  assert.equal(await picks({ isActive: true }, 'person'), true);
+  assert.equal(await picks({ isActive: true }, 'unheard'), true);
+  assert.equal(await picks({ isActive: false }, 'person'), false, 'the page’s word alone is not enough');
+  assert.equal(await picks({ isActive: true }, 'script'), false, 'a tap that opened the page is no pick in it');
+  assert.equal(await picks(undefined, 'person'), true, 'a browser that cannot tell: the page’s word');
+  assert.equal(await picks(undefined, 'script'), false);
 });
 
 test('a crop uses only a fresh, complete answer for an element that stayed put', () => {
@@ -98,32 +118,6 @@ test('a crop uses only a fresh, complete answer for an element that stayed put',
   assert.equal(visualizeFreshCrop(pinned, fresh({ view: { ...view, y: 30 } })), null, 'moved');
   assert.equal(visualizeFreshCrop(pinned, fresh({ view: { ...view, width: 140 } })), null, 'resized');
   assert.ok(visualizeFreshCrop(pinned, fresh({ view: { ...view, x: 10.5 } })), 'sub-pixel jitter is fine');
-});
-
-test('choice proposals: one per pane, latest replaces, rate-limited, taken once', () => {
-  resetVisualizeChoiceProposals();
-  const key = visualizeProposalKey('s1', 'v1', 0);
-  const other = visualizeProposalKey('s1', 'v1', 1);
-  const resets = [];
-  const proposal = (choice) => ({
-    sessionId: 's1',
-    choice: { tabId: 'v1', tabLabel: 'T', pane: 0, file: 'a.html', group: '', choice, label: choice },
-    reset: () => resets.push(choice),
-  });
-  assert.equal(proposeVisualizeChoice(key, proposal('a'), 1_000), true);
-  const first = visualizeChoiceProposal(key);
-  assert.equal(proposeVisualizeChoice(key, proposal('b'), 1_000 + VISUALIZE_PROPOSAL_MIN_INTERVAL_MS - 1), false);
-  assert.equal(visualizeChoiceProposal(key).choice.choice, 'a', 'a flood does not move the bar');
-  assert.equal(proposeVisualizeChoice(other, proposal('x'), 1_001), true, 'each pane has its own bar');
-  assert.equal(proposeVisualizeChoice(key, proposal('c'), 1_000 + VISUALIZE_PROPOSAL_MIN_INTERVAL_MS), true);
-  const latest = visualizeChoiceProposal(key);
-  assert.equal(latest.choice.choice, 'c');
-  assert.equal(takeVisualizeChoiceProposal(key, first.id), null, 'a replaced proposal cannot be confirmed');
-  assert.equal(takeVisualizeChoiceProposal(key, latest.id).choice.choice, 'c');
-  assert.equal(takeVisualizeChoiceProposal(key, latest.id), null, 'taken once');
-  assert.equal(visualizeChoiceProposal(key), null);
-  assert.deepEqual(resets, []);
-  resetVisualizeChoiceProposals();
 });
 
 test('after the shot the description must match exactly', () => {

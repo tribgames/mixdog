@@ -9,8 +9,8 @@ const MAX_TOKENS = 8;
 
 /** Renderer query: the pane whose own iframe element is the topmost element
  *  at `point` (window CSS px), or null. Panel UI drawn over a pane (the
- *  Comment layer, a confirm bar) is hit instead of the frame, so a click on
- *  it is never a gesture in the page. */
+ *  Comment layer) is hit instead of the frame, so a click on it is never a
+ *  gesture in the page. */
 export function visualizePaneHitQuery(point: { x: number; y: number }): string {
   return `((x, y) => {
   const hit = document.elementFromPoint(x, y);

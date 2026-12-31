@@ -1479,7 +1479,6 @@
   "Choose {{label}} = \"{{value}}\"": "{{label}} = „{{value}}“ auswählen",
   "Choose {{label}} = \"{{value}}\" and submit": "{{label}} = „{{value}}“ auswählen und absenden",
   "Choose {{label}} and submit": "{{label}} auswählen und absenden",
-  "Choose {{label}}?": "{{label}} auswählen?",
   "Choose a branch to merge into": "Wählen Sie einen Branch zum Zusammenführen aus",
   "Choose a branch to merge into {{branch}}": "Wählen Sie einen Branch aus, der in {{branch}} zusammengeführt werden soll",
   "Choose a branch to merge into {{value0}}": "Wählen Sie einen Branch aus, der in {{value0}} zusammengeführt werden soll",

@@ -1609,7 +1609,6 @@
   "Choose {{label}} = \"{{value}}\"": "Выбрать {{label}} = «{{value}}»",
   "Choose {{label}} = \"{{value}}\" and submit": "Выбрать {{label}} = «{{value}}» и отправить",
   "Choose {{label}} and submit": "Выбрать {{label}} и отправить",
-  "Choose {{label}}?": "Выбрать {{label}}?",
   "Choose a branch to merge into": "Выберите ветку для слияния",
   "Choose a branch to merge into {{branch}}": "Выберите ветку для слияния с {{branch}}",
   "Choose a branch to merge into {{value0}}": "Выберите ветку для слияния с {{value0}}",

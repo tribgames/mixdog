@@ -3,7 +3,7 @@ import { useSyncExternalStore } from 'react';
 import { isRemoteContentSurface } from './remote-conversation-privacy';
 import { holdsUnsentInput } from './unsent-input';
 import { onVisualizeNote, tellVisualizeWindows } from './visualize-windows';
-import type { VisualizePaneKind, VisualizePaneView } from '../shared/visualize';
+import type { VisualizePaneKind, VisualizePaneView, VisualizeTabView } from '../shared/visualize';
 import {
   formatVisualizeTime,
   VISUALIZE_TAG_ROLES,
@@ -327,20 +327,59 @@ function emit(): void {
   for (const listener of listeners) listener();
 }
 
-function update(sessionId: string, next: VisualizeFeedback): void {
-  hold(sessionId, next);
-  tellVisualizeWindows({ type: 'feedback', sessionId, feedback: next });
+type VisualizePick = Pick<VisualizeChoice, 'tabId' | 'pane' | 'group' | 'choice'>;
+/** The picks messages took along, by session: their pages go on marking them. */
+const sentPicks = new Map<string, VisualizePick[]>();
+
+function keepSentPicks(sessionId: string, keep: (pick: VisualizePick) => boolean, more: VisualizePick[] = []): void {
+  const picks = [...(sentPicks.get(sessionId) ?? []), ...more].filter(keep);
+  if (picks.length) sentPicks.set(sessionId, picks);
+  else sentPicks.delete(sessionId);
+}
+
+/** The pane's page loaded anew: nothing sent is picked in it. */
+export function forgetVisualizeSentPicks(sessionId: string, tabId: string, pane: number): void {
+  keepSentPicks(sessionId, (pick) => pick.tabId !== tabId || pick.pane !== pane);
+}
+
+/** Reconcile a session's sent picks against its surviving `tabs`: drops any
+ *  tab absent from `tabs` and any pane index `>= tab.panes.length`. */
+export function pruneVisualizeSentPicks(
+  sessionId: string,
+  tabs: readonly Pick<VisualizeTabView, 'id' | 'panes'>[]
+): void {
+  const paneCounts = new Map(tabs.map((tab) => [tab.id, tab.panes.length]));
+  keepSentPicks(sessionId, (pick) => pick.pane < (paneCounts.get(pick.tabId) ?? 0));
+}
+
+/** `sent`: the picks (visualizeChoiceKey) that leave the queue with a message.
+ *  `picked`: the group (choiceSlot) the user picked or unpicked in. */
+function update(sessionId: string, next: VisualizeFeedback, sent: readonly string[] = [], picked?: string): void {
+  hold(sessionId, next, sent, picked);
+  tellVisualizeWindows({ type: 'feedback', sessionId, feedback: next, sent, picked });
 }
 
 /** The session's feedback as another window has it now. */
-export function takeVisualizeFeedback(sessionId: string, next: VisualizeFeedback): void {
+export function takeVisualizeFeedback(
+  sessionId: string,
+  next: VisualizeFeedback,
+  sent: readonly string[] = [],
+  picked?: string
+): void {
   // A send drops the tweak sets it carried by identity: an unchanged one stays the same object.
   const had = new Map(visualizeFeedbackFor(sessionId).tweaks.map((set) => [JSON.stringify(set), set]));
-  hold(sessionId, { ...next, tweaks: next.tweaks.map((set) => had.get(JSON.stringify(set)) ?? set) });
+  hold(sessionId, { ...next, tweaks: next.tweaks.map((set) => had.get(JSON.stringify(set)) ?? set) }, sent, picked);
   sequence = Math.max(sequence, lastPinNumber(feedback));
 }
 
-function hold(sessionId: string, next: VisualizeFeedback): void {
+function hold(sessionId: string, next: VisualizeFeedback, sent: readonly string[], picked?: string): void {
+  const leaving = visualizeFeedbackFor(sessionId).choices.filter((choice) => sent.includes(visualizeChoiceKey(choice)));
+  const queued = new Set(next.choices.map(choiceSlot));
+  keepSentPicks(
+    sessionId,
+    (pick) => !queued.has(choiceSlot(pick)) && choiceSlot(pick) !== picked,
+    leaving.map(({ tabId, pane, group, choice }) => ({ tabId, pane, group, choice }))
+  );
   const map = new Map(feedback);
   if (visualizeFeedbackPending(next)) map.set(sessionId, next);
   else map.delete(sessionId);
@@ -420,8 +459,7 @@ const choiceSlot = (choice: Pick<VisualizeChoice, 'tabId' | 'pane' | 'group'>): 
   `${choice.tabId}\0${choice.pane}\0${choice.group}`;
 
 /** A queued pick's identity: its group's slot and the option picked. */
-export const visualizeChoiceKey = (choice: Pick<VisualizeChoice, 'tabId' | 'pane' | 'group' | 'choice'>): string =>
-  `${choiceSlot(choice)}\0${choice.choice}`;
+export const visualizeChoiceKey = (choice: VisualizePick): string => `${choiceSlot(choice)}\0${choice.choice}`;
 
 /** A pick replaces the earlier one of its group; an unpick drops it. A new
  *  group past MAX_VISUALIZE_CHOICE_GROUPS is refused (returns false). */
@@ -430,7 +468,7 @@ export function setVisualizeChoice(sessionId: string, choice: VisualizeChoice, s
   const slot = choiceSlot(choice);
   const others = current.choices.filter((entry) => choiceSlot(entry) !== slot);
   if (selected && others.length >= MAX_VISUALIZE_CHOICE_GROUPS) return false;
-  update(sessionId, { ...current, choices: selected ? [...others, choice] : others });
+  update(sessionId, { ...current, choices: selected ? [...others, choice] : others }, [], slot);
   return true;
 }
 
@@ -472,11 +510,15 @@ export function consumeVisualizeFeedback(sessionId: string, sent: VisualizeFeedb
   const choices = new Set(sent.choices.map(visualizeChoiceKey));
   const tweaks = new Set(sent.tweaks);
   const current = visualizeFeedbackFor(sessionId);
-  update(sessionId, {
-    pins: current.pins.filter((pin) => notes.get(pin.id) !== pin.note),
-    choices: current.choices.filter((choice) => !choices.has(visualizeChoiceKey(choice))),
-    tweaks: current.tweaks.filter((set) => !tweaks.has(set)),
-  });
+  update(
+    sessionId,
+    {
+      pins: current.pins.filter((pin) => notes.get(pin.id) !== pin.note),
+      choices: current.choices.filter((choice) => !choices.has(visualizeChoiceKey(choice))),
+      tweaks: current.tweaks.filter((set) => !tweaks.has(set)),
+    },
+    [...choices]
+  );
 }
 
 /** After a refused send: what it carried is queued again, before anything queued since. A newer pick of the same group, or
@@ -560,6 +602,7 @@ export function useVisualizePinOpenPending(sessionId: string, tabId: string, pan
 /** Test seam. */
 export function resetVisualizeFeedback(): void {
   feedback = new Map();
+  sentPicks.clear();
   pinOpen = null;
   store(feedback);
   emit();
@@ -599,13 +642,13 @@ export function visualizePaneMarkers(
   return { markers, regions, next: value.pins.length + 1 };
 }
 
-/** The pane's queued picks, for a page that (re)loads. */
+/** The picks the pane's page marks: those sent, and those queued. */
 export function visualizePaneChoices(
-  value: VisualizeFeedback,
+  sessionId: string,
   tabId: string,
   pane: number
 ): Array<{ group: string; choice: string }> {
-  return value.choices
+  return [...(sentPicks.get(sessionId) ?? []), ...visualizeFeedbackFor(sessionId).choices]
     .filter((choice) => choice.tabId === tabId && choice.pane === pane)
     .map(({ group, choice }) => ({ group, choice }));
 }
@@ -745,5 +788,7 @@ export function visualizeFeedbackPrompt(
   return { text: lines.join('\n'), display: display.join('\n'), images };
 }
 
-onVisualizeNote('feedback', ({ sessionId, feedback: next }) => takeVisualizeFeedback(sessionId, next));
+onVisualizeNote('feedback', ({ sessionId, feedback: next, sent, picked }) =>
+  takeVisualizeFeedback(sessionId, next, sent, picked)
+);
 onVisualizeNote('pin-open', ({ sessionId, pinId }) => openPin(sessionId, pinId, performance.now()));

@@ -1414,7 +1414,6 @@
   "Choose {{label}} = \"{{value}}\"": "{{label}}에서 \"{{value}}\" 선택",
   "Choose {{label}} = \"{{value}}\" and submit": "{{label}}에서 \"{{value}}\" 선택 후 제출",
   "Choose {{label}} and submit": "{{label}} 선택 후 제출",
-  "Choose {{label}}?": "{{label}}을(를) 선택할까요?",
   "Choose a branch to merge into": "병합할 브랜치 선택",
   "Choose a branch to merge into {{branch}}": "{{branch}}에 병합할 브랜치 선택",
   "Choose a branch to merge into {{value0}}": "{{value0}}에 병합할 브랜치 선택",

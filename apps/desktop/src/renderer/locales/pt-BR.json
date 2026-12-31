@@ -1544,7 +1544,6 @@
   "Choose {{label}} = \"{{value}}\"": "Escolher {{label}} = \"{{value}}\"",
   "Choose {{label}} = \"{{value}}\" and submit": "Escolher {{label}} = \"{{value}}\" e enviar",
   "Choose {{label}} and submit": "Escolher {{label}} e enviar",
-  "Choose {{label}}?": "Escolher {{label}}?",
   "Choose a branch to merge into": "Escolha a branch de destino",
   "Choose a branch to merge into {{branch}}": "Escolha uma branch para mesclar em {{branch}}",
   "Choose a branch to merge into {{value0}}": "Escolha uma branch para mesclar em {{value0}}",

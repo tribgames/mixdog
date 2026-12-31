@@ -1414,7 +1414,6 @@
   "Choose {{label}} = \"{{value}}\"": "Chọn {{label}} = \"{{value}}\"",
   "Choose {{label}} = \"{{value}}\" and submit": "Chọn {{label}} = \"{{value}}\" và gửi",
   "Choose {{label}} and submit": "Chọn {{label}} và gửi",
-  "Choose {{label}}?": "Chọn {{label}}?",
   "Choose a branch to merge into": "Chọn nhánh đích để hợp nhất",
   "Choose a branch to merge into {{branch}}": "Chọn nhánh để hợp nhất vào {{branch}}",
   "Choose a branch to merge into {{value0}}": "Chọn nhánh để hợp nhất vào {{value0}}",

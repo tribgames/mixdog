@@ -49,7 +49,6 @@ import {
 } from './visualize-panel-view';
 import { useVisualizeTabsHere } from './visualize-windows';
 import { useTabsHere } from './separate/out-parts';
-import { releaseVisualizeProposals } from './visualize-feedback-gate';
 import { markTabStripFades, scrollTabStripByWheel } from './tab-strip-fades';
 import { ScmContextMenu } from './ScmContextMenu';
 import { tabCloseItems, useTabMenu } from './tab-close-menu';
@@ -1189,8 +1188,6 @@ function VisualizeTabBody({
   useVisualizeFrameCap({ body, seen, runs, held, release });
   useUnseenRelease({ seen, after: runs ? UNSEEN_PAGE_MS : UNSEEN_VIEWER_MS, held, release });
   useRestOnLeave(body);
-  // A choice still asked about goes with the page that made it: it holds that page's frame.
-  useEffect(() => () => releaseVisualizeProposals(sessionId, shown.id), [sessionId, shown.id]);
   const attach = useCallback(
     (element: HTMLDivElement | null) => {
       body.current = element;
