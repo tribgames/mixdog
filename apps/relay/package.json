@@ -16,7 +16,7 @@
     "node": ">=22.0.0"
   },
   "dependencies": {
-    "nodemailer": "^10.6.8",
+    "nodemailer": "^10.6.11",
     "ws": "^8.23.4"
   },
   "devDependencies": {
