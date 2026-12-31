@@ -15,7 +15,8 @@ use super::generic::{Hold, Port, Slot};
 use super::{Boundary, Outcome, Scope};
 use crate::platform::linux::uinput::{EV_KEY, EV_SYN, SYN_REPORT, event_bytes};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -430,19 +431,46 @@ where
     bus.call_method(Some("org.gnome.Shell"), "/io/mixdog/Windows", Some("io.mixdog.Windows"), method, body).map(|_| ()).map_err(e)
 }
 
-/// Starts `program` detached from this host's session, handed over; its pid.
+/// Starts `program` in a session of its own and as no child of this host's, whose shutdown ends what it finds by parent links;
+/// handed over; its pid.
 pub(crate) fn spawn_detached(program: &str, arguments: &[String]) -> std::io::Result<u32> {
+    let (mut started, starting) = std::io::pipe()?;
+    let mut command = detached(program, arguments, starting.as_raw_fd());
+    let mut between = {
+        let _admitted = port().and_then(|port| port.admit(Boundary::HandOver)).map_err(std::io::Error::other)?;
+        command.spawn()?
+    };
+    drop(starting);
+    between.wait()?;
+    let mut pid = [0; 4];
+    started.read_exact(&mut pid)?;
+    Ok(u32::from_ne_bytes(pid))
+}
+
+/// `program` as the child of a process that ends at once; it writes its pid to `starting`.
+fn detached(program: &str, arguments: &[String], starting: RawFd) -> Command {
     let mut command = Command::new(program);
     command.args(arguments).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    // SAFETY: setsid in the child only detaches it from this host's session.
+    for name in crate::config::HOST_VARIABLES {
+        command.env_remove(name);
+    }
+    // SAFETY: only async-signal-safe calls between the fork and the exec.
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
+            match libc::fork() {
+                -1 => return Err(std::io::Error::last_os_error()),
+                0 => {}
+                _ => libc::_exit(0),
+            }
             libc::setsid();
+            let pid = libc::getpid().to_ne_bytes();
+            if libc::write(starting, pid.as_ptr().cast(), pid.len()) != pid.len() as isize {
+                return Err(std::io::Error::last_os_error());
+            }
             Ok(())
         });
     }
-    let _admitted = port().and_then(|port| port.admit(Boundary::HandOver)).map_err(std::io::Error::other)?;
-    command.spawn().map(|child| child.id())
+    command
 }
 
 /// Ends a process (one local signal; the wait for its exit holds nothing).
@@ -470,4 +498,23 @@ pub(crate) fn wl_copy(text: &str, hint: &str) -> Result<bool, String> {
     // The wait is data: it holds no admission.
     child.wait().map_err(|error| error.to_string())?;
     written.map(|()| true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Mixdog's shutdown ends the helper's children, whatever their session.
+    #[test]
+    fn an_opened_program_is_no_child_of_this_host() {
+        install(&Scope::open(1));
+        let pid = spawn_detached("sleep", &["60".to_string()]).unwrap();
+        let parent = crate::platform::parent_pid(pid.into());
+        // SAFETY: a plain signal to the program this test started, and a read of its session.
+        let session = unsafe { libc::getsid(pid as i32) };
+        let ended = unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        assert_eq!((ended, session), (0, pid as i32));
+        assert_ne!(parent, i64::from(std::process::id()));
+        assert_eq!(spawn_detached("/missing/program", &[]).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
 }

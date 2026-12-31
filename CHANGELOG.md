@@ -81,6 +81,7 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - Fixed email confirmation cards not showing Bcc, and Shift-clicking to deselect a range in Storage Cleanup selecting everything instead (#722).
 - Fixed deleting PDF pages, replacing text in Word or Excel, and exporting PDFs with LibreOffice potentially altering other content or files (#722).
 - Fixed `mixdog exec` staying open for up to an hour after its answer when a server it started was still running; it now ends right away and leaves the server running.
+- Fixed programs Mixdog opened for you closing by themselves a few minutes later on Windows, or when Mixdog quit or updated on Windows and Linux (#726).
 
 ## v1.5.10 - 2026-12-28
 

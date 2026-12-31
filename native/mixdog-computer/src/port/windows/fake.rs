@@ -1,7 +1,7 @@
 //! A fake Windows below the port: the log is what reached the system, in order, and a test scripts what the system answers
 //! and where a submission is held.
 
-use super::{A11y, Broker, Message, Posted, Refusal, Reply, Staged, WinDriver, WinPort};
+use super::{A11y, Broker, Message, Posted, Refusal, Reply, Staged, StagedLaunch, WinDriver, WinPort};
 use crate::platform::windows_input::Event;
 use crate::platform::{Wid, WinState};
 use crate::port::fake::Pause;
@@ -239,9 +239,12 @@ impl WinDriver for Arc<FakeWin> {
         self.push(format!("clipboard_set {text}"));
         Ok(())
     }
-    fn shell_execute(&self, target: &str) -> windows::core::Result<u32> {
+    fn stage_launch(&self) -> Result<StagedLaunch, String> {
+        Ok(StagedLaunch(None))
+    }
+    fn shell_execute(&self, _staged: StagedLaunch, target: &str) -> Result<windows::core::Result<u32>, String> {
         self.push(format!("shell_execute {target}"));
-        Ok(0)
+        Ok(Ok(0))
     }
     fn create_broker(&self) -> windows::core::Result<Broker> {
         self.hold_inside("create_broker");

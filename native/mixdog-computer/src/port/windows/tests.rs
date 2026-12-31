@@ -171,6 +171,22 @@ fn a_broker_creation_held_across_off_is_not_followed_by_the_activation() {
     assert_eq!(fake.log(), ["create_broker"]);
 }
 
+/// A shell launch prepared, then Off before its hand-over: the shell is never asked.
+#[test]
+fn a_launch_prepared_before_off_is_not_handed_over() {
+    let scope = Scope::open(1);
+    let (port, fake) = FakeWin::port(&scope);
+    let pause = fake.pause_before("shell_execute");
+    std::thread::scope(|threads| {
+        let launching = threads.spawn(|| port.launch(Launch::Shell("x")).map(|_| ()));
+        pause.reached.wait();
+        scope.revoke();
+        pause.resume.wait();
+        assert_eq!(launching.join().unwrap(), Err(REVOKED.to_string()));
+    });
+    assert!(fake.log().is_empty());
+}
+
 /// An activation try: `ShowWindowAsync` held across Off, then no raise, foreground, activation or focus follows; the input
 /// queues it attached are detached through their receipts.
 #[test]

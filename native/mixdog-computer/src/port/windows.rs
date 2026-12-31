@@ -14,6 +14,7 @@
 //!   (`SetWindowLongW` sends the window its style messages), the shield (`EnableWindow` sends `WM_ENABLE`), UI Automation, MSAA,
 //!   the clipboard and the shell.
 
+pub(crate) mod launcher;
 mod real;
 pub(crate) mod shared;
 
@@ -246,12 +247,15 @@ pub(crate) enum Launch<'a> {
 /// Clipboard text staged before its admission (the global memory the clipboard takes over once set).
 pub(crate) struct Staged(pub(crate) Option<real::Global>);
 
+/// The one-shot of a shell launch, started before its admission: outside Mixdog's jobs, waiting for its target.
+pub(crate) struct StagedLaunch(pub(crate) Option<launcher::Launcher>);
+
 /// The activation broker created by one admitted call, used by the next.
 pub(crate) struct Broker(pub(crate) Option<windows::Win32::UI::Shell::IApplicationActivationManager>);
 
 /// The raw Windows calls: each mutating method is exactly one invocation of one external API (one primitive). The real driver
 /// is private to this module; a test hands the port a fake one. Reads (`hung`, `owner`, `foreground`, `iconic`,
-/// `current_thread`, `wait`) and preparation (`stage_text`) change nothing.
+/// `current_thread`, `wait`) and preparation (`stage_text`, `stage_launch`) change nothing.
 pub(crate) trait WinDriver: Send + Sync {
     /// Called before each admission: a test holds a submission here.
     fn preflight(&self, _what: &str) {}
@@ -294,8 +298,11 @@ pub(crate) trait WinDriver: Send + Sync {
     fn clipboard_empty(&self) -> Result<(), String>;
     /// `SetClipboardData` of staged text.
     fn clipboard_set(&self, staged: Staged) -> Result<(), String>;
-    /// `ShellExecuteExW`: the launched process, 0 when the shell names none.
-    fn shell_execute(&self, target: &str) -> windows::core::Result<u32>;
+    /// Prepares a shell launch; no external effect.
+    fn stage_launch(&self) -> Result<StagedLaunch, String>;
+    /// `ShellExecuteExW` by the staged one-shot: the launched process, 0 when the shell names none, or why its answer is not
+    /// known.
+    fn shell_execute(&self, staged: StagedLaunch, target: &str) -> Result<windows::core::Result<u32>, String>;
     /// `CoCreateInstance` of the activation broker.
     fn create_broker(&self) -> windows::core::Result<Broker>;
     /// `IApplicationActivationManager::ActivateApplication`.
@@ -874,8 +881,9 @@ impl WinPort {
     pub(crate) fn launch(&self, launch: Launch<'_>) -> Result<windows::core::Result<u32>, String> {
         match launch {
             Launch::Shell(target) => {
+                let staged = self.driver.stage_launch()?;
                 let _admitted = self.admit("shell_execute", Boundary::HandOver)?;
-                Ok(self.driver.shell_execute(target))
+                self.driver.shell_execute(staged, target)
             }
             Launch::AppId(app_id) => {
                 let broker = {

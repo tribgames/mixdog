@@ -29,6 +29,8 @@ fn main() {
         "--version" => println!("mixdog-computer {}", env!("CARGO_PKG_VERSION")),
         "--probe" => std::process::exit(host::probe()),
         "--cursor-watchdog" => std::process::exit(platform::cursor_watchdog(&std::env::args().nth(2).unwrap_or_default())),
+        #[cfg(windows)]
+        port::windows::launcher::MODE => port::windows::launcher::run(),
         "--screen-input" => std::process::exit(screen_input::run()),
         "--elevated-request" => {
             let args: Vec<String> = std::env::args().skip(2).collect();

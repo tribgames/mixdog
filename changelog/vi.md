@@ -79,6 +79,7 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - Sửa lỗi thẻ xác nhận email không hiển thị Bcc, và thao tác Shift+nhấp để bỏ chọn một vùng trong Dọn dẹp bộ nhớ lại chọn tất cả (#722).
 - Sửa lỗi xóa trang PDF, thay thế văn bản trong Word hoặc Excel và xuất PDF bằng LibreOffice có thể làm thay đổi nội dung hoặc tệp khác (#722).
 - Sửa lỗi `mixdog exec` vẫn mở suốt tới một giờ sau khi trả lời xong khi một máy chủ do nó khởi chạy vẫn đang hoạt động; nay lệnh kết thúc ngay lập tức và vẫn để máy chủ tiếp tục chạy.
+- Sửa lỗi các chương trình do Mixdog mở tự đóng sau vài phút trên Windows, hoặc đóng theo khi Mixdog thoát hay cập nhật trên Windows và Linux (#726).
 
 ## v1.5.10 - 2026-12-28
 

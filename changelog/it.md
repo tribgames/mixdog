@@ -79,6 +79,7 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 - Risolto il problema delle schede di conferma e-mail che non mostravano Copia nascosta (Ccn) e di Maiusc+clic per deselezionare un intervallo nella pulizia di Archiviazione che invece selezionava tutto (#722).
 - Risolto il problema per cui eliminare pagine PDF, sostituire testo in Word o Excel ed esportare PDF con LibreOffice poteva alterare altri contenuti o file (#722).
 - Risolto il problema per cui `mixdog exec` restava aperto fino a un’ora dopo la risposta quando un server avviato da esso era ancora in esecuzione; ora termina subito lasciando il server attivo.
+- Risolto il problema per cui i programmi aperti da Mixdog si chiudevano da soli pochi minuti dopo su Windows, o alla chiusura o aggiornamento di Mixdog su Windows e Linux (#726).
 
 ## v1.5.10 - 2026-12-28
 

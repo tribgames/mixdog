@@ -1,7 +1,8 @@
 //! The raw Windows calls behind the port: the only code that hands input or a change to another application. Nothing here
 //! decides whether a call may happen; `WinPort` does, and it is the only caller.
 
-use super::{A11y, Broker, Message, Posted, Refusal, Reply, Staged, WinDriver};
+use super::launcher::Launcher;
+use super::{A11y, Broker, Message, Posted, Refusal, Reply, Staged, StagedLaunch, WinDriver};
 use crate::platform::windows::input::{self as tracked, Section};
 use crate::platform::windows::native::{self, hwnd};
 use crate::platform::windows_input::Event;
@@ -21,7 +22,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, MOUSEINPUT, SendInput,
     SetActiveWindow, SetFocus, VIRTUAL_KEY,
 };
-use windows::Win32::UI::Shell::{AO_NOERRORUI, ApplicationActivationManager, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::{
+    AO_NOERRORUI, ApplicationActivationManager, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GWL_EXSTYLE, GetWindowLongW, IsHungAppWindow, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_MAXIMIZE,
     SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageCallbackW, SendMessageTimeoutW,
@@ -286,25 +289,14 @@ impl WinDriver for Real {
         set.map(|_| ()).map_err(|error| error.to_string())
     }
 
-    fn shell_execute(&self, target: &str) -> windows::core::Result<u32> {
-        // Shown without activation, so the person's foreground window survives the launch.
-        let file = HSTRING::from(target);
-        let mut request = SHELLEXECUTEINFOW {
-            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
-            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
-            lpFile: PCWSTR(file.as_ptr()),
-            nShow: SW_SHOWNOACTIVATE.0,
-            ..Default::default()
-        };
-        // SAFETY: the request points at `file`, which outlives the call.
-        unsafe {
-            ShellExecuteExW(&mut request)?;
-            if request.hProcess.is_invalid() {
-                return Ok(0);
-            }
-            let pid = GetProcessId(request.hProcess);
-            let _ = CloseHandle(request.hProcess);
-            Ok(pid)
+    fn stage_launch(&self) -> Result<StagedLaunch, String> {
+        Ok(StagedLaunch(Some(Launcher::start()?)))
+    }
+
+    fn shell_execute(&self, staged: StagedLaunch, target: &str) -> Result<windows::core::Result<u32>, String> {
+        match staged.0 {
+            Some(launcher) => launcher.execute(target),
+            None => Ok(Err(E_POINTER.into())),
         }
     }
 
@@ -318,6 +310,30 @@ impl WinDriver for Real {
         // A packaged app starts through the activation broker, which names the process that hosts it.
         // SAFETY: a live manager; the id outlives the call.
         unsafe { manager.ActivateApplication(&HSTRING::from(app_id), PCWSTR::null(), AO_NOERRORUI) }
+    }
+}
+
+/// `ShellExecuteExW`, called by the one-shot ([`super::launcher`]): the launched process, 0 when the shell names none.
+pub(super) fn shell_execute(target: &str) -> windows::core::Result<u32> {
+    // Shown without activation, so the person's foreground window survives the launch.
+    let file = HSTRING::from(target);
+    let mut request = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        // The caller ends right after, so the call must not return with work left to a thread of its own.
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        lpFile: PCWSTR(file.as_ptr()),
+        nShow: SW_SHOWNOACTIVATE.0,
+        ..Default::default()
+    };
+    // SAFETY: the request points at `file`, which outlives the call.
+    unsafe {
+        ShellExecuteExW(&mut request)?;
+        if request.hProcess.is_invalid() {
+            return Ok(0);
+        }
+        let pid = GetProcessId(request.hProcess);
+        let _ = CloseHandle(request.hProcess);
+        Ok(pid)
     }
 }
 
