@@ -50,7 +50,10 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - Les pages, vidéos et Visualiser masqués se mettent désormais en veille pour consommer moins de mémoire ; les appels, les enregistrements, la lecture audio et l’image dans l’image continuent.
 - L’icône de l’application n’a plus de bordure argentée et reste désormais plus nette en petite taille.
 - Les boutons ont été ajustés : en bas sur téléphone ils partagent la largeur, les boutons d’ajout des listes utilisent une icône plus, et Supprimer/Retirer confirment en rouge plein.
+- Sur PC, les menus déroulants s’adaptent désormais à la largeur de leur texte au lieu de s’étirer sur toute la colonne, afin que la flèche reste juste à côté du texte.
 - Sur tablette et PC à écran tactile, les boutons visibles uniquement au survol apparaissent désormais au toucher, comme retirer une pièce jointe ou ouvrir et annuler un fichier modifié ; les branches disposent d’un menu `⋯`.
+- Sur PC et téléphone, le bouton de modèle affiche désormais « Connecter un fournisseur » pour ouvrir la connexion lorsqu’aucun fournisseur n’est connecté, et applique aussitôt le premier modèle choisi à Lead.
+- Sur PC et téléphone, envoyer un message avec un modèle indisponible ouvre désormais le sélecteur de modèle au lieu d’échouer, tout en conservant ce que vous avez saisi.
 - Les messages d’une autre session ou d’un bot affichent désormais le nom de l’expéditeur sous forme d’étiquette au-dessus du message ; appuyez dessus pour ouvrir cette conversation.
 - Les images et vidéos qu’un agent lance ensemble ne renvoient désormais un compte rendu qu’une seule fois lorsque tout est terminé, ce qui économise des jetons ; chacune continue d’apparaître dès qu’elle est prête.
 - La compaction des conversations est désormais plus efficace.
@@ -81,6 +84,7 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - Correction de la suppression de pages PDF, du remplacement de texte dans Word ou Excel et de l’exportation PDF avec LibreOffice qui pouvaient altérer d’autres contenus ou fichiers (#722).
 - Correction de `mixdog exec` qui restait ouvert jusqu’à une heure après sa réponse lorsqu’un serveur qu’il avait démarré tournait encore ; il se termine désormais aussitôt tout en laissant le serveur actif.
 - Correction des programmes ouverts par Mixdog qui se fermaient tout seuls quelques minutes plus tard sous Windows, ou lorsque Mixdog se fermait ou se mettait à jour sous Windows et Linux (#726).
+- Correction des programmes lancés par une commande terminée qui se fermaient lorsque Mixdog se fermait ou se mettait à jour ; les commandes encore en cours restent arrêtées comme avant.
 
 ## v1.5.10 - 2026-12-28
 

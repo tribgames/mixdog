@@ -51,7 +51,10 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - Changed hidden pages, videos and Visualize to rest and use less memory, while calls, recordings, audio playback and picture-in-picture continue.
 - Adjusted the app icon to drop the silver rim and look clearer at small sizes.
 - Adjusted buttons so phone bottom buttons share width, list add buttons use a plus icon, and Delete/Remove confirm in solid red.
+- Changed dropdowns on the PC to fit their text instead of stretching across the column, so the arrow sits next to the text.
 - Changed mouse-only buttons on tablets and touch-screen PCs to show on touch—removing attachments, opening or discarding changed files—with a `⋯` menu for branches.
+- Changed the model button on PC and phone to open sign-in (“Connect a provider”) with no provider, and apply your first picked model to Lead immediately.
+- Changed sending with an unavailable model on PC and phone to open the model picker instead of failing, keeping what you typed.
 - Changed messages from another session or bot to show the sender's name as a tag above the message; tap it to open that conversation.
 - Changed pictures and videos an agent starts together to report back once when all finish, saving tokens; each still appears as soon as it is ready.
 - Changed conversation compaction to be more efficient.
@@ -82,6 +85,7 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - Fixed deleting PDF pages, replacing text in Word or Excel, and exporting PDFs with LibreOffice potentially altering other content or files (#722).
 - Fixed `mixdog exec` staying open for up to an hour after its answer when a server it started was still running; it now ends right away and leaves the server running.
 - Fixed programs Mixdog opened for you closing by themselves a few minutes later on Windows, or when Mixdog quit or updated on Windows and Linux (#726).
+- Fixed programs launched by a finished command closing when Mixdog quit or updated; commands still running are ended as before.
 
 ## v1.5.10 - 2026-12-28
 

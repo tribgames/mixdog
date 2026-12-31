@@ -49,7 +49,10 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - Các trang, video và Trực quan hóa đang ẩn nay tự nghỉ để dùng ít bộ nhớ hơn, trong khi cuộc gọi, bản ghi âm, phát âm thanh và hình trong hình vẫn tiếp tục.
 - Biểu tượng ứng dụng được điều chỉnh bỏ viền bạc và hiển thị rõ nét hơn ở kích thước nhỏ.
 - Điều chỉnh các nút để nút ở cạnh dưới trên điện thoại chia đều chiều rộng, nút thêm trong danh sách dùng biểu tượng dấu cộng, còn Xóa/Gỡ xác nhận bằng nút đỏ đặc.
+- Danh sách thả xuống trên máy tính nay vừa khít độ rộng văn bản thay vì kéo dài hết cả cột, giúp mũi tên nằm ngay cạnh chữ.
 - Trên máy tính bảng và máy tính màn hình cảm ứng, các nút vốn chỉ hiện khi di chuột (như gỡ tệp đính kèm, mở hoặc hủy tệp đã đổi) nay hiện khi chạm, kèm menu `⋯` cho các nhánh.
+- Nút chọn mô hình trên máy tính và điện thoại nay hiển thị “Kết nối nhà cung cấp” để mở đăng nhập khi chưa có nhà cung cấp nào, và áp dụng ngay mô hình đầu tiên bạn chọn cho Lead.
+- Gửi tin nhắn bằng mô hình không còn khả dụng trên máy tính và điện thoại nay mở bộ chọn mô hình thay vì báo lỗi, đồng thời giữ nguyên nội dung bạn đã nhập.
 - Tin nhắn từ phiên khác hoặc bot nay hiển thị tên nơi gửi dưới dạng thẻ phía trên tin nhắn; nhấn vào đó để mở cuộc trò chuyện tương ứng.
 - Ảnh và video do agent khởi chạy cùng lúc nay chỉ báo cáo một lần khi tất cả hoàn tất để tiết kiệm token; từng kết quả vẫn hiện ngay khi sẵn sàng.
 - Cải thiện hiệu quả nén cuộc trò chuyện.
@@ -80,6 +83,7 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - Sửa lỗi xóa trang PDF, thay thế văn bản trong Word hoặc Excel và xuất PDF bằng LibreOffice có thể làm thay đổi nội dung hoặc tệp khác (#722).
 - Sửa lỗi `mixdog exec` vẫn mở suốt tới một giờ sau khi trả lời xong khi một máy chủ do nó khởi chạy vẫn đang hoạt động; nay lệnh kết thúc ngay lập tức và vẫn để máy chủ tiếp tục chạy.
 - Sửa lỗi các chương trình do Mixdog mở tự đóng sau vài phút trên Windows, hoặc đóng theo khi Mixdog thoát hay cập nhật trên Windows và Linux (#726).
+- Sửa lỗi các chương trình do một lệnh đã kết thúc khởi chạy bị đóng theo khi Mixdog thoát hoặc cập nhật; các lệnh vẫn đang chạy tiếp tục được kết thúc như trước.
 
 ## v1.5.10 - 2026-12-28
 

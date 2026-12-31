@@ -49,7 +49,10 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 - Nicht sichtbare Seiten, Videos und Visualisieren ruhen jetzt und verbrauchen weniger Arbeitsspeicher; Anrufe, Aufnahmen, laufendes Audio und Bild-in-Bild laufen weiter.
 - Das App-Symbol kommt jetzt ohne silbernen Rand aus und wirkt in kleinen Größen klarer.
 - Schaltflächen wurden angepasst: Unten auf dem Smartphone teilen sie sich die Breite, Hinzufügen-Schaltflächen in Listen zeigen ein Plus-Symbol, und Löschen/Entfernen bestätigt in vollflächigem Rot.
+- Dropdowns auf dem PC passen sich jetzt der Breite ihres Texts an, statt sich über die ganze Spalte zu strecken, sodass der Pfeil direkt neben dem Text sitzt.
 - Auf Tablets und PCs mit Touchscreen erscheinen Schaltflächen, die sonst nur per Maus sichtbar sind, nun bei Berührung – etwa zum Entfernen von Anhängen oder Öffnen und Verwerfen geänderter Dateien; Branches erhalten ein `⋯`-Menü.
+- Die Modell-Schaltfläche auf PC und Smartphone zeigt ohne verbundenen Anbieter jetzt „Anbieter verbinden“ zum Anmelden an und weist Ihr zuerst gewähltes Modell sofort Lead zu.
+- Beim Senden mit einem nicht mehr verfügbaren Modell auf PC und Smartphone öffnet sich jetzt die Modellauswahl statt einer Fehlermeldung, und Ihr eingegebener Text bleibt erhalten.
 - Nachrichten aus einer anderen Sitzung oder von einem Bot zeigen den Namen des Absenders jetzt als Tag über der Nachricht; ein Tippen darauf öffnet diese Unterhaltung.
 - Bilder und Videos, die ein Agent gemeinsam startet, melden sich erst einmalig zurück, wenn alle fertig sind, und sparen so Token; jedes Ergebnis erscheint dennoch sofort nach Fertigstellung.
 - Das Komprimieren von Unterhaltungen arbeitet jetzt effizienter.
@@ -80,6 +83,7 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 - Das Löschen von PDF-Seiten, das Ersetzen von Text in Word oder Excel und der PDF-Export mit LibreOffice konnten andere Inhalte oder Dateien verändern (#722).
 - `mixdog exec` blieb nach seiner Antwort bis zu einer Stunde geöffnet, wenn ein von ihm gestarteter Server noch lief; es beendet sich jetzt sofort und lässt den Server weiterlaufen.
 - Programme, die Mixdog für Sie geöffnet hat, schlossen sich unter Windows nach wenigen Minuten von selbst oder beendeten sich unter Windows und Linux mit, wenn Mixdog beendet oder aktualisiert wurde (#726).
+- Programme, die ein beendeter Befehl gestartet hatte, schlossen sich beim Beenden oder Aktualisieren von Mixdog mit; noch laufende Befehle werden weiterhin beendet.
 
 ## v1.5.10 - 2026-12-28
 

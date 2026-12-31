@@ -49,7 +49,10 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 - Páginas, vídeos e Visualizar ocultos agora descansam para usar menos memória, enquanto chamadas, gravações, reprodução de áudio e picture-in-picture continuam normalmente.
 - O ícone do aplicativo foi ajustado para remover a borda prateada e ficar mais nítido em tamanhos pequenos.
 - Os botões foram ajustados para que os da parte inferior no celular dividam a largura, os de adicionar em listas usem um ícone de mais e Excluir/Remover confirmem em vermelho sólido.
+- Os menus suspensos no PC agora se ajustam à largura do texto em vez de se estenderem por toda a coluna, deixando a seta ao lado do texto.
 - Em tablets e PCs com tela sensível ao toque, botões que só apareciam com o mouse agora surgem ao tocar — como remover anexos ou abrir e descartar arquivos alterados — com um menu `⋯` para branches.
+- O botão de modelo no PC e no celular agora mostra “Conectar um provedor” para abrir o login quando não há provedor conectado e aplica imediatamente o primeiro modelo escolhido ao Lead.
+- Enviar uma mensagem com um modelo indisponível no PC e no celular agora abre o seletor de modelos em vez de falhar, mantendo o que você digitou.
 - Mensagens de outra sessão ou de um bot agora exibem o nome do remetente como uma tag acima da mensagem; toque nela para abrir essa conversa.
 - Imagens e vídeos iniciados juntos por um agente agora reportam uma única vez quando todos terminam, economizando tokens; cada um continua aparecendo assim que fica pronto.
 - A compactação de conversas ficou mais eficiente.
@@ -80,6 +83,7 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 - Corrigido o problema em que excluir páginas de PDF, substituir texto no Word ou Excel e exportar PDFs com o LibreOffice podiam alterar outros conteúdos ou arquivos (#722).
 - Corrigido o problema em que o `mixdog exec` ficava aberto por até uma hora após a resposta quando um servidor iniciado por ele continuava em execução; agora ele encerra imediatamente e deixa o servidor rodando.
 - Corrigido o problema em que programas abertos pelo Mixdog fechavam sozinhos alguns minutos depois no Windows, ou quando o Mixdog era fechado ou atualizado no Windows e no Linux (#726).
+- Corrigido o problema em que programas iniciados por um comando já concluído fechavam quando o Mixdog era fechado ou atualizado; comandos ainda em execução continuam sendo encerrados como antes.
 
 ## v1.5.10 - 2026-12-28
 

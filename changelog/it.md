@@ -49,7 +49,10 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 - Pagine, video e Visualizza nascosti vanno ora a riposo per usare meno memoria, mentre chiamate, registrazioni, audio in riproduzione e picture-in-picture continuano.
 - L’icona dell’app non ha più il bordo argentato ed è ora più nitida alle dimensioni ridotte.
 - I pulsanti sono stati rivisti: quelli in basso sul telefono condividono la larghezza, quelli di aggiunta negli elenchi usano un’icona più ed Elimina/Rimuovi confermano in rosso pieno.
+- I menu a discesa su PC si adattano ora alla larghezza del testo invece di estendersi per l’intera colonna, così la freccia resta accanto al testo.
 - Su tablet e PC con schermo touch, i pulsanti visibili solo col mouse ora compaiono al tocco, come rimuovere un allegato o aprire e scartare file modificati; i branch hanno un menu `⋯`.
+- Il pulsante del modello su PC e telefono mostra ora «Connetti un provider» per aprire l’accesso quando nessun provider è connesso e applica subito a Lead il primo modello scelto.
+- L’invio con un modello non più disponibile su PC e telefono apre ora il selettore dei modelli invece di fallire, mantenendo ciò che hai scritto.
 - I messaggi provenienti da un’altra sessione o da un bot mostrano ora il nome del mittente come tag sopra il messaggio; toccalo per aprire quella conversazione.
 - Immagini e video avviati insieme da un agente ora inviano un unico report quando sono tutti pronti, risparmiando token; ciascuno compare comunque appena pronto.
 - La compattazione delle conversazioni è ora più efficiente.
@@ -80,6 +83,7 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 - Risolto il problema per cui eliminare pagine PDF, sostituire testo in Word o Excel ed esportare PDF con LibreOffice poteva alterare altri contenuti o file (#722).
 - Risolto il problema per cui `mixdog exec` restava aperto fino a un’ora dopo la risposta quando un server avviato da esso era ancora in esecuzione; ora termina subito lasciando il server attivo.
 - Risolto il problema per cui i programmi aperti da Mixdog si chiudevano da soli pochi minuti dopo su Windows, o alla chiusura o aggiornamento di Mixdog su Windows e Linux (#726).
+- Risolto il problema per cui i programmi avviati da un comando già terminato si chiudevano alla chiusura o all’aggiornamento di Mixdog; i comandi ancora in esecuzione vengono terminati come prima.
 
 ## v1.5.10 - 2026-12-28
 
