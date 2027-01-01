@@ -215,6 +215,9 @@ pub struct RemoteCapabilities {
     pub activity_rail_layout: bool,
     /// The encrypted HTTP media lane.
     pub media_e2ee: bool,
+    /// `thread/approval/answer` takes `response: "instead"`, the person's own words on a secret or takeover card.
+    #[serde(default)]
+    pub approval_instead: bool,
 }
 
 /// What the core knows about this connection.

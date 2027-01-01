@@ -154,6 +154,8 @@ struct RawInspected {
 #[serde(rename_all = "camelCase", default)]
 struct RawSentText {
     text: String,
+    omitted: usize,
+    text_key: String,
     masked: bool,
     enclosed: bool,
     editor_key: String,
@@ -172,6 +174,8 @@ impl From<RawSentText> for SentText {
     fn from(raw: RawSentText) -> Self {
         Self {
             text: raw.text,
+            omitted: raw.omitted,
+            text_key: raw.text_key,
             masked: raw.masked,
             enclosed: raw.enclosed,
             editor_key: raw.editor_key,

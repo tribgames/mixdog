@@ -19,6 +19,7 @@ export interface PeerFlags {
   peerVisualize: boolean;
   peerFileDownloads: boolean;
   peerSecretInput: boolean;
+  peerApprovalInstead: boolean;
   peerBrowserWebrtc: number;
   peerBrowserFit: boolean;
   peerBrowserInputOrder: boolean;
@@ -47,6 +48,7 @@ export function peerFlagsOf(capabilities: ServerCapabilities): PeerFlags {
     peerVisualize: on('visualize'),
     peerFileDownloads: on('fileDownloads'),
     peerSecretInput: on('secretInput'),
+    peerApprovalInstead: on('approvalInstead'),
     peerBrowserWebrtc: typeof remote.browserWebrtc === 'number' ? remote.browserWebrtc : 0,
     peerBrowserFit: on('browserFit'),
     peerBrowserInputOrder: on('browserInputOrder'),

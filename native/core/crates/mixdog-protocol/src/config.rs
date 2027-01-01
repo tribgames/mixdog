@@ -60,7 +60,6 @@ pub mod keys {
     pub const REMOTE_ENABLED: &str = "remote.enabled";
     pub const TOOL_POLICY: &str = "toolPolicy";
     pub const ONBOARDING: &str = "onboarding";
-    pub const TERMINAL_PROFILES: &str = "terminal.profiles";
 }
 
 /// The desktop's own state files that live as config keys here: the file the desktop kept in Node and the key it migrates to. The

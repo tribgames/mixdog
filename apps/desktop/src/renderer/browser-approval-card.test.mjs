@@ -844,6 +844,17 @@ test('a card of a text that is sent shows it whole under its title and sends wha
     assert.equal(docked.querySelector('.approval-edit'), null, 'a text the core cannot take back changed is only read');
     await api.send({ id: 'draft', closed: true });
 
+    await api.send(prompt({ id: 'cut', sendText: 'head', sendTextOmitted: 7 }));
+    assert.equal(
+      docked.querySelector('.approval-words ~ .approval-text').textContent,
+      '7 more characters are not shown here. They are sent too.'
+    );
+    await api.send({ id: 'cut', closed: true });
+
+    await api.send(prompt({ id: 'unread', sendTextUnread: true }));
+    assert.match(docked.querySelector('.approval-prompt').textContent, /This card cannot show what is sent\./);
+    await api.send({ id: 'unread', closed: true });
+
     const editable = (id) =>
       api.send(prompt({ id, remember: { kinds: ['post'], session: true }, sendText: 'draft', sendTextEditable: true }));
     const type = (value) =>

@@ -4756,6 +4756,28 @@
       ],
       "type": "object"
     },
+    "DiagnosticsRepairDoctorParams": {
+      "description": "Params of `diagnostics/repairDoctor`: one `issue` id of a run's `issues`.",
+      "properties": {
+        "issue": {
+          "type": "string"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "issue",
+        "opId"
+      ],
+      "type": "object"
+    },
     "DiagnosticsRunDoctorParams": {
       "description": "Params of `diagnostics/runDoctor`.",
       "properties": {
@@ -16414,6 +16436,11 @@
           "description": "`desktop.activityRailLayout` is written: every item of the activity rail moves. A core without it stores the pins alone, even where its config still holds a layout.",
           "type": "boolean"
         },
+        "approvalInstead": {
+          "default": false,
+          "description": "`thread/approval/answer` takes `response: \"instead\"`, the person's own words on a secret or takeover card.",
+          "type": "boolean"
+        },
         "browserDrive": {
           "description": "The remote browser pane may send the `viewport` control.",
           "type": "boolean"
@@ -17331,6 +17358,7 @@
           "$ref": "#/definitions/RemoteCapabilities",
           "default": {
             "activityRailLayout": false,
+            "approvalInstead": false,
             "browserDrive": false,
             "browserFit": false,
             "browserInputOrder": false,
@@ -29740,6 +29768,12 @@
       "result": {
         "$ref": "#/definitions/DevComputerRunResult"
       }
+    },
+    "diagnostics/repairDoctor": {
+      "params": {
+        "$ref": "#/definitions/DiagnosticsRepairDoctorParams"
+      },
+      "result": true
     },
     "diagnostics/runDoctor": {
       "params": {

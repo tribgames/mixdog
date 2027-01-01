@@ -313,13 +313,15 @@ test('a paired phone opens the PC’s page in its remote browser view, which can
   const approval = loginTakeover('l5', { surfaceSessionId: 'sess-parent' });
   Object.assign(approval.takeover, { tab: 'p3', favicon });
   await withCard(phone, approval, { hostSessionId: 'sess-parent' }, async (ui) => {
-    assert.deepEqual(browserTakeoverRequest('sess-login', 'p3:4'), { id: 'l5', viewer: 'sess-parent', favicon });
+    const request = { id: 'l5', owner: 'sess-login', viewer: 'sess-parent', favicon, stopping: false };
+    assert.deepEqual(browserTakeoverRequest('sess-login', 'p3:4', 'sess-parent'), request);
+    assert.equal(browserTakeoverRequest('sess-login', 'p3:4', 'sess-login'), null, 'another conversation has no card');
     await ui.click(ui.button('Open sign-in'));
     assert.deepEqual(phone.shown, [['sess-login', 'p3']]);
     assert.deepEqual(phone.reveals, ['sess-parent']);
     assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
   });
-  assert.equal(browserTakeoverRequest('sess-login', 'p3:4'), null, 'the hold ends with the card');
+  assert.equal(browserTakeoverRequest('sess-login', 'p3:4', 'sess-parent'), null, 'the hold ends with the card');
 });
 
 test('nothing of a sign-in can be chosen before the agent has stopped but Cancel, which Esc presses; readiness is asked of the asking session', async () => {

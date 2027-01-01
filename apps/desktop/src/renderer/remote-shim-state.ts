@@ -155,6 +155,9 @@ export interface RemoteShimState {
   /** The current host advertised `secretInput`: it takes the value a takeover
    *  ends in, typed on this device. Absent means an older host. */
   peerSecretInput: boolean;
+  /** The current host advertised `approvalInstead`: a hand-over card's typed
+   *  answer reaches it. Absent means an older host. */
+  peerApprovalInstead: boolean;
   /** The current host advertised `browserWebrtc` (shared/remote-webrtc.ts):
    *  its value when it is the version this client speaks, else 0. */
   peerBrowserWebrtc: number;
@@ -458,6 +461,7 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     peerVisualize: false,
     peerFileDownloads: false,
     peerSecretInput: false,
+    peerApprovalInstead: false,
     peerBrowserWebrtc: 0,
     peerBrowserFit: null,
     peerBrowserInputOrder: false,

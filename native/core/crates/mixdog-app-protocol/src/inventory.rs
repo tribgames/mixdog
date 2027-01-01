@@ -715,6 +715,7 @@ pub static INVENTORY: &[(InventoryList, &str, Target)] = &[
     (InventoryList::Actions, "abandonUndo", Target::Method("thread/undo/abandon")),
     (InventoryList::Actions, "rewindToItem", Target::Method("thread/rewind")),
     (InventoryList::Actions, "runDoctor", Target::Method("diagnostics/runDoctor")),
+    (InventoryList::Actions, "repairDoctor", Target::Method("diagnostics/repairDoctor")),
     (InventoryList::Actions, "runScheduleNow", Target::Method("channel/runScheduleNow")),
     (InventoryList::Actions, "runUpdateNow", Target::Method("update/runUpdateNow")),
     (InventoryList::Actions, "runWebhookNow", Target::Method("channel/runWebhookNow")),

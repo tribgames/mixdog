@@ -427,6 +427,14 @@ export function BrowserApprovalCard({
             <p className="approval-text">{spelled(prompt.sendText)}</p>
           </ApprovalWords>
         ))}
+      {prompt.sendTextOmitted && (
+        <p className="approval-text">
+          {t('{{n}} more characters are not shown here. They are sent too.', {
+            n: prompt.sendTextOmitted.toLocaleString(),
+          })}
+        </p>
+      )}
+      {prompt.sendTextUnread && <p className="approval-text">{t('This card cannot show what is sent.')}</p>}
       {prompt.details && !prompt.sendText && <ApprovalRaw text={prompt.details} />}
       {!beside && <ApprovalOwnWords />}
     </ApprovalPrompt>

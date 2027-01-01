@@ -133,6 +133,7 @@ const CAPABILITIES: &[(&str, &str, &[&str])] = &[
     ("config/testNetworkProxy", "testNetworkProxy", &[]),
     ("connector/addConnectorAccount", "addConnectorAccount", &["input"]),
     ("connector/listConnectorTools", "listConnectorTools", &["connectorId"]),
+    ("diagnostics/repairDoctor", "repairDoctor", &["issue"]),
     ("diagnostics/runDoctor", "runDoctor", &[]),
     ("import/cancelConversationImport", "cancelConversationImport", &["params"]),
     ("import/getConversationImportJobs", "getConversationImportJobs", &[]),

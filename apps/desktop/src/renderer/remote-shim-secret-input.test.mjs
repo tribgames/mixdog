@@ -29,6 +29,14 @@ test('a paired phone gives the value a takeover ends in while its host takes it,
   );
 });
 
+test('a typed answer is offered only where the host says it takes `instead`, which a 1.5.10 host does not', async () => {
+  await withPhoneApi({}, async ({ ctx, api }) => {
+    assert.equal(api.remoteInsteadRefused, true);
+    ctx.peerApprovalInstead = true;
+    assert.equal(api.remoteInsteadRefused, false);
+  });
+});
+
 test('paired clients can cancel a handoff or approve ordinary work but never answer a secret card', async () => {
   await withPhoneApi(
     { provideSecretInput: () => true, resolveToolApprovalForSession: () => true },

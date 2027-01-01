@@ -3746,6 +3746,28 @@
       ],
       "type": "object"
     },
+    "DiagnosticsRepairDoctorParams": {
+      "description": "Params of `diagnostics/repairDoctor`: one `issue` id of a run's `issues`.",
+      "properties": {
+        "issue": {
+          "type": "string"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "issue",
+        "opId"
+      ],
+      "type": "object"
+    },
     "DiagnosticsRunDoctorParams": {
       "description": "Params of `diagnostics/runDoctor`.",
       "properties": {
@@ -24982,6 +25004,29 @@
         },
         "params": {
           "$ref": "#/definitions/DiagnosticsRunDoctorParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Repairs one issue of a `diagnostics/runDoctor` report.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "diagnostics/repairDoctor"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/DiagnosticsRepairDoctorParams"
         }
       },
       "required": [

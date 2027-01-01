@@ -15,7 +15,7 @@ use mixdog_browser_policy::suffix::registrable_domain;
 use mixdog_js::JsRegex;
 use mixdog_js::js_to_lowercase;
 use mixdog_js::js_trim;
-use mixdog_js::slice_utf16;
+use mixdog_js::utf16_len;
 use mixdog_protocol::ThreadId;
 
 use super::approval_rules;
@@ -63,8 +63,8 @@ static SELECTOR_VALUE_ATTR: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_st
 
 const MASKED_VALUE: &str = "••••";
 const MAX_STEP_VALUE_CHARS: usize = 80;
-/// The longest sent text a card shows, in UTF-16 units: the limit of the body of a connector's card.
-const SEND_TEXT_LIMIT: usize = 40_000;
+/// The longest sent text a card takes changes of: its editor's `maxLength`.
+const SEND_TEXT_EDIT_LIMIT: usize = 40_000;
 /// The longest value of a field beside a sent text.
 const DRAFT_FIELD_CHARS: usize = 300;
 const BROWSER_SITE_LIMIT: usize = 180;
@@ -225,10 +225,15 @@ impl StepDomFacts {
     }
 }
 
-/// The whole text of the editor a step sends from, line breaks kept.
+/// The text of the editor a step sends from, line breaks kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SentText {
+    /// The whole text, or its start when the page left some out.
     pub text: String,
+    /// Characters of the text the page left out of `text`.
+    pub omitted: usize,
+    /// The page's digest of the whole text when `omitted`; empty otherwise.
+    pub text_key: String,
     /// The editor holds a secret: its text is bound but never shown.
     pub masked: bool,
     /// One form or dialog holds both the control and the editor.
@@ -244,12 +249,17 @@ pub struct SentText {
 impl SentText {
     /// What an approval binds: equal exactly when the text ([`text_identity`]), its editor and the fields beside it are.
     pub fn key(&self) -> String {
-        command_hash(&format!("{}\0{}\0{}", self.editor_key, self.fields_key, text_identity(&self.text)))
+        command_hash(&format!("{}\0{}\0{}", self.editor_key, self.fields_key, self.identity()))
+    }
+
+    /// A text handed back in part is told by the digest of the whole.
+    fn identity(&self) -> String {
+        if self.text_key.is_empty() { text_identity(&self.text) } else { format!("\0{}", self.text_key) }
     }
 
     /// The text where it stands, whatever is beside it: what one approval covers.
     pub fn draft_key(&self) -> String {
-        draft_key(&self.editor_key, &self.text)
+        command_hash(&format!("{}\0{}", self.editor_key, self.identity()))
     }
 }
 
@@ -1136,9 +1146,28 @@ pub fn classify(plan: &AskPlan, command: &ApprovalCommand, facts: TargetFacts) -
     let target = target_token(&steps);
     let sent = command.step.dom.as_ref().and_then(|dom| dom.sent_text.as_ref()).filter(|_| command.attended_chat && kind == BrowserApprovalKind::Post);
     let shown = sent.filter(|sent| !sent.masked && !command.step.sensitive);
-    let send_text = shown.map(|sent| slice_utf16(&redact_browser_text(&sent.text), SEND_TEXT_LIMIT));
+    let send_text_omitted = shown.map_or(0, |sent| sent.omitted);
+    let send_text = shown.map(|sent| {
+        let mut text = redact_browser_text(&sent.text);
+        if sent.omitted > 0 {
+            // In the text itself for a card that does not know `send_text_omitted`.
+            text.push_str(&format!("\n[… +{}]", sent.omitted));
+        }
+        text
+    });
+    // A text there may be, and the card has none of it: hidden, or its editor could not be read.
+    let send_text_unread = command.attended_chat
+        && kind == BrowserApprovalKind::Post
+        && command.steps.is_empty()
+        && command.fields.is_empty()
+        && (sent.is_some() && shown.is_none() || command.step.dom.as_ref().is_none_or(|dom| !dom.resolved));
     // Several editors have their keys joined by a space: no changed text could be put back into them.
-    let whole = shown.filter(|sent| !sent.editor_key.contains(' ') && send_text.as_deref().map(text_identity) == Some(text_identity(&sent.text)));
+    let whole = shown.filter(|sent| {
+        !sent.editor_key.contains(' ')
+            && sent.omitted == 0
+            && utf16_len(&sent.text) <= SEND_TEXT_EDIT_LIMIT
+            && send_text.as_deref().map(text_identity) == Some(text_identity(&sent.text))
+    });
     let prompt = BrowserApprovalPrompt {
         thread_id: command.thread_id.clone(),
         action: normalized_action(&command.step.action),
@@ -1168,6 +1197,8 @@ pub fn classify(plan: &AskPlan, command: &ApprovalCommand, facts: TargetFacts) -
         payment,
         submit_risk,
         send_text,
+        send_text_omitted,
+        send_text_unread,
         send_text_key: shown.map(SentText::draft_key).unwrap_or_default(),
         send_text_editor: whole.map(|sent| sent.editor_key.clone()).unwrap_or_default(),
     };
@@ -1311,7 +1342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sent_text_is_shown_whole_redacted_and_cut_at_the_cards_limit() {
+    fn a_card_says_how_much_of_a_sent_text_it_leaves_out_or_that_it_cannot_show_it() {
         let to = InspectedFormField { label: "To".into(), value: "r".repeat(400), non_secret: true, ..Default::default() };
         let ask = |text: String, masked: bool, attended_chat: bool| {
             let mut command = click("Reply");
@@ -1328,14 +1359,33 @@ mod tests {
         assert_eq!(shown.prompt.send_text.as_deref(), Some("one\n\ntwo ?token=[REDACTED]"));
         assert_eq!(shown.prompt.form_fields[0].value.chars().count(), 300);
         assert_ne!(shown.prompt.send_text_key, ask("one\n\ntwo ?token=zzzzzz123456".into(), false, true).prompt.send_text_key, "the exact text is the key");
-        let cut = ask("가".repeat(40_001), false, true);
-        assert_eq!(cut.prompt.send_text.as_ref().unwrap().chars().count(), 40_000);
+        let part = |text_key: &str| {
+            let mut command = click("Reply");
+            command.attended_chat = true;
+            let sent = SentText { text: "head".into(), omitted: 7, text_key: text_key.into(), editor_key: "k1".into(), ..Default::default() };
+            command.step.dom = Some(StepDomFacts { resolved: true, sent_text: Some(sent), ..Default::default() });
+            let planned = plan(&policy(), &command).unwrap().unwrap();
+            classify(&planned, &command, TargetFacts { url: "https://a.test/".into(), ..Default::default() })
+        };
+        let cut = part("one");
+        assert_eq!((cut.prompt.send_text.as_deref(), cut.prompt.send_text_omitted), (Some("head\n[… +7]"), 7));
+        assert_ne!(cut.prompt.send_text_key, part("two").prompt.send_text_key, "what is left out is bound");
+        assert_ne!(cut.binding.sent_text_key, part("two").binding.sent_text_key);
+        let mut unread = click("Send");
+        unread.attended_chat = true;
+        unread.step.dom = Some(StepDomFacts { unresolved: true, ..Default::default() });
+        let planned = plan(&policy(), &unread).unwrap().unwrap();
+        let unread = classify(&planned, &unread, TargetFacts { url: "https://a.test/".into(), ..Default::default() });
+        assert!(unread.prompt.send_text.is_none() && unread.prompt.send_text_unread);
         let masked = ask("secret".into(), true, true);
         // Only a text shown exactly as it stands in the editor may be changed.
         for ask in [&shown, &cut, &masked] {
             assert_eq!(ask.prompt.send_text_editor, "");
         }
         assert_eq!(ask("one\n\ntwo".into(), false, true).prompt.send_text_editor, "k1");
+        assert!(masked.prompt.send_text_unread && !shown.prompt.send_text_unread);
+        let longest = ask("가".repeat(40_000), false, true).prompt;
+        assert_eq!((longest.send_text, longest.send_text_editor.as_str()), (Some("가".repeat(40_000)), "k1"));
         assert!(masked.prompt.send_text.is_none() && masked.prompt.send_text_key.is_empty() && !masked.binding.sent_text_key.is_empty());
         let elsewhere = ask("hello".into(), false, false);
         assert!(elsewhere.prompt.send_text.is_none() && elsewhere.binding.sent_text_key.is_empty());

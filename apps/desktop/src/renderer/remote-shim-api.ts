@@ -734,6 +734,11 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
   });
   // Read per access: a reconnect may reach a host that predates `termSizeOwner`.
   Object.defineProperty(api, 'remoteTermSizeOwner', { enumerable: true, get: () => ctx.peerTermSizeOwner === true });
+  // Read per access: a reconnect may reach a host that predates `approvalInstead`.
+  Object.defineProperty(api, 'remoteInsteadRefused', {
+    enumerable: true,
+    get: () => ctx.peerApprovalInstead !== true,
+  });
   // Read per access: a reconnect may reach a host that predates `usageRequests`.
   Object.defineProperty(api, 'remoteUsageRequests', { enumerable: true, get: () => ctx.peerUsageRequests === true });
   // Read per access: only a host advertising `secretInput` takes the value a takeover ends in from this device. A secret card

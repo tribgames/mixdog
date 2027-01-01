@@ -580,6 +580,33 @@ __MIXDOG_ACCNAME__
   };
   const realmOf = (el) => (el.ownerDocument && el.ownerDocument.defaultView) || globalThis;
   const dialogSelector = 'dialog, [role="dialog"], [role="alertdialog"]';
+  // The most of a sent text a reply carries, in bytes of its JSON: the host refuses a reply over 192 KiB, and the card is one message of
+  // the core's 512 KiB control reserve, its picture included. The first target is the one a card is about: 128 KiB holds the 40,000
+  // units a card takes changes of, in any script. Further targets of the same reply share 32 KiB.
+  const textRoomOf = (index) => (index ? Math.floor((32 * 1024) / (specs.length - 1)) : 128 * 1024);
+  let textRoom = textRoomOf(0);
+  const jsonBytes = (code) => {
+    if (code === 34 || code === 92) return 2;
+    if (code < 32) return (code >= 8 && code <= 10) || code === 12 || code === 13 ? 2 : 6;
+    if (code < 128) return 1;
+    if (code < 2048) return 2;
+    if (code >= 0xd800 && code <= 0xdfff) return 6;
+    return code < 65536 ? 3 : 4;
+  };
+  // `text`, or the start of it that fits, then with how many characters are left out and what tells the whole text from another.
+  const handedBack = (text) => {
+    let bytes = 0;
+    let end = 0;
+    for (const char of text) {
+      bytes += jsonBytes(char.codePointAt(0));
+      if (bytes > textRoom) break;
+      end += char.length;
+    }
+    if (end === text.length) return { text };
+    let omitted = 0;
+    for (const _ of text.slice(end)) omitted += 1;
+    return { text: text.slice(0, end), omitted, textKey: digest(text) };
+  };
   // The text sent from `editors` and what stands beside it in `scope`; `enclosed`: a form or dialog holds both the control and them.
   const draftOf = (editors, scope, fields, enclosed) => {
     const beside = scope
@@ -594,7 +621,7 @@ __MIXDOG_ACCNAME__
       if (row) rows.push(row);
     }
     return {
-      text: editors.map(({ text }) => text).join('\n\n'),
+      ...handedBack(editors.map(({ text }) => text).join('\n\n')),
       masked: editors.some(({ node, text }) => isSensitiveField(node, text)),
       enclosed,
       editorKey: editors.map(({ node }) => nodeIdentityOf(node, realmOf(node))).join(' '),
@@ -831,7 +858,8 @@ __MIXDOG_ACCNAME__
       ...(sentText ? { sentText } : {}),
     };
   };
-  const inspect = (spec) => {
+  const inspect = (spec, index) => {
+    textRoom = textRoomOf(index);
     const found = findTarget(spec);
     if (!found.el) {
       if (!found.inIframe) return null;

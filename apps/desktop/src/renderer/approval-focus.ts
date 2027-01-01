@@ -32,6 +32,8 @@ export interface ApprovalHold {
   /** When a word was last typed on a question whose keys had settled: the composer takes it, and no key right after it
    *  answers. */
   word: number;
+  /** The composer's field the focus goes to as the card leaves. */
+  composer?: HTMLElement | null;
 }
 
 const holds = new WeakMap<HTMLElement, ApprovalHold>();
@@ -288,6 +290,12 @@ export function giveKeysTo(asking: HTMLElement): void {
   (asking.querySelector<HTMLElement>('[data-initial]') ?? first)?.focus({ preventScroll: true });
 }
 
+/** As `card` leaves, the focus goes to the composer's `field` in whose place it stands, wherever it was as the card came. */
+export function leaveKeysTo(card: HTMLElement, field: HTMLElement): void {
+  const hold = holds.get(card);
+  if (hold) hold.composer = field;
+}
+
 /** The approval card waiting in the place of this composer, which is not drawn meanwhile (15-approval-prompt.css). */
 export const approvalInPlaceOf = (field: HTMLElement): HTMLElement | null =>
   field
@@ -320,12 +328,12 @@ export function useApprovalHold(
     }
     const composer = ownComposer(card, arrival);
     const taken = focusApprovalCard(card, arrival);
-    if (!composer || (hold.armed && !taken)) return undefined;
+    hold.composer = hold.armed && !taken ? null : composer;
     return () => {
       const active = document.activeElement;
-      if (!composer.isConnected || phoneSurface() || touchPrimaryPointer()) return;
+      if (!hold.composer?.isConnected || phoneSurface() || touchPrimaryPointer()) return;
       if (active && active !== document.body && !card.contains(active)) return;
-      composer.focus({ preventScroll: true });
+      hold.composer.focus({ preventScroll: true });
     };
   }, [ref, decided, arrival, hold]);
   return hold;

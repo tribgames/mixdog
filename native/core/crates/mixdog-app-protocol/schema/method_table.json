@@ -8300,6 +8300,30 @@
       }
     },
     {
+      "class": "C2",
+      "method": "diagnostics/repairDoctor",
+      "mutation": {
+        "domain": "diagnostics",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "diagnostics",
+        "field": "threadId",
+        "kind": "threadOrDomain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "DiagnosticsRepairDoctorParams",
+      "result": "JsonValue",
+      "scope": {
+        "field": "threadId",
+        "kind": "threadOrNone"
+      }
+    },
+    {
       "class": "C1",
       "method": "project/list",
       "mutation": {

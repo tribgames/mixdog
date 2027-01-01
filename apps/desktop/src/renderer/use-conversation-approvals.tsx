@@ -13,6 +13,7 @@ import {
 } from './ApprovalCard';
 import { takeHandedOver, useHandedOver } from './conversation-handed-over';
 import { BrowserApprovalCard, useBrowserApprovals } from './BrowserApprovalHost';
+import { endBrowserTakeover } from './browser-takeover-input';
 import { QuestionCard } from './QuestionCard';
 import { AskUserRecord, formatLocalAskUserResult } from './ask-user-record';
 import { useAgentChatSession } from './agent-chat-mode';
@@ -70,6 +71,27 @@ function useLocalDecidedApproval(snapshot: ConversationView, decidedSessionId: s
   return { localDecided, setLocalDecided, resolvedRef };
 }
 
+const handsOverBrowser = (approval: ConversationView['toolApproval']): boolean =>
+  approval?.kind === 'takeover' && approvalCardModel(approval).surface === 'browser';
+
+/** Tells of a browser hand-over that left the conversation with an end: answered on another device, out of time or taken
+ *  back. One that is only out of sight (another chat, a lost connection) has none yet. */
+function useTakeoverEnd(snapshot: ConversationView, viewer: string): void {
+  const waiting = useRef<{ id: string; owner: string; viewer: string } | null>(null);
+  useEffect(() => {
+    const { toolApproval: pending, toolApprovalResult, shownApprovalResult } = snapshot;
+    const id = String(pending?.id ?? '');
+    const before = waiting.current;
+    const ended = [toolApprovalResult, shownApprovalResult].some((told) => told && String(told.id) === before?.id);
+    if (before?.viewer === viewer && before.id !== id && ended) {
+      waiting.current = null;
+      endBrowserTakeover(before, false);
+    }
+    if (pending)
+      waiting.current = handsOverBrowser(pending) ? { id, owner: String(pending.sessionId || viewer), viewer } : null;
+  }, [snapshot, viewer]);
+}
+
 export function useConversationApprovals(
   snapshot: ConversationView,
   routeSessionIdRef: RefObject<string>,
@@ -112,6 +134,7 @@ export function useConversationApprovals(
   }, [refusedElsewhere, decidedSessionId, pendingApprovalId]);
   const answeredElsewhere = refusedElsewhere?.sessionId === decidedSessionId ? refusedElsewhere : null;
   const viewerDevice = useViewerDevice();
+  useTakeoverEnd(snapshot, decidedSessionId);
   // Agent mode (agent-chat-mode.ts) narrows both cards to the bubble column together.
   const agentMode = useAgentChatSession(decidedSessionId);
   // Held requests in an agent's home thread fold away once their settling row arrives.
@@ -194,6 +217,8 @@ export function useConversationApprovals(
       if (accepted === true && sameSession) decidedLocally.current.ids.add(approvalId);
       if (accepted === true) {
         releaseApprovalCardState(approvalId);
+        if (handsOverBrowser(pendingApproval))
+          endBrowserTakeover({ id: approvalId, owner: askingSession, viewer: decidedSessionId }, true);
         // An acceptance that lands after the pane moved on to another approval holds nothing: it would replace that one's hold.
         if (draftsApprovalId.current === approvalId) setAnsweredHere({ id: approvalId, decision });
         // A sign-in taken over goes on as the next card, and words in place of done are an answer: nothing was denied.

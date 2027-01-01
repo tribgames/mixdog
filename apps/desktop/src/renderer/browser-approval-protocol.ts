@@ -74,8 +74,12 @@ export type BrowserApprovalPrompt = {
   snapshot?: ApprovalPageSnapshotData;
   /** Click-only submit form field/value rows (secrets masked). */
   formFields?: Array<{ label: string; value: string; masked?: boolean }>;
-  /** The text that is sent, whole. */
+  /** The text that is sent, whole unless `sendTextOmitted`. */
   sendText?: string;
+  /** Characters that are sent but not in `sendText`. */
+  sendTextOmitted?: number;
+  /** The step may send a text the card has none of. */
+  sendTextUnread?: boolean;
   /** The person may change it before allowing: it is the editor's own, nothing masked or cut. */
   sendTextEditable?: boolean;
   paths: string[];
@@ -120,17 +124,20 @@ function normalizeFiles(value: unknown): BrowserApprovalPrompt['files'] {
   });
 }
 
-function normalizeFormFields(value: unknown): BrowserApprovalPrompt['formFields'] {
-  if (!Array.isArray(value)) return undefined;
-  const out = value
-    .filter(isObj)
+/** The form's rows, and apart from them the row that is the text being sent. */
+function normalizeFormFields(value: unknown): Pick<BrowserApprovalPrompt, 'formFields' | 'sendText'> {
+  if (!Array.isArray(value)) return {};
+  const rows = value.filter(isObj);
+  const sendText = text(rows.find((field) => field.sentText === true)?.value);
+  const formFields = rows
+    .filter((field) => field.sentText !== true)
     .map((field) => ({
       label: text(field.label),
       value: text(field.value),
       ...(field.masked === true ? { masked: true } : {}),
     }))
     .filter((field) => field.value.length > 0);
-  return out.length ? out : undefined;
+  return { ...(formFields.length ? { formFields } : {}), ...(sendText ? { sendText } : {}) };
 }
 
 const VALID_VERBS: ReadonlySet<string> = new Set(STEP_VERBS);
@@ -170,7 +177,6 @@ export function browserApprovalPrompt(
     : null;
   const files = normalizeFiles(card.files);
   const steps = normalizeSteps(card.steps);
-  const formFields = normalizeFormFields(card.formFields);
   const pageTitle = text(card.pageTitle).trim();
   const favicon = safeApprovalImageUrl(card.favicon);
   const snapshot = parseApprovalPageSnapshot(card.snapshot);
@@ -189,8 +195,11 @@ export function browserApprovalPrompt(
     ...(pageTitle ? { pageTitle } : {}),
     ...(favicon ? { favicon } : {}),
     ...(snapshot ? { snapshot } : {}),
-    ...(formFields ? { formFields } : {}),
-    ...(text(card.sendText) ? { sendText: text(card.sendText) } : {}),
+    ...normalizeFormFields(card.formFields),
+    ...(typeof card.sendTextOmitted === 'number' && card.sendTextOmitted > 0
+      ? { sendTextOmitted: card.sendTextOmitted }
+      : {}),
+    ...(card.sendTextUnread === true ? { sendTextUnread: true } : {}),
     ...(card.sendTextEditable === true ? { sendTextEditable: true } : {}),
     paths: strings(card.paths),
     ...(text(card.origin) ? { origin: text(card.origin) } : {}),

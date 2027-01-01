@@ -98,6 +98,25 @@ test("a hand-over's words go in place of Done, which no stray Enter presses; Esc
   }
 });
 
+test('a PC too old to take the words offers no box on a hand-over or a sign-in, and keeps it on an approval', async () => {
+  dom.window.mixdogDesktop = { remoteInsteadRefused: true };
+  const page = { form: 'password', origin: 'https://shop.example', url: 'https://shop.example/login', tab: 'p3' };
+  for (const [request, rows, boxes] of [
+    [step('own-old'), ['Cancel', 'Done'], 0],
+    [secretRequest('own-old-secret', page), null, 0],
+    [{ id: 'own-old-approval', name: 'shell', kind: 'approval', remember: ['once'], args: { command: 'ls' } }, null, 1],
+  ]) {
+    const ui = await mount(card(request).element);
+    try {
+      await settle();
+      assert.equal(doc.querySelectorAll('textarea').length, boxes, request.id);
+      if (rows) assert.deepEqual(ui.rows(), rows);
+    } finally {
+      await ui.done();
+    }
+  }
+});
+
 test('an approval sends the words with its refusal, and Enter no longer allows while they stand', async () => {
   dom.window.mixdogDesktop = {};
   const { element, decisions } = card({

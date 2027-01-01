@@ -168,8 +168,12 @@ pub struct BrowserApprovalPrompt {
     pub payment: bool,
     /// Structural risk of a form submission from DOM inspection (`Clear`, `Credential`, `Delete`, `Uncertain`).
     pub submit_risk: SubmitRisk,
-    /// The whole text the step sends, secrets redacted, line breaks kept; `None` when no editor holding it was found.
+    /// The text the step sends, secrets redacted, line breaks kept; `None` when no editor holding it was found or may be shown.
     pub send_text: Option<String>,
+    /// Characters of that text `send_text` leaves out.
+    pub send_text_omitted: usize,
+    /// The step may send a text the card has none of.
+    pub send_text_unread: bool,
     /// Identifies the exact text behind `send_text` in the editor it stands in (never shown); empty when there is none.
     pub send_text_key: String,
     /// The editor's identity when `send_text` is exactly what that one editor holds, so the person may change it; empty otherwise.

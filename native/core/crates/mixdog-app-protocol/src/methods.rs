@@ -3345,6 +3345,15 @@ crate::client_request_definitions! {
         mutation: op(Diagnostics),
         origins: [Local, Ssh, Relay],
     },
+    /// Repairs one issue of a `diagnostics/runDoctor` report.
+    DiagnosticsRepairDoctor => "diagnostics/repairDoctor" {
+        params: DiagnosticsRepairDoctorParams,
+        result: JsonValue,
+        scope: thread_or_none(thread_id),
+        class: C2,
+        mutation: op(Diagnostics),
+        origins: [Local, Ssh, Relay],
+    },
     /// Registered projects; pager of section `projects`.
     ProjectList => "project/list" {
         params: ProjectListParams,

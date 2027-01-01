@@ -4196,6 +4196,20 @@ pub struct DiagnosticsRunDoctorParams {
 
 has_op_id!(DiagnosticsRunDoctorParams);
 
+/// Params of `diagnostics/repairDoctor`: one `issue` id of a run's `issues`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct DiagnosticsRepairDoctorParams {
+    pub op_id: OpId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    pub issue: String,
+}
+
+has_op_id!(DiagnosticsRepairDoctorParams);
+
 /// Params of `project/list`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

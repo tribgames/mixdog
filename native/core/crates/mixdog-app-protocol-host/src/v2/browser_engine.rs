@@ -526,13 +526,19 @@ pub struct BrowserApprovalPrompt {
     /// Ask-time cropped snapshot of the bound page with optional target box.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snapshot: Option<BrowserApprovalSnapshot>,
-    /// Click-only submit form field/value rows (secrets masked); with `send_text`, the filled fields beside its editor.
+    /// Click-only submit form field/value rows (secrets masked); with a sent text, the filled fields beside its editor. The
+    /// request adds the text itself as one more row marked `sentText`: secrets redacted, line breaks kept, whole unless
+    /// `send_text_omitted`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form_fields: Option<Vec<BrowserApprovalFormField>>,
-    /// The whole text the step sends, secrets redacted, line breaks kept. Absent when none was read.
+    /// Characters that are sent but left out of the text. Absent when none are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub send_text: Option<String>,
-    /// The person may change `send_text` before allowing: the answer's `editedArgs.sendText`. Always `true` when present.
+    pub send_text_omitted: Option<u32>,
+    /// The step may send a text the card has none of. Always `true` when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "true"))]
+    pub send_text_unread: Option<bool>,
+    /// The person may change the sent text before allowing: the answer's `editedArgs.sendText`. Always `true` when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(type = "true"))]
     pub send_text_editable: Option<bool>,

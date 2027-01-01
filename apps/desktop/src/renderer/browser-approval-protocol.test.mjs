@@ -161,8 +161,9 @@ test('browserApprovalPrompt forwards page metadata, snapshot, formFields, and up
         { label: 'Note', value: 'Invoice' },
         { label: 'PIN', value: '••••', masked: true },
         { label: 'Empty', value: '' },
+        // The text being sent travels as a row the 1.5.10 page draws too.
+        { label: '', value: 'first line\n\nsecond line', sentText: true },
       ],
-      sendText: 'first line\n\nsecond line',
       files: [
         { name: 'receipt.png', path: '/a/receipt.png', size: 1200, outside: false, thumbnail: thumb },
         { name: 'notes.txt', path: '/a/notes.txt', size: 42, outside: false, thumbnail: 'https://evil.test/x.png' },

@@ -1102,7 +1102,7 @@ mod tests {
         let (page, other) = ("https://a.example/chat/1", "https://a.example/chat/2");
         assert!(rig.ask(send(MARKETER, "k1:hello", page), decided(false, None, None)).await.0);
         assert!(rig.ask(send(MARKETER, "k1:hello", page), decided(true, None, None)).await.0, "a refused text is asked about again");
-        assert_eq!(rig.ctx.gate.asked()[1].payload["request"]["sendText"], "hello");
+        assert_eq!(rig.ctx.gate.asked()[1].payload["request"]["formFields"][0]["value"], "hello");
         let (shown, outcome) = rig.ask(send(MARKETER, "k1:hello", page), decided(false, None, None)).await;
         assert!(!shown && allowed(&outcome), "the second click of the same text");
         assert!(!rig.decisions().contains(&"granted".to_owned()) && !rig.decisions().contains(&"session-granted".to_owned()));
@@ -1162,6 +1162,34 @@ mod tests {
 
         assert!(rig.ask(send("hello again"), edited("bye", Some(ApprovalRemember::Always))).await.1.is_err());
         assert!(!rig.ask(send("anything"), decided(false, None, None)).await.0, "the scope the person chose is kept");
+    }
+
+    /// The most a page hands back of a text, beside the largest picture and icon a card takes, is one frame the control reserve takes.
+    #[tokio::test]
+    async fn a_card_of_a_long_text_fits_the_control_reserve() {
+        let rig = rig();
+        let text = "\u{AC00}".repeat(128 * 1024 / 3);
+        let field =
+            mixdog_app_protocol::v2::browser_engine::BrowserApprovalFormField { label: "\u{AC00}".repeat(80), value: "\u{AC00}".repeat(300), masked: None };
+        let prompt = BrowserApprovalPrompt {
+            send_text: Some(text.clone()),
+            send_text_omitted: 80_000,
+            send_text_unread: false,
+            form_fields: vec![field; 24],
+            snapshot: Some(BrowserApprovalSnapshot { data_url: "a".repeat(MAX_SNAPSHOT_DATA_URL_CHARS), width: 640, height: 360, target_box: None }),
+            favicon: Some("a".repeat(MAX_FAVICON_DATA_URL_CHARS)),
+            ..step(MARKETER, &[Post])
+        };
+        assert!(rig.ask(prompt, decided(false, None, None)).await.0);
+        let card = &rig.ctx.gate.asked()[0].payload["request"];
+        // The 1.5.10 page draws no `sendText`: of the text it reads only a `formFields` row's label and value. Sent once.
+        assert!(card.get("sendText").is_none());
+        let row = card["formFields"].as_array().unwrap().last().unwrap();
+        assert_eq!((row["label"].as_str(), row["value"].as_str(), row["sentText"].as_bool()), (Some(""), Some(text.as_str()), Some(true)));
+        assert_eq!(card["sendTextOmitted"].as_u64(), Some(80_000));
+        let size = serde_json::to_vec(card).unwrap().len() as u64;
+        // The reserve is `Limits::control_reserve_bytes`, 512 KiB; the rest is for the frame around the card.
+        assert!(size < (512 - 64) * 1024, "{size}");
     }
 
     #[tokio::test]
@@ -2159,7 +2187,8 @@ impl BrowserApprovals {
             favicon: prompt.favicon.clone().or(media.favicon),
             snapshot: prompt.snapshot.clone().or(media.snapshot),
             form_fields: (!prompt.form_fields.is_empty()).then(|| prompt.form_fields.clone()),
-            send_text: prompt.send_text.clone(),
+            send_text_omitted: u32::try_from(prompt.send_text_omitted).ok().filter(|omitted| *omitted > 0),
+            send_text_unread: prompt.send_text_unread.then_some(true),
             send_text_editable: None,
             paths: prompt.paths.clone(),
             origin: upload.then(|| origin_of_url(&prompt.url)),
@@ -2303,6 +2332,12 @@ fn card_request(card: CardPrompt, prompt: &BrowserApprovalPrompt) -> Value {
         && let Ok(steps_val) = serde_json::to_value(&prompt.steps)
     {
         map.insert("steps".to_owned(), steps_val);
+    }
+    // A row of the form, which the 1.5.10 page draws too; a newer page knows it by its mark and shows it as the text.
+    if let Some(text) = &prompt.send_text
+        && let Value::Array(rows) = map.entry("formFields").or_insert_with(|| Value::Array(Vec::new()))
+    {
+        rows.push(json!({ "label": "", "value": text, "sentText": true }));
     }
     let safe_receiver = origin_of_url(&prompt.receiver_origin);
     if !safe_receiver.is_empty() && !map.contains_key("receiverOrigin") {
