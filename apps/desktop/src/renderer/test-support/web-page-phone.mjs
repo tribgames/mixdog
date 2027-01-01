@@ -1,4 +1,5 @@
 // The phone's browser panel in a real Chrome, over a stand-in PC session and a stand-in page host (docs/remote-web-page.md §7).
+import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -418,23 +419,25 @@ export async function serveRelay(t, { pageHost } = {}) {
       }
     } else send(200, html, PAGE);
   });
-  // Only this machine: `localhost` is asked for on either loopback address.
-  await new Promise((resolve) => server.listen(0, '::1', resolve));
+  // `once` rejects on an 'error' event, which node:test can otherwise fail to tie to the case: the case then waits for ever.
+  await once(server.listen(0, '127.0.0.1'), 'listening');
   const { port } = server.address();
-  const other = createServer((request, response) => server.emit('request', request, response));
-  await new Promise((resolve) => other.listen(port, '127.0.0.1', resolve));
   t.after(() => {
-    for (const one of [server, other]) {
-      one.closeAllConnections();
-      one.close();
-    }
+    server.closeAllConnections();
+    server.close();
   });
   relay.origin = `http://localhost:${port}`;
   relay.pageOrigin = `http://page.localhost:${port}`;
   return relay;
 }
 
-export const phoneContext = (t) => freshContext(t, { launch: (options) => launchPuppeteerBrowser(puppeteer, options) });
+/** Chrome asks for `localhost` on ::1 too, where a port that is free on 127.0.0.1 can be another program's. */
+const LOOPBACK = '--host-resolver-rules=MAP localhost 127.0.0.1, MAP *.localhost 127.0.0.1';
+
+export const phoneContext = (t) =>
+  freshContext(t, {
+    launch: (options) => launchPuppeteerBrowser(puppeteer, { ...options, args: [LOOPBACK] }),
+  });
 
 /** A phone showing its browser panel, or a conversation that names `chat`, with what a test does and asks. */
 export async function openPhone(t, { relay, context, search = '', chat } = {}) {

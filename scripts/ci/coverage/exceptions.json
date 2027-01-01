@@ -3676,6 +3676,366 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
+        "memory::tests::boot::marked_conversations::a_marked_value_leaves_the_recall_and_the_recap_that_says_it"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::a_backlog_is_worked_off_two_hundred_rows_a_run"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::a_conversation_that_cannot_be_read_takes_no_place_until_its_log_changes"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::a_masked_row_is_recapped_as_the_conversation_words_it_and_an_old_recap_that_says_the_value_goes"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::a_message_has_its_items_id_from_either_way_in_and_is_stored_once"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::a_message_too_long_for_a_request_is_told_in_parts_as_one_recap"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::a_stretch_without_a_recap_stays_pending_and_is_made_by_a_later_run"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::a_value_marked_during_a_request_goes_out_with_no_further_one"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::kept::a_kept_recap_is_given_back_whole_and_the_rows_are_not_recapped_again"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::kept::a_kept_row_is_stored_as_it_was_typed_beside_one_that_says_the_same"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::kept::a_recap_kept_while_the_cycle_writes_the_same_rows_covers_them_once"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::kept::a_recap_that_says_a_marked_value_is_replaced_and_a_deleted_conversation_has_none"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::kept::old_recaps_are_used_only_over_consecutive_rows_that_are_certain"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::rows_too_short_for_a_note_are_their_own_recap_without_a_call"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::jobs::the_rows_of_a_conversation_in_use_are_due_again_at_once"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::session_search_writes::a_replacement_touches_only_its_session_and_keeps_order_role_and_time"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::session_search_writes::a_session_with_a_held_back_turn_is_not_stamped_as_backfilled"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::session_search_writes::a_turn_adds_what_is_past_the_newest_row_also_after_a_restart"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::session_search_writes::a_value_marked_after_rows_were_stored_rebuilds_them_from_the_history"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
+        "memory::tests::session_search_writes::rows_an_earlier_build_stored_are_replaced_once_when_the_session_is_next_indexed"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-services/Cargo.toml",
+        "lib",
+        "mixdog_services",
         "memory::tests::jobs::a_session_in_both_the_session_ingest_and_the_transcript_is_stored_once"
       ],
       "platform": "windows",
@@ -4108,24 +4468,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::tests::jobs::a_window_below_the_minimum_leaves_the_backlog_without_a_model_call"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::tests::recall_scopes::a_scope_shows_the_common_memory_with_its_own_project_and_all_shows_every_project"
       ],
       "platform": "windows",
@@ -4163,114 +4505,6 @@
         "lib",
         "mixdog_services",
         "memory::tests::session_search::a_rewrite_at_the_same_cursor_retries_the_read_instead_of_storing_the_old_transcript"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::session_search_writes::a_replace_that_changes_nothing_deletes_nothing_and_a_second_one_finds_nothing_left"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::session_search_writes::a_rewound_transcript_adds_its_new_rows_and_keeps_the_stored_ones"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::session_search_writes::a_turn_writes_the_new_rows_only_and_an_unchanged_transcript_writes_nothing"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::session_search_writes::a_value_marked_after_rows_were_stored_replaces_them_on_the_next_turn_and_new_rows_are_stored_redacted"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::session_search_writes::replacing_a_marked_value_rewrites_only_the_rows_that_hold_it_keeping_ordinal_role_and_time"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::session_search_writes::the_row_of_a_message_the_transcript_dropped_is_rewritten_under_a_fresh_random_identity"
       ],
       "platform": "windows",
       "kind": "ignored",
