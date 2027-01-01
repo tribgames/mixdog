@@ -24,7 +24,7 @@ alt: Những mảnh nhỏ từ nhiều người ghép lại thành một biểu 
 open: site:stats
 -->
 
-Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi thẻ yêu cầu, giữ nguyên vị trí đang đọc khi cuộc trò chuyện mở hoặc cập nhật, đồng thời mở tệp lớn và trang `localhost` trên điện thoại.
+Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi khi nén các cuộc trò chuyện dài, và Doctor phát hiện rồi khắc phục sự cố chỉ bằng một lần bấm.
 
 ### Tính năng mới
 
@@ -33,6 +33,9 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - **`localhost` trên điện thoại** — Thêm khả năng mở các liên kết `localhost` của máy tính trong bảng trình duyệt trên điện thoại; những trang điện thoại không hiển thị được sẽ mở dưới dạng màn hình trình duyệt của máy tính.
 - **Công thức toán trong câu và bảng** — Thêm hiển thị `$...$` dưới dạng công thức toán trong câu và bảng, trong khi các mức giá như `$10` và biến như `$PATH` vẫn giữ nguyên là văn bản (#712).
 - **Sửa chữa cuộc trò chuyện bị hỏng** — Thêm thông báo phía trên ô nhập với nút Sửa chữa để giữ lại toàn bộ nội dung trước chỗ hỏng, hoặc Tiếp tục ở phiên mới khi không thể sửa chữa (#702).
+- **Doctor** — Thêm nút “Sửa tất cả” trong Cài đặt → Hệ thống → Chẩn đoán để khắc phục cùng lúc các sự cố về đăng nhập, trình kết nối, bộ nhớ, tệp cài đặt và tương tự.
+- **Thị phần mô hình theo ngày** — Thêm mục trong Thống kê hiển thị 5 mô hình được dùng nhiều nhất và mức thay đổi thị phần của từng mô hình theo từng ngày.
+- **Hướng dẫn** — Thêm hướng dẫn trên máy tính chỉ ra các khu vực chính trên màn hình sau khi thiết lập lần đầu; có thể mở lại tại Cài đặt → Chung → Hướng dẫn (“Xem lại”).
 
 ### Thay đổi
 
@@ -55,13 +58,18 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - Gửi tin nhắn bằng mô hình không còn khả dụng trên máy tính và điện thoại nay mở bộ chọn mô hình thay vì báo lỗi, đồng thời giữ nguyên nội dung bạn đã nhập.
 - Tin nhắn từ phiên khác hoặc bot nay hiển thị tên nơi gửi dưới dạng thẻ phía trên tin nhắn; nhấn vào đó để mở cuộc trò chuyện tương ứng.
 - Ảnh và video do agent khởi chạy cùng lúc nay chỉ báo cáo một lần khi tất cả hoàn tất để tiết kiệm token; từng kết quả vẫn hiện ngay khi sẵn sàng.
-- Cải thiện hiệu quả nén cuộc trò chuyện.
+- Thay đổi cơ chế nén cuộc trò chuyện để ghi nhớ nhiều nội dung trước đó hơn trong các cuộc trò chuyện dài. Chọn một mô hình nhẹ hơn làm Maintainer sẽ giúp giảm chi phí nén.
 - Rút gọn chỉ dẫn mặc định và mô tả công cụ để tiết kiệm token trong mỗi cuộc trò chuyện.
 - Thay đổi Trực quan hóa trên điện thoại sao cho chạm một lần để chọn tùy chọn và chạm lại để bỏ chọn.
+- Rút gọn thiết lập lần đầu còn năm bước và cho phép bỏ qua từng bước.
+- Dọn dẹp worktree tự động nay cũng xử lý các worktree có thay đổi chưa commit hoặc commit chưa hợp nhất: lưu lại trước khi dọn và khôi phục nguyên trạng khi bạn mở lại cuộc trò chuyện.
+- Trên điện thoại hoặc cửa sổ hẹp, nhấn “Xong” sau một bước chuyển sang trình duyệt sẽ quay thẳng lại cuộc trò chuyện.
+- Khi nội dung trên thẻ phê duyệt quá dài bị cắt bớt, thẻ nay cho biết có bao nhiêu ký tự đang bị ẩn.
 
 ### Sửa lỗi
 
 - Sửa lỗ hổng bảo mật có thể khiến ứng dụng bị thoát đột ngột hoặc chạy mã khác khi đọc dữ liệu được tạo đặc biệt (CVE-2026-143945).
+- Sửa lỗi Mixdog tự đóng khi một trang như cửa sổ đăng nhập đóng lại trong lúc agent đang dùng trình duyệt trong ứng dụng (#676).
 - Sửa lỗi các dự án trên ổ đĩa mạng ánh xạ như `P:` bị lưu bằng đường dẫn `\\server`, khiến không thể tìm lại được và làm hỏng quá trình dựng (#713).
 - Sửa lỗi khởi động lại hoặc gặp sự cố giữa chừng làm mất câu trả lời dang dở, báo cáo của agent hay tác vụ nền và các lệnh đang chờ; cuộc trò chuyện nay đánh dấu điểm gián đoạn và gửi lại báo cáo sau khi khởi động lại.
 - Sửa lỗi vị trí đang đọc bị nhảy khi mở cuộc trò chuyện, thu gọn lệnh gọi công cụ, tải ảnh hoặc đang hiển thị câu trả lời trực tuyến.
@@ -84,7 +92,10 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 - Sửa lỗi xóa trang PDF, thay thế văn bản trong Word hoặc Excel và xuất PDF bằng LibreOffice có thể làm thay đổi nội dung hoặc tệp khác (#722).
 - Sửa lỗi `mixdog exec` vẫn mở suốt tới một giờ sau khi trả lời xong khi một máy chủ do nó khởi chạy vẫn đang hoạt động; nay lệnh kết thúc ngay lập tức và vẫn để máy chủ tiếp tục chạy.
 - Sửa lỗi các chương trình do Mixdog mở tự đóng sau vài phút trên Windows, hoặc đóng theo khi Mixdog thoát hay cập nhật trên Windows và Linux (#726).
-- Sửa lỗi các chương trình do một lệnh đã kết thúc khởi chạy bị đóng theo khi Mixdog thoát hoặc cập nhật; các lệnh vẫn đang chạy tiếp tục được kết thúc như trước.
+- Sửa lỗi các chương trình do lệnh đã kết thúc khởi chạy bị đóng và máy chủ agent để lại bị dừng ở lần xuất tiếp theo khi Mixdog thoát hoặc cập nhật; các lệnh đang chạy vẫn được kết thúc như trước.
+- Sửa lỗi cửa sổ máy tính hoặc điện thoại liên tục bị ngắt kết nối khi có nhiều thẻ phê duyệt đang chờ.
+- Sửa lỗi kết quả nén cuộc trò chuyện bị mất nếu việc lưu gặp sự cố thoáng qua vào cùng thời điểm.
+- Sửa lỗi `mixdog exec` đôi khi để lại các thư mục tạm.
 
 ## v1.5.10 - 2026-12-28
 

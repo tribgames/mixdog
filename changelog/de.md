@@ -24,7 +24,7 @@ alt: Kleine Teile mehrerer Menschen fügen sich zu einem gemeinsamen Diagramm zu
 open: site:stats
 -->
 
-Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten beim Öffnen und Aktualisieren von Chats Ihre Leseposition und öffnen große Dateien sowie `localhost`-Seiten auf dem Smartphone.
+Mit diesem Update merkt sich das Komprimieren langer Unterhaltungen mehr vom bisherigen Gespräch, und Doctor findet und behebt Probleme mit einem Klick.
 
 ### Neue Funktionen
 
@@ -33,6 +33,9 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 - **`localhost` auf dem Smartphone** — `localhost`-Links Ihres PCs öffnen sich jetzt im Browser-Bereich des Smartphones. Seiten, die das Smartphone nicht darstellen kann, öffnen sich als Ansicht des PC-Browsers.
 - **Formeln in Sätzen und Tabellen** — `$...$` wird jetzt in Sätzen und Tabellen als Formel dargestellt. Preise wie `$10` und Variablen wie `$PATH` bleiben normaler Text (#712).
 - **Beschädigte Unterhaltungen reparieren** — Über dem Eingabefeld erscheint jetzt ein Hinweis mit „Reparieren“, um alles bis zur beschädigten Stelle zu behalten, oder „In neuer Sitzung fortfahren“, wenn eine Reparatur nicht möglich ist (#702).
+- **Doctor** — Unter Einstellungen → System → Diagnose gibt es jetzt „Alles beheben“, um Probleme mit Anmeldungen, Konnektoren, Speicherplatz, der Einstellungsdatei und mehr mit einem Klick zu lösen.
+- **Tägliche Modellanteile** — In Statistiken sehen Sie jetzt die fünf meistgenutzten Modelle und wie sich ihr Anteil Tag für Tag verändert hat.
+- **Tutorial** — Auf dem PC führt nach der Ersteinrichtung ein Rundgang durch die wichtigsten Bereiche; über Einstellungen → Allgemein → Tutorial („Erneut anzeigen“) lässt er sich jederzeit erneut öffnen.
 
 ### Änderungen
 
@@ -55,13 +58,18 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 - Beim Senden mit einem nicht mehr verfügbaren Modell auf PC und Smartphone öffnet sich jetzt die Modellauswahl statt einer Fehlermeldung, und Ihr eingegebener Text bleibt erhalten.
 - Nachrichten aus einer anderen Sitzung oder von einem Bot zeigen den Namen des Absenders jetzt als Tag über der Nachricht; ein Tippen darauf öffnet diese Unterhaltung.
 - Bilder und Videos, die ein Agent gemeinsam startet, melden sich erst einmalig zurück, wenn alle fertig sind, und sparen so Token; jedes Ergebnis erscheint dennoch sofort nach Fertigstellung.
-- Das Komprimieren von Unterhaltungen arbeitet jetzt effizienter.
+- Das Komprimieren langer Unterhaltungen behält jetzt mehr vom bisherigen Gespräch im Gedächtnis. Wer ein leichteres Modell als Maintainer wählt, hält die Komprimierungskosten niedrig.
 - Standardanweisungen und Tool-Beschreibungen sind jetzt kürzer und sparen in jeder Unterhaltung Token.
 - In Visualisieren auf dem Smartphone wählt ein Tippen eine Option aus und ein erneutes Tippen hebt die Auswahl wieder auf.
+- Die Ersteinrichtung wurde auf fünf Schritte verkürzt, von denen sich jeder überspringen lässt.
+- Die automatische Worktree-Bereinigung entfernt jetzt auch Worktrees mit ungesicherten Änderungen oder nicht zusammengeführten Commits, sichert sie zuvor und stellt sie beim erneuten Öffnen der Unterhaltung genau so wieder her.
+- Auf dem Smartphone oder in einem schmalen Fenster kehrt ein Klick auf „Fertig“ nach einem an den Browser übergebenen Schritt direkt zur Unterhaltung zurück.
+- Zu lange Texte auf Freigabekarten zeigen jetzt an, wie viele Zeichen ausgeblendet sind.
 
 ### Fehlerbehebungen
 
 - Eine Sicherheitslücke wurde behoben, durch die beim Lesen manipulierter Daten die App abstürzen oder anderer Code ausgeführt werden konnte (CVE-2026-143945).
+- Mixdog schloss sich von selbst, wenn eine Seite wie ein Anmelde-Popup geschlossen wurde, während ein Agent den App-Browser nutzte (#676).
 - Projekte auf einem verbundenen Netzlaufwerk wie `P:` wurden mit ihrem `\\server`-Pfad gespeichert, ließen sich dadurch nicht mehr finden und brachten Builds zum Scheitern (#713).
 - Bei Neustarts oder Abstürzen mitten in der Arbeit gingen Teilantworten, Berichte von Agenten oder Hintergrundaufgaben sowie wartende Befehle verloren; Unterhaltungen markieren jetzt die Unterbrechung und liefern Berichte nach dem Neustart nach.
 - Die Leseposition sprang beim Öffnen eines Chats, beim Einklappen von Tool-Aufrufen, beim Laden von Bildern oder während einer laufenden Antwort.
@@ -84,7 +92,10 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 - Das Löschen von PDF-Seiten, das Ersetzen von Text in Word oder Excel und der PDF-Export mit LibreOffice konnten andere Inhalte oder Dateien verändern (#722).
 - `mixdog exec` blieb nach seiner Antwort bis zu einer Stunde geöffnet, wenn ein von ihm gestarteter Server noch lief; es beendet sich jetzt sofort und lässt den Server weiterlaufen.
 - Programme, die Mixdog für Sie geöffnet hat, schlossen sich unter Windows nach wenigen Minuten von selbst oder beendeten sich unter Windows und Linux mit, wenn Mixdog beendet oder aktualisiert wurde (#726).
-- Programme, die ein beendeter Befehl gestartet hatte, schlossen sich beim Beenden oder Aktualisieren von Mixdog mit; noch laufende Befehle werden weiterhin beendet.
+- Programme aus beendeten Befehlen schlossen sich und von einem Agenten gestartete Server stoppten bei der nächsten Ausgabe, wenn Mixdog beendet oder aktualisiert wurde; noch laufende Befehle werden weiterhin beendet.
+- Wenn mehrere Freigabekarten warteten, brach die Verbindung des PC-Fensters oder Smartphones wiederholt ab.
+- Das Ergebnis einer Unterhaltungskomprimierung ging verloren, wenn das Speichern im selben Moment kurz fehlschlug.
+- `mixdog exec` ließ gelegentlich temporäre Ordner zurück.
 
 ## v1.5.10 - 2026-12-28
 

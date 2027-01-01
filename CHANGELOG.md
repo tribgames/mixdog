@@ -26,7 +26,7 @@ alt: Small pieces from several people coming together to form one chart
 open: site:stats
 -->
 
-This update lets you answer any prompt card in your own words, keeps your reading place still while chats open or update, and opens large files and `localhost` pages on your phone.
+This update keeps more of what was discussed when compacting long chats, and Doctor finds and fixes problems in one click.
 
 ### New features
 
@@ -35,6 +35,9 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - **`localhost` on your phone** — Added opening your PC's `localhost` links in the phone's browser panel; pages the phone cannot show open as a PC browser view.
 - **Math in sentences and tables** — Added showing `$...$` as math inside sentences and tables, while prices like `$10` and variables like `$PATH` stay text (#712).
 - **Repair damaged conversations** — Added a notice above the input with Repair to keep everything up to the damage, or Continue in new session when unrepairable (#702).
+- **Doctor** — Added “Fix all” in Settings → System → Diagnostics to fix sign-in, connector, storage, settings file and similar problems in one click.
+- **Model share by day** — Added daily model share in Statistics showing the five most-used models and how each one's share changed day by day.
+- **Tutorial** — Added a walkthrough on PC pointing out key areas on the screen after setup; reopen it under Settings → General → Tutorial (“View again”).
 
 ### Changes
 
@@ -57,13 +60,18 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - Changed sending with an unavailable model on PC and phone to open the model picker instead of failing, keeping what you typed.
 - Changed messages from another session or bot to show the sender's name as a tag above the message; tap it to open that conversation.
 - Changed pictures and videos an agent starts together to report back once when all finish, saving tokens; each still appears as soon as it is ready.
-- Changed conversation compaction to be more efficient.
+- Changed conversation compaction to remember more of earlier messages in long chats. Picking a lighter model as Maintainer keeps compaction costs down.
 - Changed default instructions and tool descriptions to be shorter, saving tokens in every conversation.
 - Changed Visualize on your phone so tapping an option selects it and tapping again deselects it.
+- Changed first-run setup to five steps, and made every step skippable.
+- Changed automatic worktree cleanup to save and remove worktrees with uncommitted or unmerged work, restoring them as they were when you reopen the chat.
+- Changed pressing “Done” after a browser handoff step on a phone or narrow window to return straight to the conversation.
+- Changed approval cards to show how many characters are hidden when a message is too long to fit.
 
 ### Bug fixes
 
 - Fixed a security flaw that could crash the app or run other code when it read crafted data (CVE-2026-143945).
+- Fixed Mixdog closing by itself when a page like a sign-in popup closed while an agent was using the in-app browser (#676).
 - Fixed projects on a mapped network drive like `P:` being saved by their `\\server` path, making them unfindable and breaking builds (#713).
 - Fixed restarts or crashes mid-work losing partial replies, agent or background-task reports, or waiting commands; conversations now mark the cut and deliver reports after restart.
 - Fixed what you are reading jumping when opening a chat, folding tool calls, loading images or streaming a reply.
@@ -86,7 +94,10 @@ This update lets you answer any prompt card in your own words, keeps your readin
 - Fixed deleting PDF pages, replacing text in Word or Excel, and exporting PDFs with LibreOffice potentially altering other content or files (#722).
 - Fixed `mixdog exec` staying open for up to an hour after its answer when a server it started was still running; it now ends right away and leaves the server running.
 - Fixed programs Mixdog opened for you closing by themselves a few minutes later on Windows, or when Mixdog quit or updated on Windows and Linux (#726).
-- Fixed programs launched by a finished command closing when Mixdog quit or updated; commands still running are ended as before.
+- Fixed programs from finished commands closing and agent-started servers stopping on output after Mixdog quit or updated; running commands still end as before.
+- Fixed the PC window or phone repeatedly disconnecting while several approval cards were waiting.
+- Fixed a conversation's compaction being lost if saving briefly failed at the same time.
+- Fixed `mixdog exec` sometimes leaving temporary folders behind.
 
 ## v1.5.10 - 2026-12-28
 

@@ -25,7 +25,7 @@ alt: De petites pièces venues de plusieurs personnes s’assemblant pour former
 open: site:stats
 -->
 
-Cette mise à jour vous permet de répondre avec vos propres mots sur n’importe quelle carte d’invite, garde votre position de lecture stable à l’ouverture ou à la mise à jour d’une discussion, et ouvre les fichiers volumineux ainsi que les pages `localhost` sur votre téléphone.
+Cette mise à jour retient mieux ce qui a été dit lors de la compaction des longues discussions, et Doctor détecte et corrige les problèmes en un clic.
 
 ### Nouvelles fonctionnalités
 
@@ -34,6 +34,9 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - **`localhost` sur votre téléphone** — Ajout de l’ouverture des liens `localhost` de votre PC dans le panneau navigateur du téléphone. Les pages que le téléphone ne peut pas afficher s’ouvrent sous forme de vue du navigateur du PC.
 - **Formules dans les phrases et tableaux** — Ajout de l’affichage de `$...$` sous forme de formules mathématiques dans les phrases et les tableaux. Les prix comme `$10` et les variables comme `$PATH` restent du texte (#712).
 - **Réparer les conversations endommagées** — Ajout d’un bandeau au-dessus de la zone de saisie avec « Réparer » pour conserver tout ce qui précède le problème, ou « Continuer dans une nouvelle session » lorsque la réparation est impossible (#702).
+- **Doctor** — Ajout du bouton « Tout corriger » dans Réglages → Système → Diagnostic pour résoudre en un clic les problèmes de connexion, de connecteurs, de stockage, de fichier de réglages et autres.
+- **Part quotidienne des modèles** — Ajout dans Statistiques des cinq modèles les plus utilisés et de l’évolution de leur part jour après jour.
+- **Tutoriel** — Ajout sur PC d’une visite guidée présentant les zones clés de l’écran après la configuration initiale ; rouvrez-la dans Réglages → Général → Tutoriel (« Afficher à nouveau »).
 
 ### Modifications
 
@@ -56,13 +59,18 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - Sur PC et téléphone, envoyer un message avec un modèle indisponible ouvre désormais le sélecteur de modèle au lieu d’échouer, tout en conservant ce que vous avez saisi.
 - Les messages d’une autre session ou d’un bot affichent désormais le nom de l’expéditeur sous forme d’étiquette au-dessus du message ; appuyez dessus pour ouvrir cette conversation.
 - Les images et vidéos qu’un agent lance ensemble ne renvoient désormais un compte rendu qu’une seule fois lorsque tout est terminé, ce qui économise des jetons ; chacune continue d’apparaître dès qu’elle est prête.
-- La compaction des conversations est désormais plus efficace.
+- La compaction des conversations retient désormais davantage d’échanges précédents dans les longues discussions. Choisir un modèle plus léger comme Maintainer permet de limiter le coût de la compaction.
 - Les instructions par défaut et les descriptions d’outils sont désormais plus courtes, ce qui économise des jetons dans chaque conversation.
 - Dans Visualiser sur téléphone, appuyer sur une option la sélectionne désormais et appuyer à nouveau la désélectionne.
+- La configuration initiale est désormais raccourcie à cinq étapes, toutes facultatives.
+- Le nettoyage automatique des worktrees prend désormais aussi en charge ceux contenant des modifications non validées ou des commits non fusionnés : il les sauvegarde d’abord et les restaure à l’identique à la réouverture de la conversation.
+- Sur téléphone ou fenêtre étroite, appuyer sur « Terminé » après une étape déléguée au navigateur ramène directement à la conversation.
+- Sur les cartes d’approbation, un message trop long indique désormais combien de caractères sont masqués.
 
 ### Corrections de bugs
 
 - Correction d’une faille de sécurité pouvant faire planter l’application ou exécuter un autre code lors de la lecture de données spécialement conçues (CVE-2026-143945).
+- Correction de la fermeture inopinée de Mixdog lorsqu’une page comme une fenêtre de connexion se fermait pendant qu’un agent utilisait le navigateur de l’application (#676).
 - Correction des projets situés sur un lecteur réseau mappé comme `P:` qui étaient enregistrés avec leur chemin `\\server`, les rendant introuvables par la suite et faisant échouer les builds (#713).
 - Correction des redémarrages ou plantages en cours de travail qui faisaient perdre les réponses partielles, les rapports d’agents ou de tâches en arrière-plan et les commandes en attente ; les conversations marquent désormais la coupure et livrent les rapports après redémarrage.
 - Correction de la position de lecture qui sautait à l’ouverture d’une discussion, au repliement d’appels d’outils, au chargement d’images ou pendant la diffusion d’une réponse.
@@ -85,7 +93,10 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 - Correction de la suppression de pages PDF, du remplacement de texte dans Word ou Excel et de l’exportation PDF avec LibreOffice qui pouvaient altérer d’autres contenus ou fichiers (#722).
 - Correction de `mixdog exec` qui restait ouvert jusqu’à une heure après sa réponse lorsqu’un serveur qu’il avait démarré tournait encore ; il se termine désormais aussitôt tout en laissant le serveur actif.
 - Correction des programmes ouverts par Mixdog qui se fermaient tout seuls quelques minutes plus tard sous Windows, ou lorsque Mixdog se fermait ou se mettait à jour sous Windows et Linux (#726).
-- Correction des programmes lancés par une commande terminée qui se fermaient lorsque Mixdog se fermait ou se mettait à jour ; les commandes encore en cours restent arrêtées comme avant.
+- Correction des programmes lancés par une commande terminée qui se fermaient et des serveurs laissés ouverts par un agent qui s’arrêtaient à leur sortie suivante lorsque Mixdog se fermait ou se mettait à jour ; les commandes encore en cours restent arrêtées comme avant.
+- Correction de la fenêtre PC ou du téléphone qui se déconnectait sans cesse lorsque plusieurs cartes d’approbation attendaient.
+- Correction de la perte de compaction d’une conversation lorsque l’enregistrement échouait brièvement au même moment.
+- Correction de `mixdog exec` qui laissait parfois des dossiers temporaires derrière lui.
 
 ## v1.5.10 - 2026-12-28
 

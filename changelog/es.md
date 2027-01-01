@@ -25,7 +25,7 @@ alt: Pequeñas piezas de varias personas uniéndose para formar un solo gráfico
 open: site:stats
 -->
 
-Esta actualización te permite responder con tus propias palabras a cualquier tarjeta de solicitud, mantiene estable tu punto de lectura mientras los chats se abren o actualizan y abre archivos grandes y páginas `localhost` en el teléfono.
+Esta actualización conserva mejor lo conversado al compactar chats largos, y Doctor encuentra y resuelve problemas con un clic.
 
 ### Nuevas funciones
 
@@ -34,6 +34,9 @@ Esta actualización te permite responder con tus propias palabras a cualquier ta
 - **`localhost` en el teléfono** — Se añadió la apertura de enlaces `localhost` de tu PC en el panel del navegador del teléfono. Las páginas que el teléfono no puede mostrar se abren como una vista del navegador del PC.
 - **Fórmulas en frases y tablas** — Se añadió la visualización de `$...$` como fórmulas matemáticas dentro de frases y tablas. Los precios como `$10` y las variables como `$PATH` siguen siendo texto (#712).
 - **Reparar conversaciones dañadas** — Se añadió un aviso sobre el editor de mensajes con «Reparar» para conservar todo hasta el punto del daño, o «Continuar en una sesión nueva» cuando no se puede reparar (#702).
+- **Doctor** — Se añadió el botón «Resolver todo» en Configuración → Sistema → Diagnóstico para solucionar de una vez problemas de inicio de sesión, conectores, almacenamiento, archivo de configuración y similares.
+- **Cuota diaria de modelos** — Se añadió en Estadísticas el desglose diario de los cinco modelos más usados y cómo varió la cuota de cada uno día a día.
+- **Tutorial** — Se añadió un recorrido en PC que señala las zonas principales de la pantalla tras la configuración inicial; puedes volver a abrirlo en Configuración → General → Tutorial («Ver de nuevo»).
 
 ### Cambios
 
@@ -56,13 +59,18 @@ Esta actualización te permite responder con tus propias palabras a cualquier ta
 - Al enviar con un modelo no disponible en PC y teléfono, ahora se abre el selector de modelos en lugar de fallar, conservando lo que habías escrito.
 - Los mensajes de otra sesión o de un bot ahora muestran el nombre del remitente como una etiqueta encima del mensaje; púlsala para abrir esa conversación.
 - Las imágenes y los vídeos que un agente inicia a la vez ahora informan una sola vez cuando terminan todos, ahorrando tokens; cada uno sigue apareciendo en cuanto está listo.
-- Se mejoró la eficiencia de la compactación de conversaciones.
+- Se cambió la compactación de conversaciones para recordar más de lo hablado antes en chats largos. Elegir un modelo más ligero como Maintainer ayuda a mantener bajos los costes de compactación.
 - Se acortaron las instrucciones predeterminadas y las descripciones de las herramientas para ahorrar tokens en cada conversación.
 - En Visualizar en el teléfono, tocar una opción ahora la selecciona y volver a tocarla la deselecciona.
+- Se acortó la configuración inicial a cinco pasos, todos ellos omitibles.
+- La limpieza automática de worktrees ahora incluye también los que tienen cambios sin confirmar o commits sin fusionar: primero los guarda y los restaura exactamente como estaban al volver a abrir la conversación.
+- En un teléfono o una ventana estrecha, pulsar «Listo» tras un paso delegado al navegador vuelve directamente a la conversación.
+- Cuando el texto de una tarjeta de aprobación es demasiado largo, ahora indica cuántos caracteres quedan ocultos.
 
 ### Correcciones de errores
 
 - Se corrigió un fallo de seguridad que podía cerrar inesperadamente la aplicación o ejecutar otro código al leer datos manipulados (CVE-2026-143945).
+- Se corrigió que Mixdog se cerrara solo cuando una página, como una ventana emergente de inicio de sesión, se cerraba mientras un agente usaba el navegador de la aplicación (#676).
 - Se corrigió que los proyectos en una unidad de red asignada como `P:` se guardaran con su ruta `\\server`, lo que impedía volver a encontrarlos y hacía fallar las compilaciones (#713).
 - Se corrigió que los reinicios o cierres inesperados a mitad de un trabajo perdieran respuestas parciales, informes de agentes o tareas en segundo plano, o comandos en espera; ahora las conversaciones marcan el corte y entregan los informes tras reiniciar.
 - Se corrigió que el punto de lectura saltara al abrir un chat, contraer llamadas de herramientas, cargar imágenes o recibir una respuesta en streaming.
@@ -85,7 +93,10 @@ Esta actualización te permite responder con tus propias palabras a cualquier ta
 - Se corrigió que eliminar páginas de un PDF, reemplazar texto en Word o Excel y exportar PDF con LibreOffice pudieran alterar otro contenido u otros archivos (#722).
 - Se corrigió que `mixdog exec` permaneciera abierto hasta una hora después de su respuesta cuando un servidor que había iniciado seguía en ejecución; ahora termina de inmediato y deja el servidor funcionando.
 - Se corrigió que los programas abiertos por Mixdog se cerraran solos a los pocos minutos en Windows, o al cerrar o actualizar Mixdog en Windows y Linux (#726).
-- Se corrigió que los programas abiertos por un comando ya finalizado se cerraran al cerrar o actualizar Mixdog; los comandos que siguen en ejecución se detienen como antes.
+- Se corrigió que los programas abiertos por un comando ya finalizado se cerraran y los servidores dejados en ejecución por un agente se detuvieran en su siguiente salida al cerrar o actualizar Mixdog; los comandos aún en ejecución se detienen como antes.
+- Se corrigió que la ventana del PC o el teléfono se desconectaran repetidamente cuando había varias tarjetas de aprobación en espera.
+- Se corrigió que la compactación de una conversación se perdiera si el guardado fallaba brevemente al mismo tiempo.
+- Se corrigió que `mixdog exec` dejara en ocasiones carpetas temporales sin eliminar.
 
 ## v1.5.10 - 2026-12-28
 
