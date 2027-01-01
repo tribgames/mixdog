@@ -24,7 +24,7 @@ alt: Kleine Teile mehrerer Menschen fügen sich zu einem gemeinsamen Diagramm zu
 open: site:stats
 -->
 
-Mit diesem Update merkt sich das Komprimieren langer Unterhaltungen mehr vom bisherigen Gespräch, und Doctor findet und behebt Probleme mit einem Klick.
+Mit diesem Update merkt sich das Komprimieren langer Unterhaltungen mehr vom bisherigen Gespräch, Doctor findet und behebt Probleme mit einem Klick, und Verlangsamungen nach längerer Nutzung wurden behoben.
 
 ### Neue Funktionen
 
@@ -96,6 +96,13 @@ Mit diesem Update merkt sich das Komprimieren langer Unterhaltungen mehr vom bis
 - Wenn mehrere Freigabekarten warteten, brach die Verbindung des PC-Fensters oder Smartphones wiederholt ab.
 - Das Ergebnis einer Unterhaltungskomprimierung ging verloren, wenn das Speichern im selben Moment kurz fehlschlug.
 - `mixdog exec` ließ gelegentlich temporäre Ordner zurück.
+- Tippen, Scrollen und Öffnen von Chats wurden nach längerer Nutzung oder dem Durchblättern vieler Studio-Bilder langsam.
+- Das Fenster konnte plötzlich leer werden und neu laden, wenn man häufig zwischen Unterhaltungen mit geöffneter Visualisieren-Seite wechselte.
+- Wenn ein Zeitplan oder Webhook startete, während ein Bot antwortete, erschien interner Text über dem Eingabefeld; jetzt steht dort sein eigener Name, und ein Abbruch beendet ihn sofort.
+- Ein wartender Zeitplan oder Webhook lief nach einem Neustart der App mit weitergehenden Berechtigungen als vorgesehen.
+- Im Pull-Request-Tab konnten neuere Commits als die auf dem Bildschirm angezeigten genehmigt oder zusammengeführt werden.
+- Beim Schließen eines Datei-Tabs, der seit dem Neustart noch nicht geöffnet wurde, schloss er sich ohne Rückfrage zu ungespeicherten Änderungen oder speicherte selbst nach einem Klick auf „Speichern“ nicht.
+- Beim Wechseln zwischen Unterhaltungen oder geteilten Bereichen konnten Text auf einer Karte oder die Leseposition verloren gehen.
 
 ## v1.5.10 - 2026-12-28
 

@@ -25,7 +25,7 @@ alt: De petites pièces venues de plusieurs personnes s’assemblant pour former
 open: site:stats
 -->
 
-Cette mise à jour retient mieux ce qui a été dit lors de la compaction des longues discussions, et Doctor détecte et corrige les problèmes en un clic.
+Cette mise à jour retient mieux ce qui a été dit lors de la compaction des longues discussions, Doctor détecte et corrige les problèmes en un clic, et les ralentissements après une longue utilisation sont corrigés.
 
 ### Nouvelles fonctionnalités
 
@@ -97,6 +97,13 @@ Cette mise à jour retient mieux ce qui a été dit lors de la compaction des lo
 - Correction de la fenêtre PC ou du téléphone qui se déconnectait sans cesse lorsque plusieurs cartes d’approbation attendaient.
 - Correction de la perte de compaction d’une conversation lorsque l’enregistrement échouait brièvement au même moment.
 - Correction de `mixdog exec` qui laissait parfois des dossiers temporaires derrière lui.
+- Correction des ralentissements de saisie, de défilement et d’ouverture de discussions après une longue utilisation ou après avoir parcouru de nombreuses images Studio.
+- Correction de la fenêtre qui devenait soudainement blanche et se rechargeait après de nombreux passages entre des conversations ayant une page Visualiser ouverte.
+- Correction d’une planification ou d’un webhook démarrant pendant la réponse d’un bot qui affichait un texte interne au-dessus de la zone de saisie ; il apparaît désormais sous son propre nom et s’arrête aussitôt lorsqu’on l’annule.
+- Correction d’une planification ou d’un webhook en attente qui s’exécutait avec des autorisations plus larges que prévu après un redémarrage de l’application.
+- Correction de l’approbation ou de la fusion dans l’onglet Pull requests qui pouvait s’appliquer à des commits plus récents que ceux affichés à l’écran.
+- Correction de la fermeture d’un onglet de fichier non ouvert depuis le redémarrage qui se fermait sans demander pour les modifications non enregistrées ou n’enregistrait pas en cliquant sur « Enregistrer ».
+- Correction de la perte du texte saisi sur une carte ou de la position de lecture lors du passage entre conversations ou volets divisés.
 
 ## v1.5.10 - 2026-12-28
 

@@ -26,7 +26,7 @@ alt: Small pieces from several people coming together to form one chart
 open: site:stats
 -->
 
-This update keeps more of what was discussed when compacting long chats, and Doctor finds and fixes problems in one click.
+This update keeps more of what was discussed when compacting long chats, adds one-click fixes in Doctor, and fixes slowdowns after long use.
 
 ### New features
 
@@ -98,6 +98,13 @@ This update keeps more of what was discussed when compacting long chats, and Doc
 - Fixed the PC window or phone repeatedly disconnecting while several approval cards were waiting.
 - Fixed a conversation's compaction being lost if saving briefly failed at the same time.
 - Fixed `mixdog exec` sometimes leaving temporary folders behind.
+- Fixed typing, scrolling and opening chats slowing down after long use or browsing many Studio images.
+- Fixed the window going blank and reloading after switching many times between conversations with a Visualize page open.
+- Fixed a schedule or webhook that started while a bot was replying showing internal text above the input; it now appears under its own name and ends immediately when cancelled.
+- Fixed a queued schedule or webhook running with broader permissions than intended after an app restart.
+- Fixed approving or merging in the pull request tab potentially applying to newer commits than the ones shown on screen.
+- Fixed closing a file tab not opened since restart discarding unsaved edits without asking, or failing to save when you pressed “Save”.
+- Fixed text typed on a card or your reading place being lost when switching between conversations or split panes.
 
 ## v1.5.10 - 2026-12-28
 

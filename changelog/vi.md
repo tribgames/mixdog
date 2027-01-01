@@ -24,7 +24,7 @@ alt: Những mảnh nhỏ từ nhiều người ghép lại thành một biểu 
 open: site:stats
 -->
 
-Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi khi nén các cuộc trò chuyện dài, và Doctor phát hiện rồi khắc phục sự cố chỉ bằng một lần bấm.
+Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi khi nén các cuộc trò chuyện dài, Doctor phát hiện rồi khắc phục sự cố chỉ bằng một lần bấm, đồng thời sửa tình trạng chậm dần sau thời gian dài sử dụng.
 
 ### Tính năng mới
 
@@ -96,6 +96,13 @@ Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi k
 - Sửa lỗi cửa sổ máy tính hoặc điện thoại liên tục bị ngắt kết nối khi có nhiều thẻ phê duyệt đang chờ.
 - Sửa lỗi kết quả nén cuộc trò chuyện bị mất nếu việc lưu gặp sự cố thoáng qua vào cùng thời điểm.
 - Sửa lỗi `mixdog exec` đôi khi để lại các thư mục tạm.
+- Sửa lỗi gõ chữ, cuộn và mở cuộc trò chuyện bị chậm sau thời gian dài sử dụng hoặc sau khi xem nhiều ảnh Studio.
+- Sửa lỗi cửa sổ đột ngột bị trắng và tự tải lại sau khi chuyển qua lại nhiều lần giữa các cuộc trò chuyện có mở trang Trực quan hóa.
+- Sửa lỗi lịch chạy hoặc webhook bắt đầu trong lúc bot đang trả lời lại hiện nội dung nội bộ phía trên ô nhập; nay chúng hiện dưới tên riêng và kết thúc ngay khi hủy.
+- Sửa lỗi lịch chạy hoặc webhook đang chờ chạy với quyền rộng hơn dự định sau khi khởi động lại ứng dụng.
+- Sửa lỗi trong tab pull request, thao tác phê duyệt hoặc hợp nhất có thể áp dụng cho các commit mới hơn những gì đang hiển thị trên màn hình.
+- Sửa lỗi đóng tab tệp chưa mở kể từ khi khởi động lại tự đóng mà không hỏi về chỉnh sửa chưa lưu, hoặc không lưu được dù đã nhấn “Lưu”.
+- Sửa lỗi chữ đang nhập trên thẻ hoặc vị trí đang đọc bị mất khi chuyển giữa các cuộc trò chuyện hoặc khung chia đôi.
 
 ## v1.5.10 - 2026-12-28
 

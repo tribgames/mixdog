@@ -24,7 +24,7 @@ alt: Pequenas peças de várias pessoas se juntando para formar um único gráfi
 open: site:stats
 -->
 
-Esta atualização lembra melhor do que foi conversado ao compactar chats longos, e o Doctor encontra e corrige problemas em um clique.
+Esta atualização lembra melhor do que foi conversado ao compactar chats longos, o Doctor encontra e corrige problemas em um clique e corrige lentidões após uso prolongado.
 
 ### Novos recursos
 
@@ -96,6 +96,13 @@ Esta atualização lembra melhor do que foi conversado ao compactar chats longos
 - Corrigido o problema em que a janela do PC ou o celular desconectava repetidamente com vários cartões de aprovação aguardando.
 - Corrigido o problema em que a compactação de uma conversa era perdida se o salvamento falhasse brevemente no mesmo momento.
 - Corrigido o problema em que o `mixdog exec` às vezes deixava pastas temporárias para trás.
+- Corrigida a lentidão ao digitar, rolar e abrir chats após uso prolongado ou depois de percorrer muitas imagens do Studio.
+- Corrigido o problema em que a janela ficava repentinamente em branco e recarregava após alternar muitas vezes entre conversas com uma página do Visualizar aberta.
+- Corrigido o problema em que um agendamento ou webhook iniciado enquanto um bot respondia exibia texto interno acima do campo de mensagem; agora ele aparece com o próprio nome e termina imediatamente ao ser cancelado.
+- Corrigido o problema em que um agendamento ou webhook na fila era executado com permissões mais amplas que o previsto após reiniciar o aplicativo.
+- Corrigido o problema em que aprovar ou mesclar na aba de pull requests podia se aplicar a commits mais recentes do que os exibidos na tela.
+- Corrigido o problema em que fechar uma aba de arquivo não aberta desde o reinício fechava sem perguntar sobre edições não salvas ou não salvava ao clicar em “Salvar”.
+- Corrigido o problema em que texto digitado em um cartão ou o ponto de leitura se perdiam ao alternar entre conversas ou painéis divididos.
 
 ## v1.5.10 - 2026-12-28
 

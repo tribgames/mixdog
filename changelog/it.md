@@ -24,7 +24,7 @@ alt: Piccoli tasselli di più persone che si uniscono per formare un unico grafi
 open: site:stats
 -->
 
-Questo aggiornamento ricorda meglio quanto detto in precedenza quando si compattano chat lunghe, e Doctor individua e risolve i problemi con un clic.
+Questo aggiornamento ricorda meglio quanto detto in precedenza quando si compattano chat lunghe, Doctor individua e risolve i problemi con un clic e corregge i rallentamenti dopo un uso prolungato.
 
 ### Nuove funzionalità
 
@@ -96,6 +96,13 @@ Questo aggiornamento ricorda meglio quanto detto in precedenza quando si compatt
 - Risolto il problema della finestra del PC o del telefono che si disconnetteva ripetutamente con più schede di approvazione in attesa.
 - Risolto il problema della perdita della compattazione di una conversazione quando il salvataggio falliva brevemente nello stesso momento.
 - Risolto il problema per cui `mixdog exec` lasciava talvolta cartelle temporanee.
+- Risolto il rallentamento di digitazione, scorrimento e apertura delle chat dopo un uso prolungato o dopo aver scorso molte immagini di Studio.
+- Risolto il problema per cui la finestra diventava improvvisamente bianca e si ricaricava dopo molti passaggi tra conversazioni con una pagina Visualizza aperta.
+- Risolto il problema di una pianificazione o di un webhook avviato mentre un bot rispondeva che mostrava testo interno sopra il campo di input; ora compare col proprio nome e termina subito se annullato.
+- Risolto il problema di una pianificazione o di un webhook in coda che veniva eseguito con autorizzazioni più ampie del previsto dopo un riavvio dell’app.
+- Risolto il problema per cui approvare o unire nella scheda pull request poteva applicarsi a commit più recenti rispetto a quelli visibili sullo schermo.
+- Risolto il problema per cui chiudere una scheda file non aperta dal riavvio la chiudeva senza chiedere delle modifiche non salvate oppure non salvava premendo «Salva».
+- Risolto il problema per cui il testo scritto su una scheda o il punto di lettura andavano persi cambiando conversazione o riquadro diviso.
 
 ## v1.5.10 - 2026-12-28
 
