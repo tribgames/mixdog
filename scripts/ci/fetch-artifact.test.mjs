@@ -51,9 +51,13 @@ async function served(t, { recorded = digest, blob = () => false, zip = () => fa
 async function fetched(t, { stall, ...answers } = {}) {
   const { api, seen } = await served(t, answers);
   const dir = mkdtempSync(join(tmpdir(), 'fetch-artifact-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'archive');
   const out = createWriteStream(file);
+  // A run refused before its first byte leaves the file still opening.
+  t.after(async () => {
+    if (!out.closed) await new Promise((done) => out.destroy().once('close', done));
+    rmSync(dir, { recursive: true, force: true });
+  });
   const run = fetchArtifact({ api, repository: 'o/r', id: 7, token: 'token', out, block: BLOCK, pause: 0, stall });
   return { run, file, seen };
 }

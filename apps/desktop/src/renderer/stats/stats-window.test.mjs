@@ -256,6 +256,8 @@ async function chooseDays({ all, click }, ...days) {
 }
 
 test('days one chooses are read once each, and drawn when all of them are there', async (t) => {
+  // In another year the days are written with theirs.
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-12-24T12:00:00Z') });
   const arrive = {};
   const answers = Object.fromEntries(
     ['2026-12-21', '2026-12-22', '2026-12-23'].map((day) => [day, new Promise((resolve) => (arrive[day] = resolve))])
