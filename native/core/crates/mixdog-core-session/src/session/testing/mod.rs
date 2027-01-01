@@ -187,6 +187,10 @@ impl super::turn_ops::ManualCompaction for TestCompaction {
     ) -> Result<Option<Vec<Value>>, mixdog_core_api::CoreError> {
         lock(&self.heir_asked).push((budget_tokens, summarize));
         lock(&self.heir_seen).push(rows.to_vec());
+        let hold = lock(&self.hold).clone();
+        if let Some(hold) = hold {
+            hold.notified().await;
+        }
         if self.heir_fails.load(Ordering::SeqCst) {
             return Err(mixdog_core_api::CoreError::Internal { incident_id: "compactor-failed".into() });
         }
@@ -495,6 +499,8 @@ pub struct MemStore {
     pub record_gate: RecordGate,
     /// The next read of a page of the transcript tells `.0` it arrived, then waits for `.1`.
     pub page_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    /// The next wait ahead of a thread's read ([`ThreadStore::unheld`]) tells `.0` it arrived, then waits for `.1`.
+    pub read_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     /// Wakes after every batch lands in a log (or a log is created): the event a test waits on for a record to be durable.
     pub committed: Arc<tokio::sync::Notify>,
     /// Each run's draft file, by thread and run: its bodies in order.
@@ -801,6 +807,17 @@ impl SessionLog for MemLog {
 }
 
 impl ThreadStore for MemStore {
+    fn unheld(&self, id: &ThreadId) -> futures::future::BoxFuture<'static, ()> {
+        let gate = lock(&self.read_gate).take();
+        let rest = self.unheld_all(std::slice::from_ref(id));
+        Box::pin(async move {
+            if let Some((arrived, go)) = gate {
+                arrived.notify_one();
+                go.notified().await;
+            }
+            rest.await;
+        })
+    }
     fn page_ready(&self, _id: &ThreadId) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
         let gate = lock(&self.page_gate).take();
         Box::pin(async move {

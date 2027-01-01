@@ -53,7 +53,13 @@ impl SessionActor {
     pub(super) fn has_unsaved_history(&self) -> bool {
         self.after_compaction.is_some()
             || (self.run.is_none() && !self.acked.runs.is_empty())
-            || self.outbox.records().any(|record| matches!(record, Record::Item(_) | Record::Amend(_) | Record::Rewind(_) | Record::Compacted(_)))
+            || self.outbox.records().any(|record| matches!(record, Record::Item(_) | Record::Amend(_)))
+            || self.has_unsaved_rewrite()
+    }
+
+    /// An accepted change not yet on disk that takes rows out of the history.
+    pub(super) fn has_unsaved_rewrite(&self) -> bool {
+        self.after_compaction.is_some() || self.outbox.records().any(|record| matches!(record, Record::Rewind(_) | Record::Compacted(_)))
     }
 
     fn pending_undo_note(&self, value: Option<mixdog_app_protocol::v2::thread::PendingUndoState>) -> Note {

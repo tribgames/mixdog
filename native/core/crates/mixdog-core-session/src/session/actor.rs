@@ -423,6 +423,7 @@ pub(crate) struct HistoryRevision {
 
 pub(crate) struct ForkSource {
     pub revision: HistoryRevision,
+    pub context_rev: u64,
     pub header: Header,
     pub active_input: Option<mixdog_core_api::ids::ItemId>,
     /// The gate held this plan and holds the thread's turns for its clear ([`Waiting::Plan`]) until this is dropped.

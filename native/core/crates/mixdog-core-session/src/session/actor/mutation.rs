@@ -925,6 +925,7 @@ impl SessionActor {
     pub(super) fn fork_plan(&self, idle: bool) -> Result<ForkSource, CoreError> {
         self.history_revision(idle).map(|revision| ForkSource {
             revision,
+            context_rev: self.acked.context_rev,
             header: fork_header(&self.acked.header),
             active_input: self.run.as_ref().map(|run| run.input_item.clone()),
             _hold: None,
@@ -948,7 +949,9 @@ impl SessionActor {
             });
         }
         // Of a log that takes no write, what is stored is all there will be.
-        if !self.acked.takes_no_write() && self.has_unsaved_history() {
+        // A running turn's own rows follow its input, ahead of which a copy ends: only an unsaved rewrite holds a copy off.
+        let unsaved = if !idle && self.run.is_some() { self.has_unsaved_rewrite() } else { self.has_unsaved_history() };
+        if !self.acked.takes_no_write() && unsaved {
             return Err(history_conflict());
         }
         Ok(HistoryRevision { log_id: self.log_id.clone(), end: self.acked_end, revision: self.acked.history_rev })

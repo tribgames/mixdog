@@ -39,6 +39,23 @@ struct Plan {
     compacted: bool,
 }
 
+/// Keeps a fork's or carry's source or heir loaded: the idle clock counts nothing of either, and nobody may be attached
+/// while the compactor summarizes for longer than the idle delay.
+pub(super) struct KeptLoaded<'a>(&'a SessionHandle);
+
+impl<'a> KeptLoaded<'a> {
+    pub(super) fn hold(handle: &'a SessionHandle) -> Self {
+        handle.cell.retention.pin();
+        Self(handle)
+    }
+}
+
+impl Drop for KeptLoaded<'_> {
+    fn drop(&mut self) {
+        self.0.cell.retention.unpin();
+    }
+}
+
 pub(super) enum CarryMode {
     Existing { compact: bool },
     New { compact: bool },
@@ -223,8 +240,10 @@ impl SessionDirectory {
         if heir == source {
             return Err(refused("inheritFrom: a session cannot inherit from itself"));
         }
+        let _source_kept = KeptLoaded::hold(source_handle);
         let ctx = CallContext::internal("inheritance");
         let handle = self.open_handle(heir, &ctx).await?;
+        let _heir_kept = KeptLoaded::hold(&handle);
         // Counted before the heir is read: a row it takes after the count refuses the commit, one before is read here.
         let seen = handle.conversation_rows().await?;
         let live = handle.turn_messages_snapshot();

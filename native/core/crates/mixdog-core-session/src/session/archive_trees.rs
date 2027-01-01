@@ -47,7 +47,7 @@ impl RetentionMark {
         self.epoch.load(SeqCst)
     }
 
-    /// A preparation holds the thread: it stays loaded.
+    /// An archive preparation, a record write or a carry holds the thread: it stays loaded.
     pub(crate) fn held(&self) -> bool {
         self.held.load(SeqCst) > 0
     }

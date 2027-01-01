@@ -1518,7 +1518,8 @@ impl DirInner {
 
     /// Drops the loaded thread whose cell is `cell` when it still has no subscriber, and
     /// closes the cell under the shard lock. `None` when a subscriber came back meanwhile, or a report is on its way to the
-    /// actor ([`NoticeHold`]); a `tombstoned` thread takes no report and waits for none.
+    /// actor ([`NoticeHold`]), or while the thread is held (`ControlCell::retention`, taken after the actor judged it); a
+    /// `tombstoned` thread takes no report and waits for neither.
     /// The actor signals its own disposal before the close work runs; a reopen waits for both.
     pub(crate) fn unload(
         &self,
@@ -1536,7 +1537,7 @@ impl DirInner {
         if only_unused && cell.opened_for_use.load(std::sync::atomic::Ordering::SeqCst) {
             return None;
         }
-        if !tombstoned && cell.notices.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+        if !tombstoned && (cell.notices.load(std::sync::atomic::Ordering::SeqCst) != 0 || cell.retention.held()) {
             return None;
         }
         // The check and the close are one transition of the admission word: an attach that

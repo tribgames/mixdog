@@ -138,6 +138,130 @@ async fn a_compacting_fork_of_a_running_source_is_made_from_its_committed_turns(
     assert_eq!(contents, ["completed"], "the compactor is given the committed turns, not the in-flight prompt");
 }
 
+/// A fork's heir setup that takes this long.
+struct SlowSurface(std::time::Duration);
+
+#[async_trait]
+impl crate::session::EmptyToolSurface for SlowSurface {
+    async fn refresh_empty(&self, _: &ThreadId) -> Result<bool, String> {
+        tokio::time::sleep(self.0).await;
+        Ok(true)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_compaction_outlasting_the_idle_delay_keeps_source_and_heir_loaded_until_the_fork_ends() {
+    let outlast = crate::session::actor::IDLE_EVICT * 3;
+    let rig = Rig::new();
+    *lock(&rig.inherit.budget) = Some(10_000);
+    *lock(&rig.compaction.heir_rows) = Some(vec![json!({ "role": "user", "content": "summary" }), json!({ "role": "assistant", "content": "ok" })]);
+    let compaction = Arc::new(tokio::sync::Notify::new());
+    *lock(&rig.compaction.hold) = Some(compaction.clone());
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.empty_surface = Arc::new(SlowSurface(outlast));
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let source = start_thread(&directory).await;
+    append(&source, json!([{ "role": "user", "content": "q" }, { "role": "assistant", "content": "a" }])).await;
+    let fork = tokio::spawn({
+        let source = source.clone();
+        async move { source.request(request("thread/fork", json!({ "threadId": source.id, "opId": "fork", "compact": true }), "fork")).await }
+    });
+    tokio::time::sleep(outlast * 2).await;
+    assert_eq!(lock(&rig.compaction.heir_seen).len(), 1, "the compaction is under way");
+    assert_eq!(directory.loaded_ids().len(), 2, "source and heir stay loaded under the carry");
+    // An eviction the actor decided before the hold was taken.
+    let inner = source.directory.upgrade().expect("directory");
+    assert!(inner.unload(&source.id, &source.cell, Box::pin(async {}), false, false).is_none(), "a held thread is not unloaded");
+    compaction.notify_one();
+    let Reply::Value(fork) = fork.await.expect("fork task").expect("a slow compacting fork") else { panic!("fork reply") };
+    assert_eq!(fork["compacted"], true);
+    tokio::time::sleep(outlast).await;
+    assert!(directory.loaded_ids().is_empty(), "the usual clock applies again: {:?}", directory.loaded_ids());
+}
+
+/// A fork the running turn asks for (the `session` tool): the turn writes on while its source is read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_asked_inside_a_turn_is_not_refused_by_the_rows_that_turn_writes() {
+    use crate::session::run::ItemCommit;
+    use crate::session::seams::RunOutcome;
+    let rig = Rig::new();
+    let [started, first, wrote, second, third] = std::array::from_fn(|_| Arc::new(tokio::sync::Notify::new()));
+    let replacement = Arc::new(std::sync::Mutex::new(Vec::new()));
+    rig.set_script(Arc::new({
+        let (started, first, wrote, second) = (started.clone(), first.clone(), wrote.clone(), second.clone());
+        let (third, replacement) = (third.clone(), replacement.clone());
+        move |run| {
+            let (started, first, wrote, second) = (started.clone(), first.clone(), wrote.clone(), second.clone());
+            let (third, replacement) = (third.clone(), replacement.clone());
+            Box::pin(async move {
+                let row = |iid: &str, role: &str, body: Value| ItemCommit {
+                    iid: mixdog_core_api::ids::ItemId::from(iid.to_owned()),
+                    role: Some(role.into()),
+                    model: true,
+                    visible: true,
+                    body,
+                    prompt: None,
+                };
+                run.port.input_durable().await.expect("input durable");
+                started.notify_one();
+                first.notified().await;
+                let call = json!({ "id": "c1", "name": "session", "arguments": { "action": "fork" } });
+                run.port.commit_item(row("a1", "assistant", json!({ "role": "assistant", "content": "", "toolCalls": [call] }))).await.expect("call");
+                wrote.notify_one();
+                second.notified().await;
+                run.port.commit_item(row("t1", "tool", json!({ "role": "tool", "toolCallId": "c1", "content": "forked" }))).await.expect("result");
+                third.notified().await;
+                let compacted = lock(&replacement).clone();
+                run.port.context_restored(compacted).await.expect("compaction");
+                wrote.notify_one();
+                // The turn still runs when the fork checks its source.
+                first.notified().await;
+                RunOutcome::Completed(Default::default())
+            })
+        }
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let source = start_thread(&directory).await;
+    append(&source, json!([{ "role": "user", "content": "completed" }])).await;
+    turn(&source, "fork this", "turn").await;
+    started.notified().await;
+    let (reading, read) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    *lock(&rig.store.read_gate) = Some((reading.clone(), read.clone()));
+    let fork = tokio::spawn({
+        let source = source.clone();
+        async move { source.request(request("thread/fork", json!({ "threadId": source.id, "opId": "fork" }), "fork")).await }
+    });
+    reading.notified().await;
+    first.notify_one();
+    wrote.notified().await;
+    let (unsaved, save) = rig.store.hold_record(|record| matches!(record, Record::Item(item) if item.iid.as_str() == "t1"));
+    second.notify_one();
+    unsaved.notified().await;
+    read.notify_one();
+    let fork = fork.await.expect("fork task");
+    save.send(()).expect("save the held row");
+    let Reply::Value(fork) = fork.expect("a fork from inside the turn") else { panic!("fork reply") };
+    let heir = ThreadId::from(fork["thread"]["id"].as_str().expect("heir id"));
+    let rows = directory.model_context(&heir).read().await.expect("heir context");
+    assert_eq!(rows.iter().map(|(_, body)| body["content"].as_str()).collect::<Vec<_>>(), [Some("completed")]);
+
+    // A compaction of the turn lands between the next fork's plan and its read.
+    *lock(&replacement) = directory.model_context(&source.id).read().await.expect("source context");
+    let (reading, read) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    *lock(&rig.store.read_gate) = Some((reading.clone(), read.clone()));
+    let fork = tokio::spawn({
+        let source = source.clone();
+        async move { source.request(request("thread/fork", json!({ "threadId": source.id, "opId": "late" }), "late")).await }
+    });
+    reading.notified().await;
+    third.notify_one();
+    wrote.notified().await;
+    read.notify_one();
+    let late = fork.await.expect("fork task");
+    assert!(matches!(late, Err(CoreError::PreconditionFailed { .. })), "{late:?}");
+    first.notify_one();
+}
+
 /// A compacting fork whose heir drops what is bound to the source's prefix (a thinking replay, an open tool round) gives the
 /// compactor the rows the fit measured, after that rebinding (`fitConversationForHeir(carrySource, ...)`), never the source's own.
 #[tokio::test(start_paused = true)]

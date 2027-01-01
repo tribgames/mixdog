@@ -1,6 +1,7 @@
 //! Requests that rewrite or copy a thread's history: fork, clear and rewind.
 
 use super::*;
+use crate::session::inheritance::KeptLoaded;
 
 impl SessionHandle {
     pub(super) async fn fork_source(&self, idle: bool) -> Result<ForkSource, CoreError> {
@@ -9,9 +10,13 @@ impl SessionHandle {
         rx.await.map_err(|_| self.closing())?
     }
 
+    /// The history a copy of `source` takes is still there. Of a running turn's source only what stands before the turn's input
+    /// is copied, so the rows the turn adds meanwhile (where the log ends) do not count.
     pub(in crate::session) async fn require_fork_source(&self, source: &ForkSource, idle: bool) -> Result<(), CoreError> {
         let actual = self.fork_source(idle).await?;
-        if actual.revision != source.revision || actual.active_input != source.active_input {
+        let (was, is) = (&source.revision, &actual.revision);
+        let moved = was.log_id != is.log_id || was.revision != is.revision || (source.active_input.is_none() && was.end != is.end);
+        if moved || actual.context_rev != source.context_rev || actual.active_input != source.active_input {
             return Err(super::super::actor::history_conflict());
         }
         Ok(())
@@ -52,6 +57,7 @@ impl SessionHandle {
         }
         let directory = self.directory.upgrade().ok_or_else(|| self.closing())?;
         let heirs = super::super::SessionDirectory::over(directory.clone());
+        let _source_kept = KeptLoaded::hold(self);
         // The fork copies durable history: what the session holds unwritten (a turn's rows in flight, or what a failed save
         // held after the disk recovered) is written first. A write that fails leaves it unwritten, and the plan refuses.
         let (tx, rx) = oneshot::channel();
@@ -107,6 +113,7 @@ impl SessionHandle {
                 return Err(error);
             }
         };
+        let _heir_kept = KeptLoaded::hold(&created);
         let result = async {
             if params.route.is_some() {
                 directory.deps.new_route.seat(&created.id).await.map_err(|message| mixdog_core_base::support::failed("route", message))?;

@@ -259,6 +259,8 @@ pub(crate) struct SessionState {
     /// copies it for the state it changes (`Arc::make_mut`), and the states meet again once both have folded it.
     pub header: Arc<Header>,
     pub history_rev: u64,
+    /// Moved by each stored replacement of the model context (`compacted`), which leaves `history_rev` as it was.
+    pub context_rev: u64,
     pub lineage_start: u64,
     /// Runs started without a terminal phase, with their drafts (`draft` records).
     pub runs: BTreeMap<String, super::turn_draft::RunDraft>,
@@ -684,7 +686,10 @@ impl SessionState {
             },
             Record::Queue(queue) => self.apply_queue(queue, display),
             Record::ModelSwitch(switch) => self.apply_model_switch(switch, display),
-            Record::Compacted(_) => self.apply_compacted(display, ordinal),
+            Record::Compacted(_) => {
+                self.context_rev += 1;
+                self.apply_compacted(display, ordinal);
+            }
             Record::Draft(draft) => {
                 if let (Some(run), Slot::Inline(body)) = (self.runs.get_mut(draft.rid.as_str()), &draft.body) {
                     run.apply(body);
