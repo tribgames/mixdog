@@ -5,9 +5,10 @@
 //   node scripts/ci/coverage/cli.mjs join --manifest <manifest.json> --evidence <dir> --sha <commit> --run-id <id> --attempt <n>
 //                                         --repository <owner/name> --workflow <ref>
 //   node scripts/ci/coverage/cli.mjs exceptions
+//   node scripts/ci/coverage/cli.mjs skips --root <checkout>   (inventory's check of the #[ignore]d Rust tests alone, uncommitted edits included)
 //   node scripts/ci/coverage/cli.mjs wiring --root <checkout>
 // Exit 0 on success, 1 on problems, 2 on an unknown command.
-import { mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -17,6 +18,7 @@ import { loadExceptions } from './exceptions.mjs';
 import { buildInventory, checkoutProblem, headOf, trackedFiles } from './inventory.mjs';
 import { loadPlan } from './plan.mjs';
 import { reconcile, reconcileJoin } from './reconcile.mjs';
+import { staticSkipProblems } from './static-skips.mjs';
 import { readReceipts } from '../receipt.mjs';
 
 function flags(argv) {
@@ -52,6 +54,25 @@ async function wiringCommand({ root, plan }) {
   return 0;
 }
 
+/** What reconcile will say about the ignored Rust tests and their exceptions, printed; true when there is nothing. */
+function ignoredTestsHold({ root, tracked, plan, manifest }) {
+  const problems = staticSkipProblems({ root, tracked, plan, manifest, exceptions: loadExceptions(plan) });
+  for (const problem of problems) console.error(problem);
+  if (problems.length)
+    console.error(
+      `${problems.length} coverage problem(s) of the ignored Rust tests, told from the sources (scripts/ci/coverage/exceptions.json)`
+    );
+  return !problems.length;
+}
+
+function skipsCommand({ root, plan }) {
+  const tracked = trackedFiles(root).filter((path) => existsSync(join(root, path)));
+  const { manifest } = buildInventory({ root, tracked, plan });
+  if (!ignoredTestsHold({ root, tracked, plan, manifest })) return 1;
+  console.log('skips: every ignored Rust test has its reviewed exception, and no such exception is stale');
+  return 0;
+}
+
 function inventoryCommand({ root, options, plan }) {
   const sha = options.sha ?? headOf(root);
   const problem = checkoutProblem(root, sha);
@@ -76,6 +97,7 @@ function inventoryCommand({ root, options, plan }) {
     );
     return 1;
   }
+  if (!ignoredTestsHold({ root, tracked, plan, manifest })) return 1;
   mkdirSync(dirname(resolve(options.out)), { recursive: true });
   writeFileSync(options.out, `${JSON.stringify(manifest)}\n`);
   console.log(`inventory: ${stats.units} test files and targets, digest ${manifest.digest}`);
@@ -132,7 +154,13 @@ function joinCommand({ options, plan, context }) {
   return 0;
 }
 
-const COMMANDS = { wiring: wiringCommand, inventory: inventoryCommand, reconcile: reconcileCommand, join: joinCommand };
+const COMMANDS = {
+  wiring: wiringCommand,
+  skips: skipsCommand,
+  inventory: inventoryCommand,
+  reconcile: reconcileCommand,
+  join: joinCommand,
+};
 
 async function main(argv) {
   const [command, ...rest] = argv;
@@ -153,7 +181,7 @@ async function main(argv) {
   };
   const run = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
   if (run) return run({ root: resolve(options.root ?? '.'), options, plan, context });
-  console.error('usage: cli.mjs inventory|reconcile|join|exceptions|wiring ...');
+  console.error('usage: cli.mjs inventory|reconcile|join|exceptions|skips|wiring ...');
   return 2;
 }
 if (process.argv[1] && fileURLToPath(import.meta.url) === fileURLToPath(pathToFileURL(process.argv[1])))

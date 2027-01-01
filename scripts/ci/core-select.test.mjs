@@ -510,22 +510,34 @@ test('a dev key may omit test edits only when every cached program excludes thos
   );
 });
 
-test('a push does not queue on busy Mac build runners; a release keeps the warm machines', () => {
+test('a busy own machine is still chosen; an offline one is not', () => {
   const runners = [
     { name: 'mixdog-m4-build', status: 'online', busy: true },
-    { name: 'mixdog-m4-build2', status: 'online', busy: false },
+    { name: 'mixdog-m4-build2', status: 'online', busy: true },
     { name: 'mixdog-m4-gate', status: 'offline', busy: false },
     { name: 'mixdog-pc', status: 'online', busy: true },
   ];
-  const push = select([], { all: true, ownMachines: gateRunners(runners, 'push') });
-  assert.equal(push.macos_build, 'macos-15');
-  assert.equal(push.macos_side, 'mixdog-m4-build2', 'side jobs stay on the own Mac rather than wait for a hosted one');
-  assert.equal(JSON.parse(push.lint_matrix).include.find(({ os }) => os === 'macos').runner, 'mixdog-m4-build2');
-  assert.equal(push.windows_build, 'mixdog-pc');
-  const release = select([], { all: true, release: true, ownMachines: gateRunners(runners, 'workflow_dispatch') });
-  assert.equal(release.macos_build, 'mixdog-m4-build');
-  assert.equal(release.macos_side, 'mixdog-m4-build2');
-  assert.ok(!gateRunners(runners, 'push').includes('mixdog-m4-gate'));
+  assert.deepEqual(gateRunners(runners), ['mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-pc']);
+  const push = select([], { all: true, ownMachines: gateRunners(runners) });
+  assert.deepEqual(
+    [push.macos_build, push.macos_side, push.windows_build],
+    ['mixdog-m4-build', 'mixdog-m4-build2', 'mixdog-pc']
+  );
+});
+
+test("a push's job does not choose the signing Mac while it is busy or a release runs or waits", () => {
+  const macReal = (busy, options) => {
+    const runners = [
+      { name: 'mixdog-m4-build2', status: 'online', busy: true },
+      { name: 'mixdog-m4-gate', status: 'online', busy },
+    ];
+    const { core_real_matrix } = select([], { all: true, ownMachines: gateRunners(runners, options) });
+    return JSON.parse(core_real_matrix).include.find(({ os }) => os === 'macos').runner;
+  };
+  assert.equal(macReal(false, { event: 'push', releasing: false }), 'mixdog-m4-gate');
+  assert.equal(macReal(true, { event: 'push', releasing: false }), 'mixdog-m4-build2');
+  assert.equal(macReal(false, { event: 'push', releasing: true }), 'mixdog-m4-build2');
+  assert.equal(macReal(true, { event: 'workflow_dispatch' }), 'mixdog-m4-gate');
 });
 
 test('the full gate (a call, a manual full run) selects every crate on the three systems whatever changed', () => {
@@ -573,7 +585,13 @@ test('the full gate (a call, a manual full run) selects every crate on the three
     'mixdog-m4-gate',
   ]);
   assert.deepEqual(macRunners(['mixdog-m4-build']), ['mixdog-m4-build', 'macos-15', 'macos-15', 'macos-15']);
-  assert.deepEqual(macRunners(['mixdog-m4-build2']), ['macos-15', 'mixdog-m4-build2', 'mixdog-m4-build2', 'macos-15']);
+  // without the signing Mac, core-real takes the release's Mac
+  assert.deepEqual(macRunners(['mixdog-m4-build2']), [
+    'macos-15',
+    'mixdog-m4-build2',
+    'mixdog-m4-build2',
+    'mixdog-m4-build2',
+  ]);
   // a release commit whose base passed the full gate: no crate, and the shipped mixdogd of every system
   const shipped = select([], { shipped: true });
   assert.deepEqual(

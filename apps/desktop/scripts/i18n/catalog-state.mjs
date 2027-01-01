@@ -18,16 +18,19 @@ export function developerOptionUiKeys() {
   ]).filter((text) => typeof text === 'string' && text.trim());
 }
 
-const diagnosticsUrl = new URL(
-  '../../../../native/core/crates/mixdog-core-domains/src/domains/diagnostics.rs',
-  import.meta.url
-);
+// Each path whole: the gate's lane selection reads them off this source (scripts/ci/lane-core-reads.mjs).
+const diagnosticsUrls = [
+  new URL('../../../../native/core/crates/mixdog-core-domains/src/domains/diagnostics.rs', import.meta.url),
+  new URL('../../../../native/core/crates/mixdog-core-domains/src/domains/diagnostics/issues.rs', import.meta.url),
+];
 
-/** Every clause a /doctor row states (the core's `phrase("…")` and `phrase_with("…", …)` texts): the doctor surface
- *  words a row's clauses at render time (command-surface-doctor.tsx), so no `t('…')` literal exists in source. */
+/** Every reason the core gives for a repair that failed (`Err(phrase("…"))`, `refused(&phrase("…"))`): the Doctor card puts
+ *  it under the row as it comes (command-surface-doctor.tsx), so no `t('…')` literal exists in source. The card has its own
+ *  words for the problems, and shows no clause of a check. */
 function doctorPhraseUiKeys() {
-  const source = readFileSync(diagnosticsUrl, 'utf8');
-  return [...source.matchAll(/\bphrase(?:_with)?\(\s*("(?:[^"\\]|\\.)*")/g)].map(([, literal]) => JSON.parse(literal));
+  const source = diagnosticsUrls.map((url) => readFileSync(url, 'utf8')).join('\n');
+  const reasons = source.matchAll(/\b(?:Err|refused)\(\s*&?phrase(?:_with)?\(\s*("(?:[^"\\]|\\.)*")/g);
+  return [...reasons].map(([, literal]) => JSON.parse(literal));
 }
 
 export const rendererUrl = new URL('../../src/renderer/', import.meta.url);

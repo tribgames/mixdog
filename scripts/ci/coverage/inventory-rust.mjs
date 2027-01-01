@@ -153,15 +153,31 @@ function readAttribute(tokens, at) {
   return { inner, path, args: body.slice(k), line: tokens[at].line, next: end + 1 };
 }
 
+/** The predicates of the `#[cfg(...)]` attributes among `attrs`, as token lists. */
+const cfgsOf = (attrs) => attrs.filter((attr) => attr.path.join('::') === 'cfg').map((attr) => attr.args.slice(1, -1));
+
+/** A `fn` under a test attribute (`#[test]`, `#[tokio::test]`): its name in the binary, its ignore attributes, its conditions. */
+function collectTest(name, attrs, ctx, out) {
+  if (!attrs.some((attr) => attr.path.at(-1) === 'test')) return;
+  out.tests.push({
+    name: [...ctx.modPath, name].join('::'),
+    ignore: attrs
+      .filter((attr) => ['ignore', 'cfg_attr'].includes(attr.path.join('::')))
+      .map((attr) => ({ name: attr.path.join('::'), args: attr.args })),
+    cfg: [...ctx.cfg, ...cfgsOf(attrs)],
+  });
+}
+
 /** The `mod` item at `i`: an inline one is parsed in place, a file one is visited. Returns the index after it. */
 function parseMod(tokens, i, attrs, ctx, out) {
   const token = tokens[i];
   const name = tokens[i + 1].v;
   const pathAttr = attrs.find((attr) => attr.path.join('::') === 'path');
+  const cfg = [...ctx.cfg, ...cfgsOf(attrs)];
   if (tokens[i + 2]?.v === '{') {
     const end = matching(tokens, i + 2);
     const dir = pathAttr ? posix.join(ctx.dir, str(pathAttr)) : posix.join(ctx.dir, name);
-    parseItems(tokens, i + 3, end, { ...ctx, modPath: [...ctx.modPath, name], dir, inline: true }, out);
+    parseItems(tokens, i + 3, end, { ...ctx, cfg, modPath: [...ctx.modPath, name], dir, inline: true }, out);
     return end + 1;
   }
   // a #[path] below an inline module is relative to the directory of that module, a file's own otherwise
@@ -181,6 +197,7 @@ function parseMod(tokens, i, attrs, ctx, out) {
     const isModRs = posix.basename(file) === 'mod.rs' || Boolean(pathAttr);
     out.visit(file, {
       ...ctx,
+      cfg,
       modPath: [...ctx.modPath, name],
       dir: isModRs ? posix.dirname(file) : posix.join(posix.dirname(file), posix.basename(file, '.rs')),
       inline: false,
@@ -231,6 +248,7 @@ function parseItems(tokens, from, to, ctx, out) {
     if (token.t === 'p' && token.v === '#') {
       const attr = readAttribute(tokens, i);
       if (!attr.inner) attrs.push(attr);
+      else ctx = { ...ctx, cfg: [...ctx.cfg, ...cfgsOf([attr])] };
       i = attr.next;
       continue;
     }
@@ -271,6 +289,7 @@ function parseItems(tokens, from, to, ctx, out) {
       continue;
     }
     if (token.t === 'id' && token.v === 'fn' && tokens[i + 1]?.t === 'id') {
+      collectTest(tokens[i + 1].v, attrs, ctx, out);
       i = skipFn(tokens, i, to) + 1;
       attrs = [];
       continue;
@@ -312,7 +331,7 @@ const str = (attr) => attr.args.find((arg) => arg.t === 'str')?.v ?? '';
 
 /** Reads one `.rs` file and everything its `mod` declarations reach. */
 function scanCrateRoot(root, files, read) {
-  const out = { errors: [], docTests: [], visited: new Set() };
+  const out = { errors: [], docTests: [], tests: [], visited: new Set() };
   out.visit = (file, ctx) => {
     const key = `${file}\u0000${ctx.include ? 'i' : ''}${ctx.modPath.join('::')}`;
     if (out.visited.has(key)) {
@@ -341,7 +360,7 @@ function scanCrateRoot(root, files, read) {
     }
   };
   const dir = posix.dirname(root);
-  out.visit(root, { modPath: [], dir, inline: false });
+  out.visit(root, { modPath: [], cfg: [], dir, inline: false });
   return out;
 }
 
@@ -517,6 +536,7 @@ export function scanRust(tracked, read) {
       const out = scanCrateRoot(target.root, files, read);
       for (const file of out.visited) reached.add(file.split('\u0000')[0]);
       errors.push(...out.errors);
+      target.tests = out.tests;
       if (target.doctest)
         doctests.push(
           ...out.docTests.map((doc) => ({ ...doc, manifest: pkg.manifest, target: target.name, dir: pkg.dir }))

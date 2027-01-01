@@ -46,6 +46,8 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   ])
     await copyFile(join(here, 'lib', name), join(root, 'scripts', 'lib', name));
   await writeFile(join(root, 'scripts', 'check-changelog-locales.mjs'), '');
+  await mkdir(join(root, 'scripts', 'ci', 'coverage'), { recursive: true });
+  await writeFile(join(root, 'scripts', 'ci', 'coverage', 'cli.mjs'), '');
   await writeFile(
     join(root, 'scripts', 'check-machine-paths.mjs'),
     'if (process.env.STUB_PRECHECK_FAIL) process.exit(1);\n'

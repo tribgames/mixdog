@@ -656,11 +656,13 @@ const DOCTEST_DIRS = JSON.parse(
 // `mixdog-m4-gate` is reserved for signing and packaging, except non-release `core-real (macos)` below.
 const OWN_MACS = { macos_side: 'mixdog-m4-build2' };
 
-// A push can overlap both Mac release builds. Releases retain the warm runners even when occupied.
-export function gateRunners(runners, event) {
-  return runners
-    .filter((r) => r.status === 'online' && !(event === 'push' && r.busy && r.name.startsWith('mixdog-m4-')))
-    .map((r) => r.name);
+// A busy machine is still chosen: waiting for it ends sooner than a hosted runner that builds from nothing (the M4's core job
+// was at most 23 minutes, a hosted Mac's 59, run 53062310239). Pushes supersede each other, so one push's job at most stands
+// before a release's. A job whose machine goes offline waits until GitHub fails it (24 hours).
+// The signing Mac is the exception: a push takes it only while it is idle and no release runs or waits.
+export function gateRunners(runners, { event, releasing } = {}) {
+  const held = (r) => event === 'push' && r.name === 'mixdog-m4-gate' && (r.busy || releasing);
+  return runners.filter((r) => r.status === 'online' && !held(r)).map((r) => r.name);
 }
 
 // core-real's systems, with the target of the shipped mixdogd the release's call boots.
@@ -1111,7 +1113,9 @@ export function selectCore({
     const { ownRunner, releaseRunner, ...system } = REAL[os];
     const releaseOwn = gate === 'release' ? releaseRunner : undefined;
     const own = reserveForMixdogd ? releaseOwn : ownRunner;
-    return { os, ...system, runner: ownMachines.includes(own) ? own : system.runner };
+    // Without its own machine (offline, or held back from a push), the release's Mac takes it.
+    const chosen = [own, own && releaseRunner].find((name) => ownMachines.includes(name));
+    return { os, ...system, runner: chosen ?? system.runner };
   });
   // `mixdog-pc-linux2` is WSL on the PC that builds core-tests (windows), the full gate's longest job (median 894 s, ending
   // at 972 s in 15 runs): lint there was the fourth Rust build on that PC. On a hosted runner it took the same time (median

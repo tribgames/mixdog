@@ -3473,6 +3473,22 @@ exit 0`
   }
 });
 
+test('release-gate.yml: two runners of one Mac never keep core-real in the same build folder', () => {
+  const step = stepsOf(gate.jobs['core-real']).find((entry) => entry.name?.startsWith('Keep the build folder outside'));
+  const script = `${step.run.replaceAll('${{ matrix.os }}', 'macos').replaceAll(/\$\{\{[^}]*\}\}/g, '')}\ncat "$GITHUB_ENV"`;
+  const folder = (runner) => {
+    const run = spawnSync(bashPath(), ['-c', `GITHUB_ENV=$(mktemp)\n${script}\nrm "$GITHUB_ENV"`], {
+      encoding: 'utf8',
+      env: { ...process.env, RUNNER_OS: 'macOS', RUNNER_NAME: runner, MIXDOG_BUILD_ROOT: '/kept' },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  // the folders already warm: the gate runner's, and the one the releases filled from mixdog-m4-build2
+  assert.equal(folder('mixdog-m4-gate'), 'CARGO_TARGET_DIR=/kept/mixdog-core-real-build/target-macos');
+  assert.equal(folder('mixdog-m4-build2'), 'CARGO_TARGET_DIR=/kept/mixdog-core-real-build/target-macos-release');
+});
+
 test('.github/actions/rustc-threads shares one wrapper path across self-hosted Windows runners, publishes atomically, and preserves hosted/Unix paths', async () => {
   const action = parse(read('.github/actions/rustc-threads/action.yml'));
   const dir = mkdtempSync(join(tmpdir(), 'rustc-threads-action-'));
@@ -4785,11 +4801,6 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
   assert.equal(coreRealSteps[keepIdx].if, "runner.environment == 'self-hosted'");
   assert.equal(coreRealSteps[stampIdx].if, coreRealSteps[keepIdx].if);
   assert.equal(coreRealSteps[forgetIdx].if, coreRealSteps[keepIdx].if);
-  // A release's call runs on another runner of the same Mac than the other gates' core-real, whose programs it must not remove.
-  assert.match(
-    coreRealSteps[keepIdx].run,
-    /target-\$\{\{ matrix\.os \}\}\$\{\{ inputs\.gate == 'release' && '-release' \|\| '' \}\}"/
-  );
   const manifests = removedManifests(coreRealSteps[forgetIdx].run);
   assert.deepEqual([...manifests].sort(), ['native/core/Cargo.toml', 'scripts/rust-core/tree-helper/Cargo.toml']);
 });

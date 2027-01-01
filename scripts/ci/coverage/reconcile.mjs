@@ -191,7 +191,7 @@ const absentOn = (plan, unit, variant) =>
 const osOf = (plan, where) => plan.legs.find((leg) => where.startsWith(`${leg.id}#`))?.os;
 
 /** The ignored tests of a variant that a profile leg is to run: the partitions report them ignored (a scheduler exclusion); the profile leg must pass the same case. */
-function profileRunsOfIgnored(lists, variant, byName, at) {
+export function profileRunsOfIgnored(lists, variant, byName, at) {
   const profileMatches = new Map();
   for (const [profile, list] of Object.entries(lists.profiles ?? {})) {
     for (const test of listedTests(list, byName))
@@ -229,7 +229,7 @@ function vanishedProblems({ plan, rustLists, expected, shown, fail }) {
  * Step 4: for every skip an exact reviewed exception, or, off Windows, a pass of the same case on another system in this run; marks
  * the tuples used and which obligations reported them.
  */
-function skipProblems({ observed, dropped, excepted, passed, plan, fail }) {
+export function skipProblems({ observed, dropped, excepted, passed, plan, fail }) {
   const used = new Set();
   /** tuple → the obligations that reported the skip it excuses */
   const usedAt = new Map();
@@ -304,14 +304,15 @@ function routingProblems(required, observed, dropped, fail) {
   }
 }
 
+export const staleText = (tuple) =>
+  `stale exception: ${idKey(tuple.id)} on ${tuple.platform} (${tuple.kind}, ${tuple.reasonCode}) was not reported by any leg: the case runs, is gone, or skips for another reason`;
+
 /** Step 6: every exception was reported, and what runs its case instead did. */
 function replacementProblems({ excepted, used, usedAt, passed, promised, plan, context, at, fail }) {
   excepted.forEach((tuple, index) => {
     const key = idKey(tuple.id);
     if (!used.has(index)) {
-      fail(
-        `stale exception: ${key} on ${tuple.platform} (${tuple.kind}, ${tuple.reasonCode}) was not reported by any leg: the case runs, is gone, or skips for another reason`
-      );
+      fail(staleText(tuple));
       return;
     }
     const replacement = tuple.replacement;
@@ -340,7 +341,7 @@ function replacementProblems({ excepted, used, usedAt, passed, promised, plan, c
 }
 
 /** The excepted case is executed instead on other obligations: a pass of it there, or a join leg's own check. */
-function runsReplacementProblems({ tuple, key, passed, plan, context, at, fail }) {
+export function runsReplacementProblems({ tuple, key, passed, plan, context, at, fail }) {
   let targets;
   try {
     targets = tuple.replacement.in.map(at);
@@ -382,7 +383,7 @@ function runOf(plan, at, where) {
 }
 
 /** The case is a child process of these tests: each must pass in the run that reported the child. */
-function parentReplacementProblems({ tuple, key, passed, usedAt, plan, at, fail }) {
+export function parentReplacementProblems({ tuple, key, passed, usedAt, plan, at, fail }) {
   const runs = new Map(usedAt.map((where) => runOf(plan, at, where)).map((run) => [run.join(' or '), run]));
   for (const parentId of tuple.replacement.parents)
     for (const [label, run] of runs)

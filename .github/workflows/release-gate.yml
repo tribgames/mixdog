@@ -316,7 +316,7 @@ jobs:
           # What the desktop's build and suites read from the core: the bundled browser-engine page assets, the protocol schema and
           # fixtures, the native module's crates (build-test-native.mjs), the parity data, and the few sources its tests parse. The
           # rest of the core is tested by the core's own jobs.
-          DESKTOP_CORE='native/core/(Cargo\.(toml|lock)$|vendor/(icu_collator|regress)/|crates/(mixdog-app-protocol|mixdog-browser-engine|mixdog-browser-rules|mixdog-js|mixdog-office-design|mixdog-testkit/parity|mixdog-tui/src|mixdog-workspace/src/pageserver|mixdog-tools/src/orch/defs)/|crates/mixdog-agent/src/tail_rules\.rs$|crates/mixdog-core-api/src/(browser_actions\.json|domain/media_input\.rs)$|crates/mixdog-core/src/run_host/prompt_intake\.rs$|crates/mixdog-core-host-media/src/media\.rs$|crates/mixdog-protocol/src/media\.rs$|crates/mixdog-core-config/src/config/(settings\.rs|activity_rail_cases\.json)$|crates/mixdog-core-domains/src/domains/(desktop_residual_b|diagnostics)\.rs$|crates/mixdog-services/src/memory/pg/cluster\.rs$)'
+          DESKTOP_CORE='native/core/(Cargo\.(toml|lock)$|vendor/(icu_collator|regress)/|crates/(mixdog-app-protocol|mixdog-browser-engine|mixdog-browser-rules|mixdog-js|mixdog-office-design|mixdog-testkit/parity|mixdog-tui/src|mixdog-workspace/src/pageserver|mixdog-tools/src/orch/defs)/|crates/mixdog-agent/src/tail_rules\.rs$|crates/mixdog-core-api/src/(browser_actions\.json|domain/media_input\.rs)$|crates/mixdog-core/src/run_host/prompt_intake\.rs$|crates/mixdog-core-host-media/src/media\.rs$|crates/mixdog-protocol/src/media\.rs$|crates/mixdog-core-config/src/config/(settings\.rs|activity_rail_cases\.json)$|crates/mixdog-core-domains/src/domains/(desktop_residual_b|diagnostics|diagnostics/issues)\.rs$|crates/mixdog-services/src/memory/pg/cluster\.rs$)'
           DESKTOP_RE="^(${WORKFLOW}|apps/desktop/|apps/mobile/src/|apps/relay/lib/(feedback-attachments|media-http|relay-close-codes)\.mjs$|${DESKTOP_CORE}|packages/|src/|vendor/|LICENSES/|README\.md$|NOTICE\.md$|CHANGELOG\.md$|changelog/([^/]*\.md$|pictures/)|${MANIFESTS}|scripts/(prune-desktop-runtime|prune-embedding-runtime|native-binary-arch|native-tool-download|runtime-dependency-cache-key)(\.test)?\.mjs$)"
           # The Rust toolchain pin is not here: it selects the Rust core's jobs (core-select.mjs), the only ones that
           # compile. bin/ is the npm launcher; its test is in the root lane. Of the core, the root lanes read the protocol crates,
@@ -484,15 +484,24 @@ jobs:
           # only while they are on (core-select.mjs SYSTEMS `buildRunner`): eligible runners, read with a token that may
           # list them (the workflow's own may not). Without the token, for a pull request from a fork and on a failed read,
           # none: every build runs on a hosted runner.
+          # A push takes the signing Mac only with no release (deploy.yml) running or waiting; an unread list counts as one.
+          releasing=false
+          if [[ "$EVENT_NAME" == push ]]; then
+            for status in requested waiting pending queued in_progress; do
+              count=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy.yml/runs?status=$status&per_page=1" --jq .total_count) || count=unread
+              if [[ "$count" != 0 ]]; then releasing=true; fi
+            done
+          fi
           online=""
           if [[ ( "$GITHUB_EVENT_NAME" != pull_request || "$PR_HEAD_REPO" == "$GITHUB_REPOSITORY" ) && -n "$RUNNER_STATUS_TOKEN" ]]; then
             online=$(curl -fsS --max-time 20 -H "Authorization: Bearer $RUNNER_STATUS_TOKEN" -H "Accept: application/vnd.github+json" \
               "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" \
-              | node --input-type=module -e '
+              | RELEASING="$releasing" node --input-type=module -e '
                   import { readFileSync } from "node:fs";
                   import { gateRunners } from "./scripts/ci/core-select.mjs";
                   const { runners } = JSON.parse(readFileSync(0, "utf8"));
-                  console.log(gateRunners(runners, process.env.EVENT_NAME).join(","));
+                  const { EVENT_NAME: event, RELEASING } = process.env;
+                  console.log(gateRunners(runners, { event, releasing: RELEASING === "true" }).join(","));
                 ') || online=""
           fi
           echo "eligible own machines: ${online:-none}" >&2
@@ -4837,12 +4846,13 @@ jobs:
           toolchain: ${{ steps.rust-pin.outputs.version }}
       # Keep the release target folder outside the checkout on the project's own machine: other jobs on its runner
       # run a clean checkout that would delete native/core/target, so every store miss compiled all crates from scratch.
-      # A release's call has a folder of its own: it runs on another runner of the same Mac than the other gates' (core-select.mjs
-      # REAL), and the removal below would take the programs a gate beside it is building.
+      # Each runner of the Mac has a folder of its own: two of them run this job at once (core-select.mjs REAL), and the removal
+      # below would take the programs the other is building. mixdog-m4-build2's keeps the name the releases' warmed there.
       - name: Keep the build folder outside the checkout (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: |
-          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-core-real-build/target-${{ matrix.os }}${{ inputs.gate == 'release' && '-release' || '' }}"
+          kept="${MIXDOG_BUILD_ROOT:-$HOME}/mixdog-core-real-build/target-${{ matrix.os }}"
+          if [ "$RUNNER_NAME" = mixdog-m4-build2 ]; then kept="$kept-release"; fi
           if [ "$RUNNER_OS" = Windows ]; then kept=$(cygpath -m "$kept"); fi
           echo "CARGO_TARGET_DIR=$kept" >> "$GITHUB_ENV"
       # Empty the kept build folder only when the compiler changed: cargo already rebuilds whatever Cargo.lock changed.
@@ -5035,8 +5045,9 @@ jobs:
           if ! command -v pwsh > /dev/null; then
             dir="$HOME/.mixdog-ci-tools/powershell-7.7.0"
             if [[ ! -x "$dir/pwsh" ]]; then
-              rm -rf "$dir"
-              mkdir -p "$dir"
+              # Two runners of one machine share this folder: unpacked beside it and moved in whole.
+              mkdir -p "$HOME/.mixdog-ci-tools"
+              fresh=$(mktemp -d "$dir.XXXXXX")
               if [[ "$RUNNER_OS" == macOS ]]; then
                 asset="powershell-7.7.0-osx-arm64.tar.gz"
                 sha="76449f078f30193fce9cdf6610b77fda14f4224cafcbdf230245ec0dab9ef10d"
@@ -5048,8 +5059,10 @@ jobs:
               fi
               curl -fsSL -o "$RUNNER_TEMP/powershell.tar.gz" "https://github.com/PowerShell/PowerShell/releases/download/v7.7.0/$asset"
               echo "$sha  $RUNNER_TEMP/powershell.tar.gz" | "${check[@]}"
-              tar -xzf "$RUNNER_TEMP/powershell.tar.gz" -C "$dir"
-              chmod +x "$dir/pwsh"
+              tar -xzf "$RUNNER_TEMP/powershell.tar.gz" -C "$fresh"
+              chmod +x "$fresh/pwsh"
+              if [[ ! -x "$dir/pwsh" ]]; then rm -rf "$dir"; mv "$fresh" "$dir"; fi
+              rm -rf "$fresh"
             fi
             echo "$dir" >> "$GITHUB_PATH"
           fi

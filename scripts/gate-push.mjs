@@ -125,8 +125,8 @@ export function slotProblems(jobs, units, plan) {
 }
 
 /**
- * The exceptions this change leaves stale: their file is gone, or the case they name was in it before the change and is
- * not now.
+ * The Node, Python and shell exceptions this change leaves stale: their file is gone, or the case they name was in it
+ * before the change and is not now. Rust's are judged from the sources whole (coverage/static-skips.mjs).
  * @param {{ id: string[] }[]} exceptions
  * @param {object} tree
  * @param {Set<string>} tree.tracked
@@ -137,10 +137,9 @@ export function staleExceptions(exceptions, { tracked, changed, names }) {
   const problems = new Set();
   for (const { id } of exceptions) {
     const [kind, file] = id;
-    const touched =
-      kind === 'rust' ? changed.some((f) => f.startsWith(`${path.posix.dirname(file)}/`)) : changed.includes(file);
+    if (kind === 'rust') continue;
     if (!tracked.has(file)) problems.add(`stale exception: ${file} is gone (${id.at(-1)})`);
-    else if (touched && names(id, 'base') && !names(id, 'head')) {
+    else if (changed.includes(file) && names(id, 'base') && !names(id, 'head')) {
       problems.add(`stale exception: ${file} no longer has ${id.at(-1)}`);
     }
   }
@@ -685,14 +684,8 @@ async function main(argv) {
     const result = spawnSync('git', ['show', `${rev}:${file}`], { cwd: root, encoding: 'utf8', windowsHide: true });
     return result.status === 0 ? result.stdout : '';
   };
-  // Whether the source of an excepted case names it: a Node case by its title, a Rust one by its function.
-  const names = ([kind, file, ...rest], side) => {
-    const rev = side === 'base' ? base : head;
-    const name = rest.at(-1);
-    if (kind !== 'rust') return sourceAt(rev, file).includes(name);
-    const args = ['grep', '-qwF', `fn ${name.split('::').at(-1)}`, rev, '--', path.posix.dirname(file)];
-    return spawnSync('git', args, { cwd: root, windowsHide: true }).status === 0;
-  };
+  // Whether the source of an excepted case names its title.
+  const names = ([, file, ...rest], side) => sourceAt(side === 'base' ? base : head, file).includes(rest.at(-1));
   const at = (file) => path.join(work, file);
   // The commit's own code, as every other check runs.
   const load = (file) => import(pathToFileURL(at(file)));
@@ -712,13 +705,16 @@ async function main(argv) {
       const { loadExceptions } = await load('scripts/ci/coverage/exceptions.mjs');
       const { buildInventory } = await load('scripts/ci/coverage/inventory.mjs');
       const { loadPlan } = await load('scripts/ci/coverage/plan.mjs');
+      const { staticSkipProblems } = await load('scripts/ci/coverage/static-skips.mjs');
       const plan = loadPlan(at('scripts/ci/coverage/plan.json'));
       const tracked = gitList(['ls-tree', '-r', '--name-only', '-z', head]);
       const { manifest, errors } = buildInventory({ root: work, tracked, plan, sha: head });
       if (errors.length) return errors.map((error) => `${error.code}: ${error.path} ${error.message}`);
+      const exceptions = loadExceptions(plan, at('scripts/ci/coverage/exceptions.json'));
       return [
         ...slotProblems(gate, manifest.units, plan),
-        ...staleExceptions(loadExceptions(plan, at('scripts/ci/coverage/exceptions.json')).exceptions, {
+        ...staticSkipProblems({ root: work, tracked, plan, manifest, exceptions }),
+        ...staleExceptions(exceptions.exceptions, {
           tracked: new Set(tracked),
           changed,
           names,

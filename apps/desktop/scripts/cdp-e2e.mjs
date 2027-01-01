@@ -219,6 +219,19 @@ const bootstrap = harnessInstalled
       await waitFor(() => !queryVisible('.schedules-pane'), 'schedules main pane close');
       return { name, title, bodyLength: text(pane).length };
     }
+    if (name === 'doctor') {
+      const card = await submitAndWait('/doctor', () => queryVisible('.mx-dialog-card[data-surface="doctor"]'),
+        'doctor card');
+      // The card has its name until the checks have answered, and their result after.
+      const title = await waitFor(() => {
+        const shown = text(card.querySelector('h2'));
+        return shown !== expectedTitle && shown;
+      }, 'doctor checks', 45000);
+      const bodyLength = text(card.querySelector('.mx-dialog-main')).length;
+      card.querySelector('.mx-dialog-close').click();
+      await waitFor(() => !queryVisible('.mx-dialog-card[data-surface="doctor"]'), 'doctor card close');
+      return { name, title, bodyLength };
+    }
     const dialog = await submitAndWait('/' + name, () => queryVisible(
       '[role="dialog"][aria-labelledby="command-surface-title"]'
     ), 'command surface /' + name);

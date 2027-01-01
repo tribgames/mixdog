@@ -107,7 +107,11 @@ async function endUnits() {
 }
 if (!process.env.CI) watchOwner(() => void endUnits(), { snapshot: processSnapshot });
 
-for (const check of ['node scripts/check-changelog-locales.mjs', 'node scripts/check-machine-paths.mjs']) {
+for (const check of [
+  'node scripts/check-changelog-locales.mjs',
+  'node scripts/check-machine-paths.mjs',
+  'node scripts/ci/coverage/cli.mjs skips --root .',
+]) {
   if (spawnSync(check, { cwd: root, stdio: 'inherit', shell: true, windowsHide: true }).status !== 0) {
     console.error(`[gate:local] pre-check failed: ${check}`);
     process.exit(1);

@@ -131,7 +131,7 @@ the checks and runs none; it selects from the working tree, uncommitted files in
 | Check | When |
 | --- | --- |
 | the `run` steps of job `checks` that call node, are not advisory and set no `id` | every change; `core-inputs`, `lane-core-reads` and `set-core-version` only when it touches what they read (`TRIGGERS`) |
-| coverage inventory, `wrong leg` slots of named test files, stale exceptions | every change |
+| coverage inventory (ignored Rust tests and their exceptions included), `wrong leg` slots of named test files, stale Node, Python and shell exceptions | every change |
 | `coverage.slow.test.mjs` | `.github/` or `scripts/ci/coverage/` |
 | changelog locales | `CHANGELOG.md` or `changelog/` |
 | test-feature drift | `core-select.mjs` selects a crate |
@@ -338,6 +338,11 @@ path. The handoff downloads the worker's manifest by artifact ID and stages the 
 - **Exceptions.** `exceptions.json` holds exact tuples: case identity (as the runner reports it), platform, kind, reason code and
   text, owner, reason and replacement. Unknown fields are rejected. An exception on Linux does not excuse Windows. A tuple whose
   skip was not reported by any leg (a deleted file, crate or method, or a skip that became a pass) is stale and fails.
+  For ignored Rust tests the `inventory` job says this in seconds, from the sources (`coverage/static-skips.mjs`, judged by
+  reconcile's own functions); before a push: `node scripts/ci/coverage/cli.mjs skips --root .`, which `gate:local` and
+  `gate:local:clean` run too. Only a run says it for a Node, Python or shell skip, a crate outside the workspace, a test
+  under a `feature` or `target_arch` condition, a test a macro writes, a replacement on a leg outside the core's, and
+  whether a replacement passes.
   The replacement is structured and enforced: `{kind: "runs", in: [leg#slot, ...]}` needs a pass of the same case in one of
   those slots, `{kind: "parent", parents: [identity, ...]}` a pass of every test that starts it in a leg that ran the
   child's build (a partition or a profile leg of the same archive: every partition reports an ignored child, and its starter runs in one); an ignored Rust test a profile leg runs is not credited by the listing: the same case must pass on that profile leg; `{kind: "none", reason}` states
