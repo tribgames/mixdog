@@ -1570,11 +1570,11 @@ async fn a_compaction_of_unknown_outcome_is_the_one_everything_goes_on_from() {
     let route = json!({ "provider": "scripted", "model": "m", "contextWindow": 100_000 });
     let (directory, id, handle) = compacting_session(&rig, &provider, workspace.path(), &compactor, route).await;
     a_turn(&rig, &id, &handle, "op-1", "first").await;
-    let unknown = rig.store.indeterminate_next.clone();
-    *lock(&compactor.meanwhile) = Some(Box::new(move || unknown.store(true, Ordering::SeqCst)));
+    *lock(&rig.store.indeterminate_when) = Some(Box::new(|record| matches!(record, Record::Compacted(_))));
     compactor.due.store(true, Ordering::SeqCst);
     for (op, prompt) in [("op-2", "second"), ("op-3", "third")] {
         a_turn(&rig, &id, &handle, op, prompt).await;
+        assert!(lock(&rig.store.indeterminate_when).is_none(), "the compaction's own write was the unknown one");
         assert_eq!(compactions(&rig, &id, &handle), (1, 1, 1), "{prompt}");
         assert!(format!("{:?}", lock(&provider.requests).last().expect("asked").messages).contains("[summary]"), "{prompt}");
     }

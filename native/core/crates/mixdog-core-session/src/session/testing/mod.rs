@@ -451,6 +451,8 @@ pub struct MemStore {
     pub fail_next: Arc<AtomicBool>,
     /// The next barrier returns an unknown outcome; a subsequent retry or append finds nothing had landed.
     pub indeterminate_next: Arc<AtomicBool>,
+    /// The next batch holding a record the predicate takes returns an unknown outcome, as [`Self::indeterminate_next`].
+    pub indeterminate_when: IndeterminateWhen,
     /// The next reconcile of an unknown outcome (`retry`) fails.
     pub retry_fails_next: Arc<AtomicBool>,
     /// Every barrier fails (rolled back) with this cause while it is set.
@@ -689,10 +691,14 @@ fn off_worker<T>(wait: impl FnOnce() -> T) -> T {
 /// written when `.1`.
 pub type FailWhen = Arc<Mutex<Option<(Box<dyn Fn(&Record) -> bool + Send>, bool)>>>;
 
+/// What [`MemStore::indeterminate_when`] holds.
+pub type IndeterminateWhen = Arc<Mutex<Option<Box<dyn Fn(&Record) -> bool + Send>>>>;
+
 struct MemLog {
     log: Log,
     fail_next: Arc<AtomicBool>,
     indeterminate_next: Arc<AtomicBool>,
+    indeterminate_when: IndeterminateWhen,
     retry_fails_next: Arc<AtomicBool>,
     failing: Arc<Mutex<Option<Arc<str>>>>,
     fail_after_write: Arc<AtomicBool>,
@@ -718,7 +724,8 @@ impl SessionLog for MemLog {
         if self.fail_next.swap(false, Ordering::SeqCst) {
             return Err(BarrierError::failed("test"));
         }
-        if self.indeterminate_next.swap(false, Ordering::SeqCst) {
+        let unknown = lock(&self.indeterminate_when).take_if(|takes| batch.iter().any(|commit| takes(&commit.record))).is_some();
+        if unknown || self.indeterminate_next.swap(false, Ordering::SeqCst) {
             return Err(BarrierError::Indeterminate { io_kind: "sync".into(), cause: "test: rollback outcome unknown".into() });
         }
         if let Some(cause) = lock(&self.failing).clone() {
@@ -1031,6 +1038,7 @@ impl ThreadStore for MemStore {
             log: self.log(id),
             fail_next: self.fail_next.clone(),
             indeterminate_next: self.indeterminate_next.clone(),
+            indeterminate_when: self.indeterminate_when.clone(),
             retry_fails_next: self.retry_fails_next.clone(),
             failing: self.failing.clone(),
             fail_after_write: self.fail_after_write.clone(),
@@ -1057,6 +1065,7 @@ impl ThreadStore for MemStore {
             log: self.log(id),
             fail_next: self.fail_next.clone(),
             indeterminate_next: self.indeterminate_next.clone(),
+            indeterminate_when: self.indeterminate_when.clone(),
             retry_fails_next: self.retry_fails_next.clone(),
             failing: self.failing.clone(),
             fail_after_write: self.fail_after_write.clone(),

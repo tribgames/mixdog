@@ -20,7 +20,7 @@ use crate::memory::schema::ensure_memory_schema;
 use crate::memory::session_search::db::HistoryMessage;
 use crate::memory::session_search::ingest::{IngestSession, SessionStamp, StoredSessions};
 use crate::memory::tests::support::TestPg;
-use crate::memory::transcript::watcher::{TranscriptSink, start_transcript_watcher};
+use crate::memory::transcript::watcher::{TranscriptSink, TranscriptWatcher, start_transcript_watcher};
 use crate::memory::transcript::{TranscriptIngest, TranscriptIo};
 
 async fn memory_db(pg: &TestPg) -> Db {
@@ -359,20 +359,19 @@ async fn the_watcher_ingests_appended_transcripts_and_stops() {
     let timer = Arc::new(ManualTimer::default());
     let watcher = start_transcript_watcher(root.clone(), Arc::clone(&ingest), Arc::clone(&folders), &sink, timer.clone()).await;
     assert_eq!(stored_rows(&db).await.len(), 1, "the first sweep ingests what is already there, not a sub-agent's file");
+    let started = watcher.ingests_started();
 
     let mut text = std::fs::read_to_string(&file).unwrap();
     text.push_str(&format!("{}\n", user("while the watcher runs")));
     std::fs::write(&file, text).unwrap();
     let debounce = Duration::from_millis(500);
     timer.armed_at(debounce).await;
-    timer.fire(debounce);
-    while watcher.timers_waiting() > 0 {
-        tokio::task::yield_now().await;
-    }
+    timer.fire_until_ingesting(debounce, &watcher, started).await;
     watcher.stop();
     watcher.finished().await.unwrap();
     assert_eq!(stored_rows(&db).await.len(), 2, "a change event is debounced into one ingest");
     assert_eq!(folders.open_watches(), 0, "the OS watch is released");
+    let armed = timer.armed_for(debounce);
     let mut text = std::fs::read_to_string(&file).unwrap();
     text.push_str(&format!("{}\n", user("after the watcher stopped")));
     std::fs::write(&file, text).unwrap();
@@ -382,7 +381,7 @@ async fn the_watcher_ingests_appended_transcripts_and_stops() {
         mixdog_workspace::watcher::ChangeKind::Modified,
     );
     assert_eq!(watcher.timers_waiting(), 0, "no debounce timer is armed after stop");
-    assert!(timer.armed.lock().unwrap().iter().all(|(d, _)| *d != debounce));
+    assert_eq!(timer.armed_for(debounce), armed);
     assert_eq!(stored_rows(&db).await.len(), 2, "nothing is ingested after stop");
 }
 
@@ -428,6 +427,20 @@ impl ManualTimer {
             fire();
         }
     }
+
+    /// How many timers of `delay` are armed, those of a wait that is over included.
+    fn armed_for(&self, delay: Duration) -> usize {
+        self.armed.lock().unwrap().iter().filter(|(d, _)| *d == delay).count()
+    }
+
+    /// Fires the debounce of one written change until its ingest holds a slot: before that, `stop` cancels it as queued work, and a second
+    /// event of the same write replaces the timer that was fired.
+    async fn fire_until_ingesting(&self, debounce: Duration, watcher: &TranscriptWatcher, started: usize) {
+        while watcher.ingests_started() == started {
+            self.fire(debounce);
+            tokio::task::yield_now().await;
+        }
+    }
 }
 
 /// Shutdown waits for the ingestion a fired debounce timer started, and arms nothing afterwards:
@@ -460,14 +473,11 @@ async fn shutdown_joins_the_ingestion_a_fired_timer_started() {
     let debounce = Duration::from_millis(500);
     timer.armed_at(debounce).await;
     assert_eq!(stored_rows(&db).await.len(), 1, "the debounce timer has not fired: nothing ingested yet");
-    timer.fire(debounce);
-    // A fired debounce still waiting for its ingest slot is queued work that `stop` cancels; it is in flight once it holds the slot.
-    while watcher.ingests_started() == started {
-        tokio::task::yield_now().await;
-    }
+    timer.fire_until_ingesting(debounce, &watcher, started).await;
     watcher.stop();
     watcher.finished().await.unwrap();
     assert_eq!(stored_rows(&db).await.len(), 2, "the ingestion in flight at stop finished before `finished` returned");
+    let armed = timer.armed_for(debounce);
 
     // A change batch that arrives after stop arms no timer.
     sink.change_sink().changed(
@@ -476,7 +486,7 @@ async fn shutdown_joins_the_ingestion_a_fired_timer_started() {
         mixdog_workspace::watcher::ChangeKind::Modified,
     );
     assert_eq!(watcher.timers_waiting(), 0);
-    assert!(timer.armed.lock().unwrap().iter().all(|(d, _)| *d != debounce), "no debounce timer after stop");
+    assert_eq!(timer.armed_for(debounce), armed, "no debounce timer after stop");
 }
 
 /// A session whose own ingest (a close or a recall) and whose transcript both reach memory is stored once, in either order:

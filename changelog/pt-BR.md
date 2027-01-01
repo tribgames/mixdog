@@ -61,6 +61,7 @@ Esta atualização permite responder a qualquer cartão de solicitação com sua
 
 ### Correções de bugs
 
+- Corrigida uma falha de segurança que podia fazer o aplicativo travar ou executar outro código ao ler dados manipulados (CVE-2026-143945).
 - Corrigido o problema em que projetos em uma unidade de rede mapeada como `P:` eram salvos pelo caminho `\\server`, impedindo que fossem encontrados novamente e quebrando builds (#713).
 - Corrigida a perda de respostas parciais, relatórios de agentes ou tarefas em segundo plano e comandos em espera quando o app reinicia ou trava no meio do trabalho; as conversas agora marcam a interrupção e entregam os relatórios ao reiniciar.
 - Corrigido o deslocamento do trecho em leitura ao abrir um chat, recolher chamadas de ferramentas, carregar imagens ou receber uma resposta em streaming.

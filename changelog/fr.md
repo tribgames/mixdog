@@ -62,6 +62,7 @@ Cette mise à jour vous permet de répondre avec vos propres mots sur n’import
 
 ### Corrections de bugs
 
+- Correction d’une faille de sécurité pouvant faire planter l’application ou exécuter un autre code lors de la lecture de données spécialement conçues (CVE-2026-143945).
 - Correction des projets situés sur un lecteur réseau mappé comme `P:` qui étaient enregistrés avec leur chemin `\\server`, les rendant introuvables par la suite et faisant échouer les builds (#713).
 - Correction des redémarrages ou plantages en cours de travail qui faisaient perdre les réponses partielles, les rapports d’agents ou de tâches en arrière-plan et les commandes en attente ; les conversations marquent désormais la coupure et livrent les rapports après redémarrage.
 - Correction de la position de lecture qui sautait à l’ouverture d’une discussion, au repliement d’appels d’outils, au chargement d’images ou pendant la diffusion d’une réponse.

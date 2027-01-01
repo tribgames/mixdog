@@ -61,6 +61,7 @@ Questo aggiornamento ti permette di rispondere con parole tue a qualsiasi scheda
 
 ### Correzioni di bug
 
+- Risolta una falla di sicurezza che poteva causare l’arresto anomalo dell’app o eseguire altro codice durante la lettura di dati manipolati (CVE-2026-143945).
 - Risolto il problema dei progetti su un’unità di rete mappata come `P:` salvati con il percorso `\\server`, che li rendeva introvabili e faceva fallire le build (#713).
 - Risolto il problema per cui riavvii o arresti anomali durante il lavoro facevano perdere risposte parziali, report di agenti o attività in background o comandi in attesa; ora le conversazioni segnalano l’interruzione e consegnano i report al riavvio.
 - Risolto il salto del punto di lettura all’apertura di una chat, alla chiusura delle chiamate agli strumenti, al caricamento delle immagini o durante lo streaming di una risposta.

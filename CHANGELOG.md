@@ -63,6 +63,7 @@ This update lets you answer any prompt card in your own words, keeps your readin
 
 ### Bug fixes
 
+- Fixed a security flaw that could crash the app or run other code when it read crafted data (CVE-2026-143945).
 - Fixed projects on a mapped network drive like `P:` being saved by their `\\server` path, making them unfindable and breaking builds (#713).
 - Fixed restarts or crashes mid-work losing partial replies, agent or background-task reports, or waiting commands; conversations now mark the cut and deliver reports after restart.
 - Fixed what you are reading jumping when opening a chat, folding tool calls, loading images or streaming a reply.

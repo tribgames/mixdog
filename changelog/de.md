@@ -61,6 +61,7 @@ Mit diesem Update beantworten Sie jede Abfragekarte in eigenen Worten, behalten 
 
 ### Fehlerbehebungen
 
+- Eine Sicherheitslücke wurde behoben, durch die beim Lesen manipulierter Daten die App abstürzen oder anderer Code ausgeführt werden konnte (CVE-2026-143945).
 - Projekte auf einem verbundenen Netzlaufwerk wie `P:` wurden mit ihrem `\\server`-Pfad gespeichert, ließen sich dadurch nicht mehr finden und brachten Builds zum Scheitern (#713).
 - Bei Neustarts oder Abstürzen mitten in der Arbeit gingen Teilantworten, Berichte von Agenten oder Hintergrundaufgaben sowie wartende Befehle verloren; Unterhaltungen markieren jetzt die Unterbrechung und liefern Berichte nach dem Neustart nach.
 - Die Leseposition sprang beim Öffnen eines Chats, beim Einklappen von Tool-Aufrufen, beim Laden von Bildern oder während einer laufenden Antwort.

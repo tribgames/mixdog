@@ -61,6 +61,7 @@ Bản cập nhật này cho phép bạn tự nhập câu trả lời trên mọi
 
 ### Sửa lỗi
 
+- Sửa lỗ hổng bảo mật có thể khiến ứng dụng bị thoát đột ngột hoặc chạy mã khác khi đọc dữ liệu được tạo đặc biệt (CVE-2026-143945).
 - Sửa lỗi các dự án trên ổ đĩa mạng ánh xạ như `P:` bị lưu bằng đường dẫn `\\server`, khiến không thể tìm lại được và làm hỏng quá trình dựng (#713).
 - Sửa lỗi khởi động lại hoặc gặp sự cố giữa chừng làm mất câu trả lời dang dở, báo cáo của agent hay tác vụ nền và các lệnh đang chờ; cuộc trò chuyện nay đánh dấu điểm gián đoạn và gửi lại báo cáo sau khi khởi động lại.
 - Sửa lỗi vị trí đang đọc bị nhảy khi mở cuộc trò chuyện, thu gọn lệnh gọi công cụ, tải ảnh hoặc đang hiển thị câu trả lời trực tuyến.

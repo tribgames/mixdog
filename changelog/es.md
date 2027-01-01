@@ -62,6 +62,7 @@ Esta actualización te permite responder con tus propias palabras a cualquier ta
 
 ### Correcciones de errores
 
+- Se corrigió un fallo de seguridad que podía cerrar inesperadamente la aplicación o ejecutar otro código al leer datos manipulados (CVE-2026-143945).
 - Se corrigió que los proyectos en una unidad de red asignada como `P:` se guardaran con su ruta `\\server`, lo que impedía volver a encontrarlos y hacía fallar las compilaciones (#713).
 - Se corrigió que los reinicios o cierres inesperados a mitad de un trabajo perdieran respuestas parciales, informes de agentes o tareas en segundo plano, o comandos en espera; ahora las conversaciones marcan el corte y entregan los informes tras reiniciar.
 - Se corrigió que el punto de lectura saltara al abrir un chat, contraer llamadas de herramientas, cargar imágenes o recibir una respuesta en streaming.
