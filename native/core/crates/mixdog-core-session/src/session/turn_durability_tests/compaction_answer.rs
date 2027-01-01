@@ -11,6 +11,7 @@ use tokio::sync::Notify;
 use super::super::control::Ctl;
 use super::super::run::{Compaction, RunError};
 use super::super::testing::{awaiting, lock};
+use super::super::tests::settled_idle;
 use super::*;
 
 type Outcome = Arc<Mutex<Option<Result<(), RunError>>>>;
@@ -71,7 +72,8 @@ async fn behind_a_write_of_unknown_outcome(unknown: usize) -> (Outcome, Vec<Stri
     compact.notify_one();
     awaiting(|| "the compaction to be encoding".to_owned(), arrived.notified()).await;
     commit_tx.send(()).expect("the write waits");
-    crate::eventually_on!(&[&handle.cell.stepped], || (lock(&outcome).is_some() && idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    // The held row goes with the turn's end records, which a run that is over may still be writing.
+    crate::eventually_on!(&[&handle.cell.stepped], || (lock(&outcome).is_some() && settled_idle(&handle)).then_some(())).await;
     (outcome, landed(&rig, &handle.id))
 }
 

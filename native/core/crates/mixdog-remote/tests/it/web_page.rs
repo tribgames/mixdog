@@ -1309,14 +1309,18 @@ async fn the_streams_of_a_page_take_turns() {
     };
     timeout(LONG, ready).await.expect("three records wait");
     phone.session.relay_attached();
-    let mut order = Vec::new();
-    while order.len() < 18 {
+    let mut order: Vec<String> = Vec::new();
+    while ["w1", "w2", "w3"].iter().any(|id| order.iter().filter(|of| of == id).count() < 3) {
         match phone.next().await {
             Got::Said(message, _) if message["op"] == "head" => order.push(message["id"].as_str().unwrap().to_owned()),
-            Got::Data { id, .. } => order.push(id),
+            Got::Data { id, flags, .. } => {
+                assert_eq!(flags & 1, 0, "no stream waits for another to finish: {id} did after {order:?}");
+                order.push(id);
+            }
             _ => {}
         }
     }
-    let count = |id: &str| order[..12].iter().filter(|of| of.as_str() == id).count();
-    assert!(["w1", "w2", "w3"].iter().all(|id| count(id) >= 2), "no stream waits for another to finish: {order:?}");
+    let mut first = order[..3].to_vec();
+    first.sort();
+    assert_eq!(first, ["w1", "w2", "w3"], "{order:?}");
 }

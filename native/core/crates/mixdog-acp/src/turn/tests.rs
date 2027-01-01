@@ -1496,6 +1496,11 @@ async fn wait_until_notified(a: &tokio::sync::Notify, b: &tokio::sync::Notify, m
     }
 }
 
+/// A person's own request: only their message is sent now, over the running turn.
+fn person() -> mixdog_core_api::call::CallContext {
+    mixdog_core_api::call::CallContext::connection(mixdog_core_api::ids::ConnectionId(1), mixdog_protocol::Origin::Local, CancellationToken::new())
+}
+
 struct InteractiveProcesses {
     written_tx: tokio::sync::mpsc::UnboundedSender<Value>,
     events_rx: std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<mixdog_core_api::domain::process::ProcessEvent>>>,
@@ -1674,7 +1679,7 @@ async fn send_now_prioritize_cancels_active_prompt_waits_for_settle_and_records_
             method: Method("turn/start"),
             params: json!({ "threadId": id, "opId": "op-sn-q", "input": { "prompt": "urgent send now" } }),
             op: Some(OpId::from("op-sn-q")),
-            ctx: CallContext::internal("test"),
+            ctx: person(),
         })
         .await
         .expect("queued");
@@ -2376,7 +2381,7 @@ async fn acp_stale_send_now_signal_does_not_cancel_current_prompt() {
             method: Method("turn/start"),
             params: json!({ "threadId": id, "opId": "op-stale-q2", "input": { "prompt": "wrong expected turn" } }),
             op: Some(OpId::from("op-stale-q2")),
-            ctx: CallContext::internal("test"),
+            ctx: person(),
         })
         .await
         .expect("queue 2");
@@ -2531,7 +2536,7 @@ async fn acp_send_now_cancelling_acknowledges_prompt_on_reply_and_updates() {
                 method: Method("turn/start"),
                 params: json!({ "threadId": id, "opId": format!("op-ack-q2-{stop_reason}"), "input": { "prompt": "urgent q2" } }),
                 op: Some(OpId::from(format!("op-ack-q2-{stop_reason}"))),
-                ctx: CallContext::internal("test"),
+                ctx: person(),
             })
             .await
             .expect("queue q2");

@@ -32,7 +32,8 @@ impl Ask {
 
     /// The work note of a compaction, which asks for one, at the end of the conversation's own request or of a transcript of it.
     pub fn is_summary(&self) -> bool {
-        self.last().contains(mixdog_agent::compact::summary::NOTE_REQUEST)
+        // As the message holds it: escaped.
+        self.last().contains(Value::from(mixdog_agent::compact::summary::NOTE_REQUEST).to_string().trim_matches('"'))
     }
 
     /// A recap of what leaves the conversation: a compaction asks for as many as that takes.
