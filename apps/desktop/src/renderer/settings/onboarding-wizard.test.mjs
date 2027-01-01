@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { JSDOM } from 'jsdom';
+import { toolModulesSource } from '../test-support/test-dom.mjs';
 
 const dom = new JSDOM('<!doctype html><html><body><main></main></body></html>', {
   url: 'https://mixdog.test/',
@@ -315,6 +316,269 @@ test("a pick in the wizard replaces the Lead's model that the row shows", async 
     [['openai-oauth', 'lead-after']]
   );
   assert.equal('onlyIfEmpty' in writes[0], false);
+});
+
+/** The wizard at its providers over a core whose two Antigravity presets, the official server (Gemini) and the CLI, stand
+ *  as `publish` says; the sign-ins it began, and `settleLogin`, the end of the newest. */
+async function mountAntigravity(t, overrides = {}) {
+  const modules = toolModulesSource();
+  const loginListeners = new Set();
+  const signIns = [];
+  const installs = [];
+  const switches = [];
+  const member = (id, provider, { state, ...extra }) => ({
+    id,
+    label: 'Antigravity',
+    provider,
+    command: 'agy',
+    state,
+    models: state === 'ready' ? [{ id: 'm', name: 'Model' }] : [],
+    canInstall: true,
+    canSignIn: true,
+    ...extra,
+  });
+  const as = (value) => (typeof value === 'string' ? { state: value } : value);
+  const publish = (gemini, cli) =>
+    act(async () =>
+      modules.publish({
+        acpAgents: {
+          enabled: gemini !== 'off',
+          agents: [
+            member('antigravity', 'acp-antigravity', as(gemini)),
+            member('antigravity-cli', 'acp-antigravity-cli', as(cli)),
+          ],
+        },
+      })
+    );
+  await publish('off', 'off');
+  const oauth = ['antigravity-oauth', 'grok-oauth', 'anthropic-oauth', 'openai-oauth'];
+  await mount(t, {
+    step: 2,
+    reads: { getProviderSetup: { api: [], oauth: oauth.map((id) => ({ id, name: id, authenticated: false })) } },
+    getSnapshot: async () => ({}),
+    sections: {
+      ...modules.sections,
+      subscribeLoginUpdated(listener) {
+        loginListeners.add(listener);
+        return () => loginListeners.delete(listener);
+      },
+      subscribeLoginFeedLost: () => () => undefined,
+      loginFeed: async () => ({ state: null, lost: false }),
+    },
+    invokeCapability: async ({ capability, args }) => {
+      if (/Builtin/.test(capability)) switches.push([capability, ...args]);
+      if (capability === 'installBuiltinFeature') {
+        const install = Promise.withResolvers();
+        installs.push(install);
+        return install.promise;
+      }
+      if (capability !== 'beginOAuthProviderLogin') return { value: {} };
+      signIns.push(args[0]);
+      return { value: { flowId: `f${signIns.length}`, state: 'pending', url: null } };
+    },
+    ...overrides,
+  });
+  await settle();
+  const row = () => document.querySelector('[data-acp-agent]');
+  return {
+    publish,
+    switches,
+    signIns,
+    installs,
+    row,
+    words: () => [...row().querySelectorAll('small')].map((node) => node.textContent),
+    action: () => row().querySelector('.onboarding-provider-action button')?.textContent,
+    async settleLogin(state, more) {
+      const flowId = `f${signIns.length}`;
+      await act(async () => {
+        for (const listener of [...loginListeners]) listener({ flowId, state: { flowId, state, ...more } });
+      });
+      await settle();
+    },
+  };
+}
+
+test('one Connect of Antigravity switches it on, installs it and signs in to both of its parts', async (t) => {
+  const row = (provider, model, display) => ({ provider, model, display, effortOptions: [], runner: 'acp' });
+  const wizard = await mountAntigravity(t, {
+    listProviderModels: async () => [
+      row('acp-antigravity', 'gemini-4', 'Gemini 4'),
+      row('acp-antigravity-cli', 'claude-opus-6', 'Claude Opus 6'),
+    ],
+  });
+  assert.deepEqual(
+    [...document.querySelectorAll('.onboarding-provider-list b')].map((node) => node.textContent),
+    ['ChatGPT', 'Claude', 'Antigravity', 'Grok', 'Other subscriptions']
+  );
+  assert.deepEqual(wizard.words(), ['Not connected']);
+  assert.equal(document.querySelector('.onboarding-rows'), null);
+  assert.deepEqual(wizard.switches, [], 'nothing is switched on, looked for or downloaded before the press');
+
+  await click(wizard.row().querySelector('button'));
+  await wizard.publish('checking', 'checking');
+  assert.deepEqual(wizard.words(), ['Connecting…']);
+  await wizard.publish('notInstalled', 'waiting');
+  await wizard.publish('installing', 'waiting');
+  assert.deepEqual(wizard.words(), ['Installing…']);
+  assert.ok(wizard.row().querySelector('[role="progressbar"]'));
+  // The next steps stay open to the person meanwhile.
+  assert.equal(button('Next').disabled, false);
+  await wizard.publish('signedOut', 'waiting');
+  await act(async () => wizard.installs[0].resolve({ value: {} }));
+  await settle();
+  assert.deepEqual(wizard.signIns, ['acp-antigravity']);
+  assert.match(document.querySelector('.mx-dialog-card').textContent, /Google sign-in for Gemini models/);
+
+  // The CLI waited on Gemini's sign-in: it is installed after it, and its own sign-in follows.
+  await wizard.settleLogin('complete');
+  await wizard.publish('ready', 'checking');
+  await wizard.publish('ready', 'notInstalled');
+  assert.equal(wizard.installs.length, 2);
+  await wizard.publish('ready', 'signedOut');
+  await act(async () => wizard.installs[1].resolve({ value: {} }));
+  await settle();
+  assert.deepEqual(wizard.signIns, ['acp-antigravity', 'acp-antigravity-cli']);
+  assert.match(document.querySelector('.mx-dialog-card').textContent, /Google sign-in for Claude models/);
+  await wizard.settleLogin('complete');
+  // The sign-in's end may come before the agent's report of it: nothing is begun again.
+  assert.equal(wizard.signIns.length, 2);
+  await wizard.publish('ready', 'ready');
+  await settle();
+  assert.deepEqual(wizard.words(), ['Connected']);
+  assert.equal(wizard.action(), undefined);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
+  assert.deepEqual(wizard.switches, [
+    ['setBuiltinToolEnabled', 'acpAgents', true],
+    ['installBuiltinFeature', 'acpAgents'],
+    ['installBuiltinFeature', 'acpAgents'],
+  ]);
+
+  // Its models are offered under the list, where no model is picked yet, in one press.
+  await click(document.querySelector('.onboarding-rows button'));
+  await settle();
+  assert.deepEqual([...document.querySelectorAll('.model-option-row')].map((node) => node.textContent).sort(), [
+    'Claude Opus 6',
+    'Gemini 4',
+  ]);
+});
+
+test('Antigravity stands at the state it was left in, with the one action that goes on from there', async (t) => {
+  const wizard = await mountAntigravity(t);
+  const refused = { state: 'failed', message: 'This account is not eligible.', canSignOut: true };
+  const failed = { state: 'notInstalled', lastError: { action: 'install', message: '503' } };
+  const note = 'Gemini models do not run on this computer. Antigravity offers its Claude and GPT models here.';
+  for (const [gemini, cli, words, action] of [
+    ['signedOut', 'signedOut', ['Not connected'], 'Connect'],
+    [failed, 'waiting', ['Not connected', 'Install failed: 503'], 'Retry'],
+    ['versionTooOld', 'waiting', ['Update needed'], 'Update'],
+    [refused, 'ready', ['Gemini: Failed', 'This account is not eligible.'], 'Disconnect'],
+    ['ready', 'signedOut', ['Claude and GPT: Not connected'], 'Connect'],
+    ['unsupported', 'signedOut', ['Not connected', note], 'Connect'],
+    ['unsupported', { state: 'ready', models: [] }, ['No models', 'No models are available.', note], 'Check again'],
+    ['unsupported', 'unsupported', ['Not supported'], undefined],
+    ['installing', 'waiting', ['Installing…'], undefined],
+  ]) {
+    await wizard.publish(gemini, cli);
+    assert.deepEqual([wizard.words(), wizard.action()], [words, action]);
+  }
+  assert.deepEqual(wizard.switches, []);
+
+  // Both parts signed out, one dialog walks them; closed at the second, the first stays and nothing else begins.
+  await wizard.publish('signedOut', 'signedOut');
+  await click(wizard.row().querySelector('button'));
+  await settle();
+  assert.match(document.querySelector('.mx-dialog-card').textContent, /Step 1 of 2/);
+  await wizard.settleLogin('complete');
+  await click(button('Cancel'));
+  await wizard.publish('ready', 'signedOut');
+  await settle();
+  assert.deepEqual(wizard.signIns, ['acp-antigravity', 'acp-antigravity-cli']);
+  assert.deepEqual(wizard.words(), ['Claude and GPT: Not connected', 'The sign-in was closed before it finished.']);
+  assert.equal(wizard.action(), 'Retry');
+  assert.equal(wizard.installs.length, 0);
+
+  // An install that ends under another provider's sign-in leaves that one alone: its own opens after it.
+  await wizard.publish('notInstalled', 'waiting');
+  await click(wizard.row().querySelector('button'));
+  await wizard.publish('installing', 'waiting');
+  await click(button('Connect'));
+  await settle();
+  await wizard.publish('signedOut', 'waiting');
+  await act(async () => wizard.installs[0].resolve({ value: {} }));
+  await settle();
+  assert.deepEqual(wizard.signIns.slice(2), ['openai-oauth']);
+  await click(button('Cancel'));
+  await settle();
+  assert.deepEqual(wizard.signIns.slice(2), ['openai-oauth', 'acp-antigravity']);
+});
+
+test('a Connect of Antigravity that ends short of connected is over: no later report opens a sign-in', async (t) => {
+  const wizard = await mountAntigravity(t);
+  const refused = { state: 'failed', message: 'This account is not eligible.', canSignOut: true };
+  const connectInto = async (gemini, cli = 'waiting') => {
+    await wizard.publish('off', 'off');
+    await click(wizard.row().querySelector('button'));
+    await wizard.publish('checking', 'checking');
+    await wizard.publish(gemini, cli);
+  };
+  for (const [gemini, cli] of [
+    [refused],
+    [{ state: 'ready', models: [] }],
+    ['unsupported', 'unsupported'],
+    [{ state: 'notInstalled', canInstall: false }],
+    [{ state: 'signedOut', canSignIn: false }],
+  ]) {
+    await connectInto(gemini, cli);
+    await wizard.publish('signedOut', 'waiting');
+    await settle();
+    assert.deepEqual(wizard.signIns, [], JSON.stringify(gemini));
+  }
+
+  await connectInto(refused);
+  await click(button('Disconnect'));
+  const confirm = [...document.querySelectorAll('.mx-dialog-card button')];
+  await click(confirm.find((entry) => entry.textContent === 'Disconnect'));
+  await wizard.publish('signedOut', 'waiting');
+  await settle();
+  assert.deepEqual(wizard.signIns, []);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
+  assert.equal(wizard.action(), 'Connect');
+});
+
+test('an Antigravity sign-in closed while it settles shows what follows only once no other dialog is open', async (t) => {
+  const wizard = await mountAntigravity(t);
+  const dialogs = () => [...document.querySelectorAll('.mx-dialog-card')].map((node) => node.textContent);
+  const closeIntoQuestion = async () => {
+    await wizard.settleLogin('pending', { settling: true });
+    await click(button('Close'));
+    assert.deepEqual(dialogs(), []);
+    await click(document.querySelector('[aria-label="Skip setup"]'));
+  };
+  const onlyQuestion = () => {
+    assert.equal(dialogs().length, 1);
+    assert.match(dialogs()[0], /Skip Mixdog setup\?/);
+  };
+  await wizard.publish('signedOut', 'signedOut');
+  await click(wizard.row().querySelector('button'));
+  await settle();
+
+  await closeIntoQuestion();
+  await wizard.settleLogin('complete');
+  onlyQuestion();
+  assert.deepEqual(wizard.signIns, ['acp-antigravity']);
+  await click(button('Cancel'));
+  await settle();
+  assert.deepEqual(wizard.signIns, ['acp-antigravity', 'acp-antigravity-cli']);
+  assert.equal(dialogs().length, 1);
+  assert.match(dialogs()[0], /Step 2 of 2/);
+
+  await closeIntoQuestion();
+  await wizard.settleLogin('failed', { error: 'consent was denied' });
+  onlyQuestion();
+  await click(button('Cancel'));
+  await settle();
+  assert.equal(dialogs().length, 1);
+  assert.match(dialogs()[0], /consent was denied/);
 });
 
 for (const unavailable of [false, true]) {

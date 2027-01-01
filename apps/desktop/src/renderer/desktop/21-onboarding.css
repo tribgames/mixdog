@@ -7,11 +7,12 @@
    hairline, elevation, entry motion) are the dialog system's (30-dialogs.css);
    this layer owns only the wizard's own size, inner gutter and type. */
 .onboarding-dialog {
-  /* Fixed height across steps so the frame and footer stay pinned;
-     long steps scroll inside .onboarding-body. */
-  height: min(600px, 100%);
+  /* Fixed height across steps so the frame and footer stay pinned: the
+     provider step's six rows and its model row stand whole in it, and long
+     steps scroll inside .onboarding-body. */
+  height: min(640px, 100%);
   min-height: 0;
-  max-height: min(600px, 100%);
+  max-height: min(640px, 100%);
   width: min(760px, calc(100vw - 48px));
   padding: 26px 34px 22px;
   font-size: var(--mx-font-ui);
@@ -277,8 +278,13 @@ html:not([data-mixdog-keyboard="open"]) .onboarding-provider-scroll {
 .onboarding-provider-row:hover {
   background: var(--mx-hover);
 }
-.onboarding-provider-action > button {
-  width: 100%;
+/* A wider word in one row leaves the buttons of the others where they are, and so does the progress of an install, no
+   wider than the shortest of them. */
+.onboarding-provider-action {
+  justify-self: end;
+}
+.onboarding-provider-action > .built-in-feature-slot-progress {
+  width: 48px;
 }
 .onboarding-provider-fold {
   color: var(--mx-text-muted);
@@ -355,6 +361,10 @@ html:not([data-mixdog-keyboard="open"]) .onboarding-provider-scroll {
 }
 .onboarding-provider-list small.connected {
   color: var(--mx-success);
+}
+.onboarding-provider-list small.fault {
+  color: var(--mx-danger);
+  overflow-wrap: anywhere;
 }
 /* The rows of a card of its own (the model), at the list's inset. */
 .onboarding-rows {
@@ -558,9 +568,9 @@ html:not([data-mixdog-keyboard="open"]) .onboarding-provider-scroll {
   opacity: var(--mx-op-disabled);
   cursor: wait;
 }
-/* Short windows (down to the 600px minimum height): tighter chrome keeps
-   the profile and Git steps inside the dialog without a scrollbar. */
-@media (max-height: 660px) {
+/* Windows too short for the wizard's whole height (down to the 600px minimum):
+   tighter chrome leaves the steps the room it gives up. */
+@media (max-height: 737px) {
   .onboarding-dialog {
     padding: 18px 30px 14px;
   }

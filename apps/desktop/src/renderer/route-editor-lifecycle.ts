@@ -306,5 +306,5 @@ export function useRoutePaneNavigation({
     }, 0);
   };
 
-  return { modelCatalogReady, openPane, focusPane };
+  return { modelCatalogReady, openPane, focusPane, openModelPicker: () => openModelPicker.current() };
 }

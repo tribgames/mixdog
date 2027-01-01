@@ -282,7 +282,7 @@ export function RouteEditor({
   useEffect(() => {
     if (connectsProvider && visible) closeAll(true);
   }, [closeAll, connectsProvider, visible]);
-  const { modelCatalogReady, openPane, focusPane } = useRoutePaneNavigation({
+  const { modelCatalogReady, openPane, focusPane, openModelPicker } = useRoutePaneNavigation({
     tuningDisabled,
     respondsToModelPicker: answersModelPickerRequests && surfaceActive && !modelDisabled,
     onConnectProvider: connectProvider,
@@ -292,6 +292,8 @@ export function RouteEditor({
     show,
     refs,
   });
+  // Until a model is picked, a form field's sheet has the Model row alone: the press opens that row's list.
+  const pressOpensList = field !== undefined && !(provider && model);
   const submenu = useSubmenu<RouteSheetPane>({
     menuOpen: visible,
     openKey: pane,
@@ -412,7 +414,7 @@ export function RouteEditor({
         field={field}
         fieldLabel={fieldLabel}
         onShow={show}
-        onToggle={toggle}
+        onToggle={pressOpensList && !visible ? openModelPicker : toggle}
         onConnectProvider={connectProvider}
       />
       {mounted &&

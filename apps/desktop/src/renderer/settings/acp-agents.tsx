@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { type AcpAgentGroup, type AcpAgentStatus, acpAgentGroups, acpAgentsOf } from '../acp-agent-status';
 import { ErrorNotice, screenNoticeText } from '../ErrorNotice';
@@ -16,8 +16,14 @@ import {
 } from '../usage-dashboard-store';
 import { SlotProgress } from './built-in-install-progress';
 import { ListEmpty } from './capability-controls';
-import { invalidateCapabilitySettings, type PanelContext, type RecordValue } from './capability-data';
+import {
+  invalidateCapabilitySettings,
+  type PanelContext,
+  type RecordValue,
+  type SettingsConfirmation,
+} from './capability-data';
 import { openExternalUrl } from './desktop-bridge';
+import { subscribeModals, topNestedDialog } from './dialog-modality';
 import { ExtensionItemRow, ExtensionNote, type ExtensionItemTone } from './extension-detail';
 import {
   failureReasonSummary,
@@ -30,7 +36,7 @@ import { Button, IconButton } from '../ui/primitives';
 import { Switch } from '../ui/switch';
 
 /** A check, install or update the core is running for the agent. */
-const running = (agent: AcpAgentStatus) =>
+export const acpAgentRunning = (agent: AcpAgentStatus) =>
   agent.state === 'checking' || agent.state === 'installing' || agent.state === 'updating';
 
 const reason = (error: unknown): string =>
@@ -38,7 +44,7 @@ const reason = (error: unknown): string =>
 
 /** The agent's state in words: the status pill, its tone and what to do about it. A value the core left out
  *  leaves its sentence, never a blank in one. */
-function acpAgentWords(agent: AcpAgentStatus): { status: string; tone: ExtensionItemTone; description: string } {
+export function acpAgentWords(agent: AcpAgentStatus): { status: string; tone: ExtensionItemTone; description: string } {
   const values = { name: agent.label, command: agent.command, version: agent.version, minimum: agent.minimumVersion };
   switch (agent.state) {
     case 'ready':
@@ -148,7 +154,7 @@ function newerThan(version: string, than: string): boolean {
 }
 
 /** The install or update that failed last, said beside the state it left. */
-function faultLine(agent: AcpAgentStatus): string {
+export function acpFaultLine(agent: AcpAgentStatus): string {
   if (!agent.lastError) return '';
   const message = { message: agent.lastError.message || t('No reason was given.') };
   return agent.lastError.action === 'install'
@@ -167,7 +173,7 @@ function signInStepTitle(member: AcpAgentStatus): string {
 }
 
 /** Each Antigravity preset's state as its step of connecting the agent, the official server's (Gemini) first. */
-const CONNECT_STEPS: Readonly<Record<string, (description: string) => string>> = {
+export const ACP_CONNECT_STEPS: Readonly<Record<string, (description: string) => string>> = {
   'acp-antigravity': (description) => t('Gemini: {{description}}', { description }),
   'acp-antigravity-cli': (description) => t('Claude and GPT: {{description}}', { description }),
 };
@@ -297,41 +303,41 @@ function AgentAccountCard({
           )
         }
       />
-      <ErrorNotice summary={faultLine(agent)} />
+      <ErrorNotice summary={acpFaultLine(agent)} />
     </div>
   );
 }
 
-function AcpAgentRow({
-  group,
-  busy,
-  installRequested,
-  onInstall,
-  signInAfterInstall,
-  onSignInAfterInstall,
-  onSigningIn,
-  onCheckAgain,
-  checkBlocked,
-  run,
-  confirm,
-}: {
-  group: AcpAgentGroup;
-  busy: boolean;
-  /** The app's install request is still open. */
-  installRequested: boolean;
-  onInstall(): void;
-  /** An install just ended well: the sign-in it leaves to do opens by itself. */
-  signInAfterInstall: boolean;
-  /** Told once the row has acted on `signInAfterInstall`. */
-  onSignInAfterInstall(): void;
-  /** Told when the agent's sign-in starts or stops waiting. */
-  onSigningIn(id: string, pending: boolean): void;
-  /** Has the core look at every agent again; `checkBlocked` while that would cut into work under way. */
-  onCheckAgain(): void;
-  checkBlocked: boolean;
-  run: PanelContext['run'];
-  confirm: PanelContext['confirm'];
-}) {
+/** The question before the agent's members `leaving` are signed out, each by itself; the row follows the state the core
+ *  then reports. Only a CLI that shares its sign-in with its own command outside Mixdog signs that command out too. */
+export function acpDisconnectQuestion(
+  agent: AcpAgentStatus,
+  leaving: AcpAgentStatus[],
+  run: PanelContext['run']
+): SettingsConfirmation {
+  const name = { name: agent.label };
+  const external = leaving.find((member) => member.sharesExternalSignIn);
+  return {
+    title: t('Disconnect account?'),
+    description: external
+      ? t(
+          'Every {{name}} session running in Mixdog ends now. The {{command}} command outside Mixdog uses the same sign-in, so it is signed out too.',
+          { ...name, command: external.command }
+        )
+      : t('Every {{name}} session running in Mixdog ends now.', name),
+    confirmLabel: t('Disconnect'),
+    danger: true,
+    onConfirm: async () => {
+      for (const member of leaving) {
+        await run('forgetProviderAuth', [member.provider], `acp-sign-out-${member.id}`);
+      }
+    },
+  };
+}
+
+/** The agent's one sign-in and the dialog it waits in. `onClosed` is told when it was closed before its last step was
+ *  done. */
+export function useAcpSignIn(group: AcpAgentGroup, run: PanelContext['run'], onClosed?: () => void) {
   const { agent, members } = group;
   // The one sign-in's steps (the members it walks, in the core's order) and the step under way.
   const [steps, setSteps] = useState<AcpAgentStatus[]>([]);
@@ -340,8 +346,19 @@ function AcpAgentRow({
   const [signInFault, setSignInFault] = useState<{ id: string; text: string } | null>(null);
   // The dialog closed while its step settles: the sign-in goes on without it until that step ends.
   const [hidden, setHidden] = useState(false);
+  // Another dialog is open: what the hidden sign-in has to show next, its failure or its next step, waits under it.
+  const covered = useSyncExternalStore(subscribeModals, () => topNestedDialog() !== null);
+  const [nextDue, setNextDue] = useState(false);
   // Counts sign-ins, so a step's flow the core starts after its sign-in was closed is cancelled rather than shown.
   const walk = useRef(0);
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      walk.current += 1;
+    };
+  }, []);
   const login = useOAuthLoginFlow({
     run,
     keyId: `acp-${agent.id}`,
@@ -362,13 +379,15 @@ function AcpAgentRow({
     // A completed step hands over to the next in the same dialog; the last one closes it, the row then showing the
     // signed-in account.
     onDone: () => {
+      if (gone.current) return;
       const next = step + 1;
       if (next >= steps.length) {
         endSignIn();
         return;
       }
       setStep(next);
-      begin(steps[next], walk.current);
+      if (hidden) setNextDue(true);
+      else begin(steps[next], walk.current);
     },
   });
   function begin(member: AcpAgentStatus, sign: number) {
@@ -408,30 +427,18 @@ function AcpAgentRow({
   const settling = signingIn && dialogFlow?.settling === true;
   // The step's end brings the dialog back: its failure, or the next step.
   useEffect(() => {
-    if (!settling) setHidden(false);
-  }, [settling]);
+    if (!settling && !covered) setHidden(false);
+  }, [settling, covered]);
   useEffect(() => {
-    onSigningIn(agent.id, signingIn);
-    return () => onSigningIn(agent.id, false);
-  }, [agent.id, signingIn, onSigningIn]);
+    if (!nextDue || hidden) return;
+    setNextDue(false);
+    begin(steps[step], walk.current);
+  });
   const waitLabels = {
     startingLabel: t('Starting the agent and waiting for the sign-in page…'),
     waitingLabel: t('Finish signing in in your browser.'),
     settlingLabel: t('Signed in. Reading the models…'),
   };
-  const signingInWords = {
-    status: t('Signing in…'),
-    tone: 'muted' as const,
-    description: oauthWaitText(dialogFlow, waitLabels, login.pasted),
-  };
-  const words = signingIn ? signingInWords : acpAgentWords(agent);
-  // Short of connected, the row names the step it tells: the steps after it wait on it.
-  const stepWords = group.usable.length > 1 && !group.connected && !signingIn && CONNECT_STEPS[group.telling.provider];
-  const description = stepWords ? stepWords(words.description) : words.description;
-  const stepFault = signInFault?.id === group.telling.id ? signInFault.text : '';
-  const fault = stepFault || faultLine(agent);
-  const name = { name: agent.label };
-  const blocked = busy || installRequested || running(agent);
   // One Sign in walks each member that is signed out as a step of one dialog, in the core's order (the official
   // server's browser consent, then the CLI's login); a member's own row or card walks that member alone.
   const signIn = (walked = members.filter((member) => member.canSignIn && member.state === agent.state)) => {
@@ -452,6 +459,7 @@ function AcpAgentRow({
   // in, and the steps after it are not begun. Closed while it settles, the step is signed in and the core reads its
   // models: only the dialog goes, and the walk goes on to the next step once the reading ends.
   function closeSignIn() {
+    onClosed?.();
     if (settling) {
       setHidden(true);
       return;
@@ -463,34 +471,125 @@ function AcpAgentRow({
   useEffect(() => {
     if (group.connected) setSignInFault(null);
   }, [group.connected]);
+  return {
+    signIn,
+    signingIn,
+    covered,
+    waitText: oauthWaitText(dialogFlow, waitLabels, login.pasted),
+    /** Why the last sign-in ended short, while the row tells the step it ended at. */
+    stepFault: signInFault?.id === group.telling.id ? signInFault.text : '',
+    dialog: dialogFlow && !hidden && (
+      <OAuthLoginDialog
+        closeLabel={t('Close sign-in')}
+        flow={dialogFlow}
+        error={login.error}
+        pasted={login.pasted}
+        {...waitLabels}
+        showFailureReason
+        step={
+          current && {
+            title: signInStepTitle(current),
+            // A single sign-in is no numbered step.
+            position:
+              steps.length > 1 ? t('Step {{step}} of {{count}}', { step: step + 1, count: steps.length }) : undefined,
+          }
+        }
+        paste={
+          flow?.manualCodeSupported === true
+            ? {
+                // A page that sends the browser back to the agent shows no code: its last address is pasted.
+                ...(current?.loginTakesRedirect
+                  ? {
+                      title: t('Sign-in redirect URL or code'),
+                      placeholder: t('Paste the final redirect URL or code'),
+                    }
+                  : {
+                      title: t('Code from the sign-in page'),
+                      placeholder: t('Paste the code'),
+                    }),
+                error: login.pasteError,
+                onSubmit: (code, form) => {
+                  form.reset();
+                  login.setPasteError('');
+                  if (code.trim()) login.markPasted();
+                  void run<RecordValue>(
+                    'completeOAuthProviderLogin',
+                    [flowId, code],
+                    `acp-sign-in-code-${agent.id}`,
+                    false,
+                    false,
+                    'throw'
+                  )
+                    .then((next) => {
+                      if (next) login.mergeFlow(record(next));
+                    })
+                    .catch((reason) => {
+                      if (form.isConnected) login.setPasteError(pasteErrorNotice(reason));
+                    });
+                },
+              }
+            : undefined
+        }
+        disabled={false}
+        onClose={closeSignIn}
+      />
+    ),
+  };
+}
+
+function AcpAgentRow({
+  group,
+  busy,
+  installRequested,
+  onInstall,
+  signInAfterInstall,
+  onSignInAfterInstall,
+  onSigningIn,
+  onCheckAgain,
+  checkBlocked,
+  run,
+  confirm,
+}: {
+  group: AcpAgentGroup;
+  busy: boolean;
+  /** The app's install request is still open. */
+  installRequested: boolean;
+  onInstall(): void;
+  /** An install just ended well: the sign-in it leaves to do opens by itself. */
+  signInAfterInstall: boolean;
+  /** Told once the row has acted on `signInAfterInstall`. */
+  onSignInAfterInstall(): void;
+  /** Told when the agent's sign-in starts or stops waiting. */
+  onSigningIn(id: string, pending: boolean): void;
+  /** Has the core look at every agent again; `checkBlocked` while that would cut into work under way. */
+  onCheckAgain(): void;
+  checkBlocked: boolean;
+  run: PanelContext['run'];
+  confirm: PanelContext['confirm'];
+}) {
+  const { agent, members } = group;
+  const { signIn, signingIn, waitText, stepFault, dialog } = useAcpSignIn(group, run);
+  useEffect(() => {
+    onSigningIn(agent.id, signingIn);
+    return () => onSigningIn(agent.id, false);
+  }, [agent.id, signingIn, onSigningIn]);
+  const words = signingIn
+    ? { status: t('Signing in…'), tone: 'muted' as const, description: waitText }
+    : acpAgentWords(agent);
+  // Short of connected, the row names the step it tells: the steps after it wait on it.
+  const stepWords =
+    group.usable.length > 1 && !group.connected && !signingIn && ACP_CONNECT_STEPS[group.telling.provider];
+  const description = stepWords ? stepWords(words.description) : words.description;
+  const fault = stepFault || acpFaultLine(agent);
+  const blocked = busy || installRequested || acpAgentRunning(agent);
   // Right after an install, a sign-in it leaves to do opens by itself; any other state it ends in only ends the wait.
   // biome-ignore lint/correctness/useExhaustiveDependencies: it acts when the install's end meets the state the core settles on.
   useEffect(() => {
-    if (!signInAfterInstall || running(agent)) return;
+    if (!signInAfterInstall || acpAgentRunning(agent)) return;
     onSignInAfterInstall();
     if (agent.state === 'signedOut' && agent.canSignIn) signIn();
   }, [signInAfterInstall, agent.state, agent.canSignIn]);
-  // Each member signs itself out; the row follows the state the core then reports. Only a CLI that shares its sign-in
-  // with its own command outside Mixdog signs that command out too.
-  const disconnect = (leaving: AcpAgentStatus[]) => {
-    const external = leaving.find((member) => member.sharesExternalSignIn);
-    confirm({
-      title: t('Disconnect account?'),
-      description: external
-        ? t(
-            'Every {{name}} session running in Mixdog ends now. The {{command}} command outside Mixdog uses the same sign-in, so it is signed out too.',
-            { ...name, command: external.command }
-          )
-        : t('Every {{name}} session running in Mixdog ends now.', name),
-      confirmLabel: t('Disconnect'),
-      danger: true,
-      onConfirm: async () => {
-        for (const member of leaving) {
-          await run('forgetProviderAuth', [member.provider], `acp-sign-out-${member.id}`);
-        }
-      },
-    });
-  };
+  const disconnect = (leaving: AcpAgentStatus[]) => confirm(acpDisconnectQuestion(agent, leaving, run));
   // Only the official server (Gemini) has a platform it does not run on; the CLI's models stay.
   const geminiUnavailable = agent.state !== 'unsupported' && members.some((member) => member.state === 'unsupported');
   // A step Mixdog holds at one version is never offered the registry's newer one: whatever its state, the row says it
@@ -509,7 +608,7 @@ function AcpAgentRow({
         />
       );
     }
-    if (rowSigningIn || running(shown) || shown.state === 'unsupported') return null;
+    if (rowSigningIn || acpAgentRunning(shown) || shown.state === 'unsupported') return null;
     const leaveAction = shown.canSignOut ? (
       <Button variant="quiet-danger" size="sm" disabled={blocked} onClick={leave}>
         {t('Disconnect')}
@@ -606,64 +705,41 @@ function AcpAgentRow({
               )}
         </ExtensionNote>
       )}
-      {dialogFlow && !hidden && (
-        <OAuthLoginDialog
-          closeLabel={t('Close sign-in')}
-          flow={dialogFlow}
-          error={login.error}
-          pasted={login.pasted}
-          {...waitLabels}
-          showFailureReason
-          step={
-            current && {
-              title: signInStepTitle(current),
-              // A single sign-in is no numbered step.
-              position:
-                steps.length > 1 ? t('Step {{step}} of {{count}}', { step: step + 1, count: steps.length }) : undefined,
-            }
-          }
-          paste={
-            flow?.manualCodeSupported === true
-              ? {
-                  // A page that sends the browser back to the agent shows no code: its last address is pasted.
-                  ...(current?.loginTakesRedirect
-                    ? {
-                        title: t('Sign-in redirect URL or code'),
-                        placeholder: t('Paste the final redirect URL or code'),
-                      }
-                    : {
-                        title: t('Code from the sign-in page'),
-                        placeholder: t('Paste the code'),
-                      }),
-                  error: login.pasteError,
-                  onSubmit: (code, form) => {
-                    form.reset();
-                    login.setPasteError('');
-                    if (code.trim()) login.markPasted();
-                    void run<RecordValue>(
-                      'completeOAuthProviderLogin',
-                      [flowId, code],
-                      `acp-sign-in-code-${agent.id}`,
-                      false,
-                      false,
-                      'throw'
-                    )
-                      .then((next) => {
-                        if (next) login.mergeFlow(record(next));
-                      })
-                      .catch((reason) => {
-                        if (form.isConnected) login.setPasteError(pasteErrorNotice(reason));
-                      });
-                  },
-                }
-              : undefined
-          }
-          disabled={false}
-          onClose={closeSignIn}
-        />
-      )}
+      {dialog}
     </>
   );
+}
+
+/** The install or update: the core fetches every agent's programs and answers at the end, its progress showing as each
+ *  agent's state. It is sent outside the queued commands of `run`, so switching Antigravity ACP off (which ends the
+ *  install) is not held behind it. `onEnded` is told whether it ended well. */
+export function useAcpInstall(api: PanelContext['api'], enabled: boolean, onEnded: (installed: boolean) => void) {
+  const [install, setInstall] = useState({ running: false, error: '' });
+  const on = useRef(false);
+  on.current = enabled;
+  // A failure belongs to the agents it was about: switching them off ends them, and the failure with them.
+  useEffect(() => {
+    if (!enabled) setInstall((current) => (current.error ? { ...current, error: '' } : current));
+  }, [enabled]);
+  const onInstall = () => {
+    if (install.running || !api.invokeCapability) return;
+    setInstall({ running: true, error: '' });
+    void Promise.resolve(
+      api.invokeCapability<RecordValue>({ capability: 'installBuiltinFeature', args: ['acpAgents'] })
+    ).then(
+      () => {
+        invalidateCapabilitySettings(api, 'installBuiltinFeature');
+        setInstall({ running: false, error: '' });
+        onEnded(on.current);
+      },
+      // An install ended by switching Antigravity ACP off is no failure to report.
+      (error: unknown) => {
+        setInstall({ running: false, error: on.current ? reason(error) : '' });
+        onEnded(false);
+      }
+    );
+  };
+  return { install, onInstall };
 }
 
 /** Antigravity ACP among the providers: its switch, off until the user turns it on, and once on each agent the core
@@ -680,40 +756,17 @@ export function AcpProviders({
   const value = { ...record(data.toolModules), ...record(live) }.acpAgents;
   const enabled = record(value).enabled === true;
   const busy = Boolean(pending);
-  // The install or update: the core fetches every agent's programs and answers at the end, its progress showing as
-  // each agent's state. It is sent outside the panel's queued commands, so switching Antigravity ACP off (which ends
-  // the install) is not held behind it.
-  const [install, setInstall] = useState({ running: false, error: '' });
   // An install that ended well hands the row the sign-in it leaves to do.
   const [signInNext, setSignInNext] = useState(false);
-  const on = useRef(false);
-  on.current = enabled;
-  // A failure belongs to the agents it was about: switching them off ends them, and the failure with them.
+  const { install, onInstall } = useAcpInstall(api, enabled, setSignInNext);
   useEffect(() => {
-    if (enabled) return;
-    setInstall((current) => (current.error ? { ...current, error: '' } : current));
-    setSignInNext(false);
+    if (!enabled) setSignInNext(false);
   }, [enabled]);
-  const onInstall = () => {
-    if (install.running || !api.invokeCapability) return;
-    setInstall({ running: true, error: '' });
-    void Promise.resolve(
-      api.invokeCapability<RecordValue>({ capability: 'installBuiltinFeature', args: ['acpAgents'] })
-    ).then(
-      () => {
-        invalidateCapabilitySettings(api, 'installBuiltinFeature');
-        setInstall({ running: false, error: '' });
-        setSignInNext(on.current);
-      },
-      // An install ended by switching Antigravity ACP off is no failure to report.
-      (error: unknown) => setInstall({ running: false, error: on.current ? reason(error) : '' })
-    );
-  };
   const groups = acpAgentGroups(value);
   // With no agent reported there is no row to carry Check again; once connected, the account card carries
   // the single refresh button so the section header does not duplicate it.
   const refreshShown = !groups.length;
-  const checking = acpAgentsOf(value).some(running);
+  const checking = acpAgentsOf(value).some(acpAgentRunning);
   // The core's answer to a failed install is the failure an agent's row or card already says.
   const said = groups.some(({ agent }) => Boolean(agent.lastError));
   // A look again would bring a CLI up to date under its own running sign-in.

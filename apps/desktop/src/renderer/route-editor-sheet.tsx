@@ -108,7 +108,13 @@ export function RouteTrigger({
   /** Set while no provider is connected: a press opens the providers, and the trigger has no menu. */
   onConnectProvider?(): void;
 }) {
-  const toggles = usePressTrigger(() => commitImmediateOverlay(onToggle));
+  const toggles = usePressTrigger((event) => {
+    commitImmediateOverlay(onToggle);
+    // A mouse's press focuses the trigger after this: a list it opened takes the focus back to its search field.
+    const taken = document.activeElement as HTMLElement | null;
+    if (!visible && event.type === 'pointerdown' && taken?.closest('.model-catalog-panel'))
+      window.setTimeout(() => taken.focus({ preventScroll: true }), 0);
+  });
   // The aria-label hides the visible text; with a sign-in label the name
   // must carry it, or two rows of one model sound the same.
   const nameOf = (label: string) => (triggerProvider ? `${label}, ${triggerModel}, ${triggerProvider}` : label);
