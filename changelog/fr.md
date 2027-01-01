@@ -60,7 +60,6 @@ Cette mise à jour retient mieux ce qui a été dit lors de la compaction des lo
 - Les messages d’une autre session ou d’un bot affichent désormais le nom de l’expéditeur sous forme d’étiquette au-dessus du message ; appuyez dessus pour ouvrir cette conversation.
 - Les images et vidéos qu’un agent lance ensemble ne renvoient désormais un compte rendu qu’une seule fois lorsque tout est terminé, ce qui économise des jetons ; chacune continue d’apparaître dès qu’elle est prête.
 - La compaction des conversations retient désormais davantage d’échanges précédents dans les longues discussions. Choisir un modèle plus léger comme Maintainer permet de limiter le coût de la compaction.
-- Les instructions par défaut et les descriptions d’outils sont désormais plus courtes, ce qui économise des jetons dans chaque conversation.
 - Dans Visualiser sur téléphone, appuyer sur une option la sélectionne désormais et appuyer à nouveau la désélectionne.
 - La page d’onboarding affiche désormais ChatGPT, Claude, Antigravity et Grok en premier et replie les autres. Dès qu’un fournisseur est connecté, vous pouvez y choisir directement le modèle pour discuter.
 - Le nettoyage automatique des worktrees prend désormais aussi en charge ceux contenant des modifications non validées ou des commits non fusionnés : il les sauvegarde d’abord et les restaure à l’identique à la réouverture de la conversation.
@@ -96,7 +95,6 @@ Cette mise à jour retient mieux ce qui a été dit lors de la compaction des lo
 - Correction des programmes ouverts par Mixdog qui se fermaient tout seuls quelques minutes plus tard sous Windows, ou lorsque Mixdog se fermait ou se mettait à jour sous Windows et Linux (#726).
 - Correction des programmes lancés par une commande terminée qui se fermaient et des serveurs laissés ouverts par un agent qui s’arrêtaient lors de leur prochaine sortie lorsque Mixdog se fermait ou se mettait à jour ; les commandes encore en cours restent arrêtées comme avant.
 - Correction de la fenêtre PC ou du téléphone qui se déconnectait sans cesse lorsque plusieurs cartes d’approbation attendaient.
-- Correction de la perte de compaction d’une conversation lorsque l’enregistrement échouait brièvement au même moment.
 - Correction de `mixdog exec` qui laissait parfois des dossiers temporaires derrière lui.
 - Correction de la saisie, du défilement et de l’ouverture de discussions dans l’application de bureau qui ralentissaient peu à peu après une longue utilisation ou après avoir parcouru de nombreuses images Studio.
 - Correction de la fenêtre de l’application de bureau qui devenait soudainement blanche et se rechargeait après de nombreux passages entre des conversations ayant une page Visualiser ouverte.

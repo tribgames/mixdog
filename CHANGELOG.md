@@ -61,7 +61,6 @@ This update keeps more of what was discussed when compacting long chats, lets yo
 - Changed messages from another session or bot to show the sender's name as a tag above the message; tap it to open that conversation.
 - Changed images and videos an agent starts together to report back once when all finish, saving tokens; each still appears as soon as it is ready.
 - Changed conversation compaction to remember more of earlier messages in long chats. Picking a lighter model as Maintainer keeps compaction costs down.
-- Changed default instructions and tool descriptions to be shorter, saving tokens in every conversation.
 - Changed Visualize on your phone so tapping an option selects it and tapping again deselects it.
 - Changed the onboarding page to list ChatGPT, Claude, Antigravity and Grok first and fold the rest. Once one is connected, you can pick the model to chat with right there.
 - Changed automatic worktree cleanup to save and remove worktrees with uncommitted or unmerged work, restoring them as they were when you reopen the chat.
@@ -97,7 +96,6 @@ This update keeps more of what was discussed when compacting long chats, lets yo
 - Fixed programs Mixdog opened for you closing by themselves a few minutes later on Windows, or when Mixdog quit or updated on Windows and Linux (#726).
 - Fixed programs from finished commands closing and agent-started servers stopping on output after Mixdog quit or updated; running commands still end as before.
 - Fixed the PC window or phone repeatedly disconnecting while several approval cards were waiting.
-- Fixed a conversation's compaction being lost if saving briefly failed at the same time.
 - Fixed `mixdog exec` sometimes leaving temporary folders behind.
 - Fixed typing, scrolling and opening chats in the desktop app slowing down little by little after long use or browsing many Studio images.
 - Fixed the desktop app window going blank and reloading after switching many times between conversations with a Visualize page open.

@@ -60,7 +60,6 @@ Esta actualización conserva mejor lo conversado al compactar chats largos, perm
 - Los mensajes de otra sesión o de un bot ahora muestran el nombre del remitente como una etiqueta encima del mensaje; púlsala para abrir esa conversación.
 - Las imágenes y los vídeos que un agente inicia a la vez ahora informan una sola vez cuando terminan todos, ahorrando tokens; cada uno sigue apareciendo en cuanto está listo.
 - Se cambió la compactación de conversaciones para recordar más de lo hablado antes en chats largos. Elegir un modelo más ligero como Maintainer ayuda a mantener bajos los costes de compactación.
-- Se acortaron las instrucciones predeterminadas y las descripciones de las herramientas para ahorrar tokens en cada conversación.
 - En Visualizar en el teléfono, tocar una opción ahora la selecciona y volver a tocarla la deselecciona.
 - La página de onboarding ahora muestra primero ChatGPT, Claude, Antigravity y Grok y deja el resto plegado. Al conectar uno, puedes elegir allí mismo el modelo para conversar.
 - La limpieza automática de worktrees ahora incluye también los que tienen cambios sin confirmar o commits sin fusionar: primero los guarda y los restaura exactamente como estaban al volver a abrir la conversación.
@@ -96,7 +95,6 @@ Esta actualización conserva mejor lo conversado al compactar chats largos, perm
 - Se corrigió que los programas abiertos por Mixdog se cerraran solos a los pocos minutos en Windows, o al cerrar o actualizar Mixdog en Windows y Linux (#726).
 - Se corrigió que los programas abiertos por un comando ya finalizado se cerraran y los servidores dejados en ejecución por un agente se detuvieran en su siguiente salida al cerrar o actualizar Mixdog; los comandos aún en ejecución se detienen como antes.
 - Se corrigió que la ventana del PC o el teléfono se desconectaran repetidamente cuando había varias tarjetas de aprobación en espera.
-- Se corrigió que la compactación de una conversación se perdiera si el guardado fallaba brevemente al mismo tiempo.
 - Se corrigió que `mixdog exec` dejara en ocasiones carpetas temporales sin eliminar.
 - Se corrigió que escribir, desplazarse y abrir chats en la aplicación de escritorio se volviera poco a poco más lento tras un uso prolongado o al recorrer muchas imágenes de Studio.
 - Se corrigió que la ventana de la aplicación de escritorio se quedara en blanco y se recargara al cambiar muchas veces entre conversaciones con una página de Visualizar abierta.

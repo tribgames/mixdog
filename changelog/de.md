@@ -59,7 +59,6 @@ Mit diesem Update merkt sich das Komprimieren langer Unterhaltungen mehr vom bis
 - Nachrichten aus einer anderen Sitzung oder von einem Bot zeigen den Namen des Absenders jetzt als Tag über der Nachricht; ein Tippen darauf öffnet diese Unterhaltung.
 - Bilder und Videos, die ein Agent gemeinsam startet, melden sich erst einmalig zurück, wenn alle fertig sind, und sparen so Token; jedes Ergebnis erscheint dennoch sofort nach Fertigstellung.
 - Das Komprimieren langer Unterhaltungen behält jetzt mehr vom bisherigen Gespräch im Gedächtnis. Wer ein leichteres Modell als Maintainer wählt, hält die Komprimierungskosten niedrig.
-- Standardanweisungen und Tool-Beschreibungen sind jetzt kürzer und sparen in jeder Unterhaltung Token.
 - In Visualisieren auf dem Smartphone wählt ein Tippen eine Option aus und ein erneutes Tippen hebt die Auswahl wieder auf.
 - Die Onboarding-Seite zeigt jetzt ChatGPT, Claude, Antigravity und Grok ganz oben und klappt die übrigen ein. Sobald einer verbunden ist, können Sie direkt dort das Modell für Unterhaltungen wählen.
 - Die automatische Worktree-Bereinigung entfernt jetzt auch Worktrees mit ungesicherten Änderungen oder nicht zusammengeführten Commits, sichert sie zuvor und stellt sie beim erneuten Öffnen der Unterhaltung genau so wieder her.
@@ -95,7 +94,6 @@ Mit diesem Update merkt sich das Komprimieren langer Unterhaltungen mehr vom bis
 - Programme, die Mixdog für Sie geöffnet hat, schlossen sich unter Windows nach wenigen Minuten von selbst oder beendeten sich unter Windows und Linux mit, wenn Mixdog beendet oder aktualisiert wurde (#726).
 - Programme aus beendeten Befehlen schlossen sich und von einem Agenten gestartete Server stoppten bei der nächsten Ausgabe, wenn Mixdog beendet oder aktualisiert wurde; noch laufende Befehle werden weiterhin beendet.
 - Wenn mehrere Freigabekarten warteten, brach die Verbindung des PC-Fensters oder Smartphones wiederholt ab.
-- Das Ergebnis einer Unterhaltungskomprimierung ging verloren, wenn das Speichern im selben Moment kurz fehlschlug.
 - `mixdog exec` ließ gelegentlich temporäre Ordner zurück.
 - Tippen, Scrollen und Öffnen von Chats in der Desktop-App wurden nach längerer Nutzung oder dem Durchblättern vieler Studio-Bilder allmählich langsamer.
 - Das Fenster der Desktop-App konnte plötzlich leer werden und neu laden, wenn man häufig zwischen Unterhaltungen mit geöffneter Visualisieren-Seite wechselte.
