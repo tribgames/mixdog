@@ -5,6 +5,7 @@ mod order;
 mod read_capacity;
 mod relay;
 mod stream_mailbox;
+mod waiting_cards;
 mod websocket;
 mod writer;
 

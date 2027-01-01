@@ -232,6 +232,19 @@ impl Machine {
         assert_eq!((commands, agents), (1, 1), "the records of the command and of the agent");
     }
 
+    /// Waits until the owner of the background command has stored how it ended: only then does its record say it finished. The core
+    /// that finds the command cut does that beside its start, and such an end wakes no turn, so a message sent before it hears nothing.
+    pub async fn command_end_stored(&self) {
+        until("the command's end in its owner's conversation", async || {
+            let records: Vec<PathBuf> = files(&self.paths.data_dir).into_iter().filter(|path| path.to_string_lossy().ends_with(".owner.json")).collect();
+            let finished = |path: &PathBuf| {
+                std::fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).is_some_and(|record| record["state"] == "finished")
+            };
+            (!records.is_empty() && records.iter().all(finished)).then_some(())
+        })
+        .await;
+    }
+
     /// Connects to the core that serves; `child` when the test started it itself.
     pub async fn connect(&self, mut child: Option<Child>) -> Core {
         let pid = child.as_ref().map(Child::id);
@@ -263,8 +276,9 @@ impl Machine {
 }
 
 fn files(dir: &Path) -> Vec<PathBuf> {
-    let entries = std::fs::read_dir(dir).expect("a folder").map(|entry| entry.expect("an entry"));
-    entries.flat_map(|entry| if entry.file_type().expect("its type").is_dir() { files(&entry.path()) } else { vec![entry.path()] }).collect()
+    // A folder a running core removes under the walk holds nothing.
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries.flat_map(|entry| if entry.file_type().is_ok_and(|kind| kind.is_dir()) { files(&entry.path()) } else { vec![entry.path()] }).collect()
 }
 
 /// Appends to a session's log that its agent's row names the process `pid`, when the log holds such a row; whether it does.

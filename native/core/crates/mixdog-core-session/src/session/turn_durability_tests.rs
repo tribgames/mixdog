@@ -22,6 +22,9 @@ use super::testing::Rig;
 use super::testing::Script;
 use super::tests::{idle, request, rows, start_thread, turn};
 
+mod compaction_answer;
+mod dead_disk;
+
 /// Each run answers `re: <prompt>`; the saves fail from its answer on while `failing` holds a cause.
 fn failing_from_the_answer(failing: Arc<Mutex<Option<Arc<str>>>>, arm: Arc<Mutex<Option<Arc<str>>>>) -> Script {
     Arc::new(move |run| {
@@ -65,8 +68,14 @@ fn stored(rig: &Rig, id: &mixdog_core_api::ids::ThreadId) -> Vec<String> {
         .collect()
 }
 
-/// An encoder that holds the encode of the item row whose text is `B` until `go`, telling `arrived` when it starts.
+/// An assistant row a run keeps, its text its id.
+fn row(iid: &str) -> ItemCommit {
+    ItemCommit { iid: ItemId::from(iid), role: Some("assistant".into()), model: true, visible: true, body: json!({ "text": iid }), prompt: None }
+}
+
+/// An encoder that holds the encode of the record `holds` names until `go`, telling `arrived` when it starts.
 struct HeldEncode {
+    holds: fn(&Record) -> bool,
     arrived: Arc<tokio::sync::Notify>,
     go: Mutex<std::sync::mpsc::Receiver<()>>,
 }
@@ -474,10 +483,7 @@ async fn a_room_post_a_full_disk_refused_is_saved_by_itself() {
 
 impl super::seams::RecordCodec for HeldEncode {
     fn encode(&self, lane: &mixdog_rt::InLane<mixdog_rt::CpuInteractive>, record: &Record) -> Result<super::seams::EncodedRecord, CoreError> {
-        if let Record::Item(item) = record
-            && let Slot::Inline(body) = &item.body
-            && body.get("text").and_then(|text| text.as_str()) == Some("B")
-        {
+        if (self.holds)(record) {
             self.arrived.notify_one();
             let _ = self.go.lock().unwrap().recv();
         }
@@ -552,7 +558,11 @@ async fn a_record_still_encoding_when_a_barrier_fails_is_written_with_the_held_o
     *super::testing::lock(&super::durability::FAILURE_SENT) = Some(go_tx);
     let arrived = Arc::new(tokio::sync::Notify::new());
     let mut deps = rig.deps_parts(rig.store.clone());
-    deps.codec = Arc::new(HeldEncode { arrived: arrived.clone(), go: Mutex::new(go_rx) });
+    let holds = |record: &Record| {
+        let Record::Item(item) = record else { return false };
+        matches!(&item.body, Slot::Inline(body) if body.get("text").and_then(|text| text.as_str()) == Some("B"))
+    };
+    deps.codec = Arc::new(HeldEncode { holds, arrived: arrived.clone(), go: Mutex::new(go_rx) });
     let (commit_tx, commit_rx) = std::sync::mpsc::channel();
     let commit_arrived = Arc::new(tokio::sync::Notify::new());
     let gate = Mutex::new(Some((commit_arrived.clone(), commit_rx)));

@@ -144,6 +144,7 @@ async fn an_update_hands_over_an_answer_a_goal_a_waiting_message_a_command_and_a
     let told = core.told_when(&threads[0], "the waiting message's answer", |told| count(told, "Went on.") > 0).await;
     assert_eq!((core.cuts(&threads[0]).await, count(&told, "and then"), count(&told, "Went on.")), (1, 1, 1), "{told:#?}");
     // The end of a command an earlier core ran wakes nobody: the next turn is told it.
+    machine.command_end_stored().await;
     core.send(&threads[1], "what became of it").await;
     core.send(&threads[3], "what became of it").await;
     for (thread, end) in [(&threads[1], "closed or was updated while"), (&threads[2], HELPER_CUT), (&threads[3], CALL_CUT)] {
@@ -281,6 +282,7 @@ async fn a_command_and_an_agent_a_kill_cut_are_told_once_though_another_program_
 
     for start in 0..2 {
         let core = machine.start().await;
+        machine.command_end_stored().await;
         for (thread, end) in threads.iter().zip(["its outcome was lost", HELPER_CUT, CALL_CUT]) {
             core.open(thread).await;
             core.send(thread, "what became of it").await;

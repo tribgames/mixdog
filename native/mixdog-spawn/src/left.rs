@@ -5,11 +5,13 @@
 //! [`SetAside::hand_over`] gives each pipe to a program of the system that reads it to nowhere and ends with the last process
 //! that can write to it, then unties the command in one step, before which everything still ends with this process.
 //!
-//! A daemon lets go of less: what a command that ended left running ([`crate::LocalProcessManager::keep_leftovers`]), whose
-//! pipes close with the daemon.
+//! A daemon lets go of less: what a command that ended left running ([`crate::LocalProcessManager::keep_leftovers`]). Its
+//! shutdown gives the pipes of that to the same programs ([`drain_left`]). A daemon that is killed or crashes gives them to
+//! nobody: what it left runs on, and fails at its next line to such a pipe.
 
 use std::io;
 use std::io::Read;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,7 +61,7 @@ impl<R: Read> Read for Tapped<R> {
 }
 
 impl<R> Drop for Tapped<R> {
-    /// Runs before `reader` closes, so [`Tap::copy`] never copies a descriptor that names something else by then.
+    /// Runs before `reader` closes, so [`Tap::take`] never copies a descriptor that names something else by then.
     fn drop(&mut self) {
         *self.tap.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
@@ -76,9 +78,14 @@ impl Tap {
         (Box::new(Tapped { tap: Arc::clone(&tap), reader }), tap)
     }
 
-    /// The output once more; `None` once its reader is done with it.
-    fn copy(&self) -> io::Result<Option<Owned>> {
-        let open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+    /// Whether its reader is not done with it and nobody was given it: something may still write to it.
+    pub(crate) fn is_open(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).is_some()
+    }
+
+    /// The output once more, to one caller; `None` from then on, and once its reader is done with it.
+    fn take(&self) -> io::Result<Option<Owned>> {
+        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(raw) = *open else { return Ok(None) };
         // SAFETY: the reader clears the tap, under this lock, before it closes what `raw` names.
         #[cfg(unix)]
@@ -86,7 +93,9 @@ impl Tap {
         // SAFETY: as above.
         #[cfg(windows)]
         let borrowed = unsafe { std::os::windows::io::BorrowedHandle::borrow_raw(raw as std::os::windows::io::RawHandle) };
-        borrowed.try_clone_to_owned().map(Some)
+        let copy = borrowed.try_clone_to_owned()?;
+        *open = None;
+        Ok(Some(copy))
     }
 }
 
@@ -121,9 +130,7 @@ impl SetAside {
     pub fn hand_over(&self, record: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
         let mut drains = Vec::new();
         for tap in &self.taps {
-            if let Some(output) = tap.copy()? {
-                drains.extend(sys::drain(self, output)?);
-            }
+            drains.extend(drain(&self.containment, tap)?);
         }
         record(&sys::processes(self, &drains))?;
         sys::untie(self)
@@ -132,6 +139,19 @@ impl SetAside {
     /// Ends the command and what it started; `true` when nothing is left.
     pub async fn end(&self) -> bool {
         self.containment.cancel().await
+    }
+}
+
+/// Starts the program that reads `tap`'s output on after this process; `None` when nothing writes to it any more.
+fn drain(containment: &Containment, tap: &Tap) -> io::Result<Option<u32>> {
+    tap.take()?.map_or(Ok(None), |output| sys::drain(containment, output))
+}
+
+/// [`SetAside::hand_over`]'s first step for what a finished command left. One that fails leaves that output to end with this
+/// process, as what writes to it goes on either way.
+pub(crate) fn drain_left(containment: &Containment, taps: &[Arc<Tap>]) {
+    for error in taps.iter().filter_map(|tap| drain(containment, tap).err()) {
+        let _ = writeln!(io::stderr(), "[mixdog-spawn] the output of what a command left running ends with this process: {error}");
     }
 }
 
@@ -188,7 +208,7 @@ mod sys {
     use crate::warden;
 
     /// `cat` in a session of its own, not named to the warden: it ends when the command it reads does.
-    pub(super) fn drain(_: &SetAside, output: Owned) -> io::Result<Option<u32>> {
+    pub(super) fn drain(_: &Containment, output: Owned) -> io::Result<Option<u32>> {
         let mut drain = Command::new("cat");
         drain.env_clear().current_dir("/").stdin(output).stdout(Stdio::null()).stderr(Stdio::null());
         // SAFETY: only async-signal-safe calls between fork and exec, nothing allocated.
@@ -227,7 +247,7 @@ mod sys {
 mod sys {
     use super::*;
 
-    pub(super) fn drain(_: &SetAside, _: Owned) -> io::Result<Option<u32>> {
+    pub(super) fn drain(_: &Containment, _: Owned) -> io::Result<Option<u32>> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
@@ -267,12 +287,12 @@ mod sys {
 
     /// `findstr`, which reads its input to the end in constant memory whatever it holds, with no line or a very long one too. It
     /// is started in the command's own job, so both are untied in one step; nothing when the command has ended.
-    pub(super) fn drain(command: &SetAside, output: Owned) -> io::Result<Option<u32>> {
+    pub(super) fn drain(containment: &Containment, output: Owned) -> io::Result<Option<u32>> {
         let system = winspawn::system_folder().ok_or_else(io::Error::last_os_error)?;
         let program = system.join("findstr.exe").into_os_string().into_string().map_err(|_| io::Error::from(io::ErrorKind::InvalidFilename))?;
         let stdio = winspawn::Stdio::Handles { stdin: Some(output.as_handle()), stdout: None, stderr: None };
         let spawn = winspawn::Spawn { program: &program, command_line: "findstr x", cwd: Some(&system), env: Some(&[]), stdio };
-        command.containment.lend(|job| winspawn::spawn(job, winspawn::Join::AtCreation, &spawn)).transpose().map(|drain| drain.map(|drain| drain.id()))
+        containment.lend(|job| winspawn::spawn(job, winspawn::Join::AtCreation, &spawn)).transpose().map(|drain| drain.map(|drain| drain.id()))
     }
 
     /// What runs in the command's job, its drains among it.

@@ -695,6 +695,7 @@ impl SessionActor {
                 input: kept(run.input_item.as_str()).map(|(_, body)| body),
                 before: self.projected.header.clone(),
                 own_pass: pass.is_some(),
+                retried: false,
                 ack,
             })),
             // A manual compaction's commit awaits its save (`commitCompaction`): a failed save fails it, as a close's mark.

@@ -630,7 +630,7 @@ mod tests {
             containment.leave(&own);
             shell.wait().unwrap();
             containment.root_reaped();
-            containment.clone().end_own(own).await;
+            containment.clone().end_own(own, Vec::new()).await;
             // SAFETY: the group this test started, held by what is left of it; then the write end stored above, closed once.
             unsafe {
                 libc::kill(-(shell.id() as libc::pid_t), libc::SIGKILL);

@@ -361,7 +361,7 @@ mod tests {
         };
         let version = version.map_or_else(|| "V=${2#*@}".to_owned(), |version| format!("V={version}"));
         let mut lines: Vec<String> =
-            ["#!/bin/sh", "if [ \"$1\" = config ]; then echo https://registry.example.test/; exit 0; fi", "case \"$1\" in *mixdog-runtime.mjs)"]
+            ["#!/bin/sh", "if [ \"$1\" = config ]; then echo https://registry.example.test/; exit 0; fi", "case \"$0\" in *mixdog-runtime.mjs)"]
                 .map(str::to_owned)
                 .into();
         lines.extend(fetched);
@@ -373,6 +373,7 @@ mod tests {
                 "mkdir -p \"$PKG/bin\" \"$PKG/src\" \"$4/node_modules/dep\"",
                 "printf '{\"name\":\"mixdog\",\"version\":\"%s\"}' \"$V\" > \"$PKG/package.json\"",
                 ": > \"$PKG/bin/mixdog.mjs\" && : > \"$PKG/bin/runtime.mjs\" && : > \"$PKG/src/cli.mjs\"",
+                "cp \"$0\" \"$PKG/bin/mixdog-runtime.mjs\"",
                 &format!("printf '{}' \"$V\" > \"$PKG/bin/runtime-manifest.json\"", manifest_json(key, "%s")),
                 "[ \"$MIXDOG_RUNTIME_PROVISION\" = updater ] || { echo 'mixdog: fetching the runtime failed: connect ETIMEDOUT' >&2; exit 1; }",
             ]
@@ -429,7 +430,12 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        blocking::NpmCommand { program: path, lead: Vec::new() }
+        // The shell reads the file just written: macOS holds the first exec of a new one while it checks it.
+        if cfg!(windows) {
+            blocking::NpmCommand { program: path, lead: Vec::new() }
+        } else {
+            blocking::NpmCommand { program: "/bin/sh".into(), lead: vec![path.to_string_lossy().into_owned()] }
+        }
     }
 
     async fn fake_npm(dir: &Path) -> blocking::NpmCommand {

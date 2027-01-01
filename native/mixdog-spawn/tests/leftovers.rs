@@ -5,6 +5,7 @@
 mod common;
 
 use std::io::BufRead;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use std::time::Instant;
 use common::*;
 use mixdog_core_api::domain::process::CommandSpec;
 use mixdog_core_api::domain::process::ExitStatus;
+use mixdog_core_api::domain::process::OutputMode;
 use mixdog_core_api::domain::process::ProcessEvent;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_api::domain::process::ProcessOwner;
@@ -26,6 +28,8 @@ use mixdog_spawn::survivors::ProcessSurvivors;
 /// Set in the process of [`helper_role_leaves_processes_and_waits_to_be_killed`] and in its warden's.
 const ROLE_VAR: &str = "MIXDOG_LEFTOVERS_ROLE";
 const READY: &str = "LEFT ";
+/// The folder of the process of [`writer_role`]; set in that of [`helper_role_leaves_writers_and_shuts_down`] too.
+const WRITER_VAR: &str = "MIXDOG_LEFTOVERS_WRITER";
 
 /// Ends the processes a test left, however the test ends.
 #[derive(Default)]
@@ -266,16 +270,22 @@ fn warden_role() {
     }
 }
 
-#[test]
-fn what_finished_commands_left_survives_the_death_of_the_managers_process() {
+/// Starts the role test `name` in a process of its own, until it tells what it left.
+fn helper(name: &str, vars: &[(&str, &std::path::Path)]) -> (std::process::Child, Option<serde_json::Value>) {
     let mut helper = std::process::Command::new(std::env::current_exe().unwrap());
-    helper.args(["--exact", "helper_role_leaves_processes_and_waits_to_be_killed", "--nocapture", "--test-threads=1"]);
-    helper.env(ROLE_VAR, "1").stdin(Stdio::null()).stdout(Stdio::piped());
+    helper.args(["--exact", name, "--nocapture", "--test-threads=1"]);
+    helper.env(ROLE_VAR, "1").envs(vars.iter().copied()).stdin(Stdio::null()).stdout(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut helper, 0x0800_0000); // CREATE_NO_WINDOW
     let mut helper = helper.spawn().unwrap();
     let mut lines = std::io::BufReader::new(helper.stdout.take().unwrap()).lines().map_while(Result::ok);
     let told = lines.find_map(|line| Some(serde_json::from_str::<serde_json::Value>(line.strip_prefix(READY)?).unwrap()));
+    (helper, told)
+}
+
+#[test]
+fn what_finished_commands_left_survives_the_death_of_the_managers_process() {
+    let (mut helper, told) = helper("helper_role_leaves_processes_and_waits_to_be_killed", &[]);
     helper.kill().unwrap();
     helper.wait().unwrap();
     let told = told.expect("the helper tells what it left");
@@ -286,4 +296,107 @@ fn what_finished_commands_left_survives_the_death_of_the_managers_process() {
     std::thread::sleep(Duration::from_millis(300));
     // The third was left beside an own program, whose job ends whole when nothing is there to end that one alone.
     assert_eq!(alive(&kept), [true, true, false]);
+}
+
+/// Not a test of its own: writes to both its outputs until told to stop, and tells in the folder of [`WRITER_VAR`] how often it
+/// did, or that it could not.
+#[test]
+fn writer_role() {
+    let Some(folder) = std::env::var_os(WRITER_VAR).map(PathBuf::from) else { return };
+    let line = [b"x".repeat(8 * 1024), b"\n".to_vec()].concat();
+    let until = Instant::now() + 2 * WAIT;
+    for count in 1u32.. {
+        if folder.join("stop").exists() || Instant::now() > until {
+            return;
+        }
+        let wrote = std::io::stdout().write_all(&line).and_then(|()| std::io::stdout().flush()).and_then(|()| std::io::stderr().write_all(&line));
+        if let Err(error) = wrote {
+            std::fs::write(folder.join("failed"), error.to_string()).unwrap();
+            return;
+        }
+        std::fs::write(folder.join("count"), format!("{count}\n")).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The programs of this process that read an output to nowhere.
+fn readers() -> Vec<u32> {
+    let own = std::process::id();
+    let out = if cfg!(windows) {
+        let list = format!("Get-CimInstance Win32_Process -Filter \"ParentProcessId={own} and Name='findstr.exe'\" | ForEach-Object ProcessId");
+        std::process::Command::new("powershell").args(["-NoProfile", "-Command", &list]).output()
+    } else {
+        std::process::Command::new("ps").args(["-ax", "-o", "pid=,ppid=,comm="]).output()
+    };
+    let of_line = |line: &str| {
+        let mut fields = line.split_whitespace();
+        let pid = fields.next()?.parse().ok()?;
+        (cfg!(windows) || (fields.next()? == own.to_string() && fields.next()?.ends_with("cat"))).then_some(pid)
+    };
+    text(&out.unwrap().stdout).lines().filter_map(of_line).collect()
+}
+
+/// Not a test of its own: the process of [`what_writes_to_an_inherited_output_goes_on_after_the_shutdown`], which shuts down and ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn helper_role_leaves_writers_and_shuts_down() {
+    if std::env::var_os(WRITER_VAR).is_none() {
+        return;
+    }
+    #[cfg(unix)]
+    mixdog_spawn::warden::install(&std::env::current_exe().unwrap(), &["--exact", "warden_role", "--nocapture"]).unwrap();
+    let m = manager();
+    m.keep_leftovers(Vec::new());
+    let silent = handle("left-silent");
+    m.spawn(of_tool(&silent, starting(&[SLEEPER], "exit 0"))).await.unwrap();
+    let silent_pids = children(&m, &silent, 1).await;
+    mixdog_rt::time::timeout(WAIT, collect(&m, &silent)).await.unwrap();
+
+    let exe = std::env::current_exe().unwrap().display().to_string();
+    let script = if cfg!(windows) {
+        format!(
+            "$s = New-Object Diagnostics.ProcessStartInfo '{exe}','--exact writer_role --nocapture'; $s.UseShellExecute = $false; \
+             $p = [Diagnostics.Process]::Start($s); Write-Output \"`nCHILD=$($p.Id)\""
+        )
+    } else {
+        // In a session of its own where the system has the program for it: nothing of the command's session is left then.
+        format!("s=$(command -v setsid); $s '{exe}' --exact writer_role --nocapture & sleep 0.3; printf '\\nCHILD=%s\\n' $!")
+    };
+    let writes = handle("left-writing");
+    let command = CommandSpec::Shell { script, shell: cfg!(windows).then(|| "powershell".to_owned()) };
+    m.spawn(SpawnRequest { output: OutputMode::Separate, ..of_tool(&writes, command) }).await.unwrap();
+    let writers = children(&m, &writes, 1).await;
+    mixdog_rt::time::timeout(WAIT, collect(&m, &writes)).await.unwrap();
+
+    let asked = Instant::now();
+    mixdog_rt::time::timeout(WAIT, m.shutdown()).await.unwrap();
+    let took = asked.elapsed().as_millis() as u64;
+    println!("\n{READY}{}", serde_json::json!({ "silent": silent_pids, "writers": writers, "readers": readers(), "took": took }));
+}
+
+/// The defect this catches: what a finished command left running failed at its next line once the daemon that read its output had
+/// quit.
+#[test]
+fn what_writes_to_an_inherited_output_goes_on_after_the_shutdown() {
+    let folder = scratch_dir("writer");
+    let (mut helper, told) = helper("helper_role_leaves_writers_and_shuts_down", &[(WRITER_VAR, &folder)]);
+    helper.wait().unwrap();
+    let told = told.expect("the helper tells what it left");
+    let pids = |key: &str| -> Vec<u32> { serde_json::from_value(told[key].clone()).unwrap() };
+    let (silent, writers, readers) = (pids("silent"), pids("writers"), pids("readers"));
+    let _ends = Ends([&silent[..], &writers[..], &readers[..]].concat());
+
+    let count = || std::fs::read_to_string(folder.join("count")).ok()?.strip_suffix('\n')?.parse::<u32>().ok();
+    let (from, until) = (count().unwrap_or(0), Instant::now() + Duration::from_secs(20));
+    let mut wrote = from;
+    // More than a pipe holds.
+    while wrote < from + 50 && !folder.join("failed").exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+        wrote = count().unwrap_or(wrote);
+    }
+    assert_eq!(std::fs::read_to_string(folder.join("failed")).ok(), None, "the writer goes on writing: {told}");
+    assert!(wrote >= from + 50, "the writer goes on writing: {told}");
+    assert_eq!(readers.len(), 2, "one reader for each output that is still written to: {told}");
+    assert_eq!(alive(&silent), [true]);
+    std::fs::write(folder.join("stop"), "").unwrap();
+    assert!(all_end(&[&writers[..], &readers[..]].concat()), "the readers end with the last writer: {told}");
 }

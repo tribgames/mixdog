@@ -7,9 +7,13 @@
 //!
 //! A pending server request records the connections it was delivered to. That one set makes
 //! delivery idempotent, so a request reaches a connection exactly once whether it is
-//! published after, or the connection becomes eligible after: both paths call [`deliver`].
+//! published after, or the connection becomes eligible after.
 //!
-//! [`deliver`]: Outgoing::deliver
+//! A connection that becomes eligible is handed what waits for it one request behind the other, as its control reserve has
+//! room ([`redeliver`]); what is published meanwhile takes its place behind them. Nothing is queued for it ahead of its turn,
+//! so a request resolved by then is not sent.
+//!
+//! [`redeliver`]: Outgoing::redeliver
 
 use std::any::Any;
 use std::collections::HashSet;
@@ -19,6 +23,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::task::Context;
+use std::task::Poll;
+use std::task::Waker;
+use std::task::ready;
 use std::time::Instant;
 
 use async_trait::async_trait;
@@ -43,9 +51,11 @@ use mixdog_core_api::ids::Method;
 use mixdog_core_api::ids::ServerRequestId;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_api::server_request::PendingServerRequest;
+use mixdog_core_api::sink::SinkClosed;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::Scope;
 use mixdog_rt::Scoped;
+use mixdog_rt::TaskClass;
 use serde_json::Value;
 
 use crate::connection::Connection;
@@ -65,6 +75,21 @@ struct Pending {
     thread_feed: FeedId,
     surface_feed: FeedId,
     delivered: HashSet<ConnectionId>,
+}
+
+impl Pending {
+    /// `conn` is eligible for the request and has not received it yet.
+    fn awaits(&self, conn: &Connection) -> bool {
+        !self.delivered.contains(&conn.id) && conn.is_eligible(&self.thread_feed, &self.surface_feed)
+    }
+}
+
+/// What became of a waiting request at its turn ([`Outgoing::hand_over`]).
+enum Handed {
+    /// Delivered, or resolved.
+    Settled,
+    /// Still open and not delivered: the connection is not eligible for it now.
+    NotEligible,
 }
 
 pub struct Outgoing {
@@ -324,13 +349,18 @@ impl Outgoing {
         self.connections.shards().flat_map(|shard| shard.values().cloned().collect::<Vec<_>>()).collect()
     }
 
-    /// Sends `id` to `conn` if it is eligible and has not received it yet.
+    /// Sends the request `id`, just published, to `conn` if it is eligible and has not received it yet. A connection still
+    /// being handed the waiting ones finds it behind them.
     fn deliver(&self, id: &ServerRequestId, conn: &Connection) {
+        let catching_up = lock(&conn.catching_up);
+        if *catching_up {
+            return;
+        }
         let mut shard = self.pending.shard(id);
         let Some(pending) = shard.get_mut(id) else {
             return;
         };
-        if pending.delivered.contains(&conn.id) || !conn.is_eligible(&pending.thread_feed, &pending.surface_feed) {
+        if !pending.awaits(conn) {
             return;
         }
         if conn.sink.send_control(pending.req.frame.clone()).is_ok() {
@@ -340,17 +370,64 @@ impl Outgoing {
 
     /// Sends every pending request `conn` is eligible for and has not seen, in request order
     /// (right after its attach response, or after `initialize` for an `approvalsInbox`
-    /// connection).
-    pub(crate) fn redeliver(&self, conn: &Connection) {
-        if self.pending_count.load(Ordering::Acquire) == 0 {
+    /// connection): what there is room for now, the rest as the writer gets through them.
+    pub(crate) fn redeliver(self: &Arc<Self>, conn: &Arc<Connection>) {
+        if self.pending_count.load(Ordering::Acquire) == 0 || std::mem::replace(&mut *lock(&conn.catching_up), true) {
             return;
         }
-        let mut open: Vec<(u64, ServerRequestId)> =
-            self.pending.shards().flat_map(|shard| shard.iter().map(|(id, pending)| (pending.order, id.clone())).collect::<Vec<_>>()).collect();
-        open.sort_unstable();
-        for (_, id) in open {
-            self.deliver(&id, conn);
+        let mut run = Box::pin(Arc::clone(self).catch_up(Arc::clone(conn)));
+        if run.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending() {
+            mixdog_rt::spawn("redeliver", TaskClass::Control, run);
         }
+    }
+
+    async fn catch_up(self: Arc<Self>, conn: Arc<Connection>) {
+        while let Some(waiting) = self.waiting_for(&conn) {
+            for id in waiting {
+                match self.hand_over(&id, &conn).await {
+                    Ok(Handed::Settled) => {}
+                    // A subscription being replaced: what follows may not pass this one, so the order is taken anew. That scan
+                    // finds only what `conn` is eligible for; with nothing found the attach's own `redeliver` starts again.
+                    Ok(Handed::NotEligible) => break,
+                    Err(SinkClosed) => return,
+                }
+            }
+        }
+    }
+
+    /// What waits for `conn`, in request order; `None` ends its catching up. Decided under the lock [`Self::deliver`] takes, so
+    /// a request published meanwhile is found here or sent there.
+    fn waiting_for(&self, conn: &Connection) -> Option<Vec<ServerRequestId>> {
+        let mut catching_up = lock(&conn.catching_up);
+        let mut open: Vec<(u64, ServerRequestId)> = Vec::new();
+        for shard in self.pending.shards() {
+            open.extend(shard.iter().filter(|(_, pending)| pending.awaits(conn)).map(|(id, pending)| (pending.order, id.clone())));
+        }
+        open.sort_unstable();
+        *catching_up = !open.is_empty();
+        catching_up.then(|| open.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// Queues the pending request `id` for `conn` once the writer has room for it, unless it is resolved by then.
+    async fn hand_over(&self, id: &ServerRequestId, conn: &Connection) -> Result<Handed, SinkClosed> {
+        let mut sending = None;
+        std::future::poll_fn(|cx| {
+            // A poll queues the frame or does nothing, so under this lock a resolution comes either before it, and the request is
+            // not sent, or after it, and follows the request.
+            let mut shard = self.pending.shard(id);
+            let Some(pending) = shard.get_mut(id).filter(|pending| !pending.delivered.contains(&conn.id)) else {
+                return Poll::Ready(Ok(Handed::Settled));
+            };
+            if !pending.awaits(conn) {
+                return Poll::Ready(Ok(Handed::NotEligible));
+            }
+            let sent = ready!(sending.get_or_insert_with(|| conn.sink.send_answer(pending.req.frame.clone())).as_mut().poll(cx));
+            if sent.is_ok() {
+                pending.delivered.insert(conn.id);
+            }
+            Poll::Ready(sent.map(|()| Handed::Settled))
+        })
+        .await
     }
 
     /// The owning thread and the method of `id`, if `from` is a connection the request was delivered to

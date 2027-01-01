@@ -43,7 +43,14 @@ impl SessionActor {
 
     /// `false` when the durability task is gone and every entry was failed.
     pub(super) fn hand_off(&mut self) -> bool {
-        let units = if self.draft_fenced() { Vec::new() } else { self.outbox.handoff(self.ch.dur_tx.capacity(), std::mem::take(&mut self.retry_due)) };
+        let mut units = Vec::new();
+        self.short_of_room = false;
+        if !self.draft_fenced() {
+            // A lane that is gone is met by the send below, not waited for.
+            let room = if self.ch.dur_tx.is_closed() { usize::MAX } else { self.ch.dur_tx.capacity() };
+            (units, self.short_of_room) = self.outbox.handoff(room, self.retry_due);
+            self.retry_due &= self.short_of_room;
+        }
         for unit in units {
             let msg = ToDurability::Append { generation: self.generation, records: unit.records };
             if self.ch.dur_tx.try_send(msg).is_err() {
@@ -466,7 +473,7 @@ impl SessionActor {
         // cause met the same records first, so it is what keeps them now.
         let full = &*stage == mixdog_store::log::DISK_FULL;
         self.disk_full.store(full, SeqCst);
-        self.hold_failed(&error, cause, retain);
+        self.hold_failed(&error, cause, retain, &entries);
         // Found by this write: the open did not meet it.
         if let Some(damaged) = damaged.filter(|_| !self.acked.takes_no_write()) {
             self.acked.context_damaged = false;

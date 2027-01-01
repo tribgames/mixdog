@@ -607,6 +607,12 @@ pub async fn run_exec(opts: ExecOptions, host: Host<'_>, mut signal: Signal) -> 
             lifecycle.fail(&state.stats, error.as_deref().unwrap_or("execution failed"));
         }
     }
+    // Last, with everything said and the handlers off: a signal ends the process here.
+    if interrupt.is_none()
+        && let Some(boundary) = held(&handles.boundary)
+    {
+        boundary.sweep_ended().await;
+    }
     interrupt.map_or(code, |arrived| arrived.code)
 }
 

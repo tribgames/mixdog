@@ -628,6 +628,14 @@ struct OwnedProc {
     taps: Vec<Arc<Tap>>,
 }
 
+impl OwnedProc {
+    /// Whether nothing of it is left that a shutdown would end or hand over. What left its session on Unix runs on unseen, and may
+    /// still write to its output.
+    fn is_over(&self) -> bool {
+        self.containment.shutdown_idle() && !(self.containment.is_left() && self.taps.iter().any(|tap| tap.is_open()))
+    }
+}
+
 #[derive(Default)]
 struct Table {
     slots: HashMap<ProcessHandle, Slot>,
@@ -700,7 +708,7 @@ impl Inner {
             self.live.fetch_add(1, Ordering::AcqRel);
         }
         self.prune_exited(&mut table.slots);
-        table.owned.retain(|owned| *owned.done.borrow() != Some(true) || !owned.containment.shutdown_idle());
+        table.owned.retain(|owned| *owned.done.borrow() != Some(true) || !owned.is_over());
         for owned in &mut table.owned {
             if owned.handle.as_ref() == Some(handle) {
                 owned.handle = None;
@@ -726,7 +734,7 @@ impl Inner {
         let mut table = self.table();
         proc.done.send_replace(Some(reaped));
         if idle {
-            table.owned.retain(|owned| !Arc::ptr_eq(&owned.containment, &proc.containment));
+            table.owned.retain(|owned| !Arc::ptr_eq(&owned.containment, &proc.containment) || !owned.is_over());
         }
         self.prune_exited(&mut table.slots);
     }
@@ -1107,7 +1115,8 @@ impl Drop for Reading {
 /// The most one read of a process's output takes: what one unfiltered push into its feed holds.
 pub const OUTPUT_READ_BYTES: usize = 64 * 1024;
 
-fn read_loop(mut reader: Box<dyn Read + Send>, stream: OutputStream, feed: Weak<Feed>, mut filter: Option<Box<dyn OutputFilter>>, _reading: Reading) {
+/// `_reading` is the first parameter to drop last: the reader has cleared its [`Tap`] by the time [`Drain::wait`] wakes.
+fn read_loop(_reading: Reading, mut reader: Box<dyn Read + Send>, stream: OutputStream, feed: Weak<Feed>, mut filter: Option<Box<dyn OutputFilter>>) {
     let mut buffer = vec![0u8; OUTPUT_READ_BYTES];
     loop {
         match reader.read(&mut buffer) {
@@ -1142,7 +1151,7 @@ fn deliver_output(feed: &Weak<Feed>, stream: OutputStream, bytes: &[u8], filter:
 /// [`read_loop`] for the framed scripted shell: one whole frame per output, of any length (a real PTY's output never comes here). A
 /// broken frame is the stand-in's error, written to stderr; the output ends there.
 #[cfg(feature = "scripted-shell")]
-fn frame_loop(mut frames: crate::scripted::Frames, stream: OutputStream, feed: Weak<Feed>, mut filter: Option<Box<dyn OutputFilter>>, _reading: Reading) {
+fn frame_loop(_reading: Reading, mut frames: crate::scripted::Frames, stream: OutputStream, feed: Weak<Feed>, mut filter: Option<Box<dyn OutputFilter>>) {
     loop {
         match frames.next_frame() {
             Ok(Some(frame)) => deliver_output(&feed, stream, &frame, &mut filter),
@@ -1485,9 +1494,9 @@ fn start_readers(
         thread::Builder::new().name("io-pty-read".to_owned()).spawn(move || {
             #[cfg(feature = "scripted-shell")]
             if scripted {
-                return frame_loop(crate::scripted::Frames::new(reader), stream, feed, filter, reading);
+                return frame_loop(reading, crate::scripted::Frames::new(reader), stream, feed, filter);
             }
-            read_loop(reader, stream, feed, filter, reading)
+            read_loop(reading, reader, stream, feed, filter)
         })?;
     }
     Ok(())
@@ -1544,6 +1553,7 @@ impl LocalProcessManager {
     /// From here what a tool's command that ended by itself left running goes on after this process, however this process ends;
     /// until then it stays this manager's, to be watched and killed. What runs from one of `own`, the folders of this program's
     /// installation and runtimes, still ends in [`Self::shutdown`], and so does everything of a command that runs or was killed.
+    /// The output it inherited is read on after a [`Self::shutdown`] only ([`crate::left`]).
     /// Without this call all of it ends with this process.
     pub fn keep_leftovers(&self, own: Vec<std::path::PathBuf>) {
         let _ = self.inner.leftovers.set(Arc::new(OwnFolders(own)));
@@ -1578,25 +1588,29 @@ impl LocalProcessManager {
             {
                 let table = inner.table();
                 if table.pending == 0 {
-                    let owned = table.owned.iter().map(|owned| (owned.proc.upgrade(), Arc::clone(&owned.containment), owned.done.clone())).collect();
+                    let owned = table
+                        .owned
+                        .iter()
+                        .map(|owned| (owned.proc.upgrade(), Arc::clone(&owned.containment), owned.done.clone(), owned.taps.clone()))
+                        .collect();
                     break (owned, table.incomplete_coverage);
                 }
             }
             settled.await;
         };
 
-        for (proc, _, _) in &owned {
+        for (proc, _, _, _) in &owned {
             if let Some(proc) = proc {
                 proc.request_shutdown();
             }
         }
         let mut waits = tokio::task::JoinSet::new();
-        for (_proc, containment, mut done) in owned {
+        for (_proc, containment, mut done, taps) in owned {
             let own = inner.leftovers.get().filter(|_| containment.is_left()).cloned();
             waits.spawn(async move {
                 if let Some(own) = own {
                     // Its root has ended. What it left may hold its output open, which nothing waits for now.
-                    let outcome = Arc::clone(&containment).end_own(own).await;
+                    let outcome = Arc::clone(&containment).end_own(own, taps).await;
                     return (outcome, containment, false);
                 }
                 containment.shutdown_descendants().await;

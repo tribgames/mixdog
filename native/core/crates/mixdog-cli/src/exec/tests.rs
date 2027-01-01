@@ -9,6 +9,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -301,6 +302,9 @@ struct FakeLauncher {
     hold_close: Mutex<Option<CloseHold>>,
     /// The session's close publishes the run's signal here as it returns, without waiting for the run to read it.
     signal_on_close: Mutex<Option<oneshot::Sender<()>>>,
+    /// The run's sweep never ends, held by `stalled`.
+    stall_sweep: bool,
+    stalled: Mutex<Option<oneshot::Sender<()>>>,
 }
 
 impl FakeLauncher {
@@ -320,6 +324,8 @@ impl FakeLauncher {
             composes_after_stop: false,
             hold_close: Mutex::default(),
             signal_on_close: Mutex::default(),
+            stall_sweep: false,
+            stalled: Mutex::default(),
         }
     }
 
@@ -357,6 +363,9 @@ impl CoreLauncher for FakeLauncher {
             env: boundary.env.clone(),
             credential: boundary.credential.as_ref().map(|binding| binding.path.clone()),
         });
+        if self.stall_sweep {
+            *self.stalled.lock().unwrap() = Some(boundary.stall_sweep());
+        }
         let held = self.hold_launch.lock().unwrap().take();
         if let Some(launching) = held {
             let _ = launching.send(());
@@ -426,6 +435,10 @@ fn never() -> Signal {
 
 async fn run_with(opts: ExecOptions, launcher: &FakeLauncher, dir: &Path, signal: Signal) -> (i32, Arc<Out>) {
     let sink = Arc::new(Out::default());
+    (run_into(sink.clone(), opts, launcher, dir, signal).await, sink)
+}
+
+async fn run_into(sink: Arc<dyn Sink>, opts: ExecOptions, launcher: &FakeLauncher, dir: &Path, signal: Signal) -> i32 {
     let host = Host {
         launcher,
         credentials: &Creds,
@@ -433,13 +446,12 @@ async fn run_with(opts: ExecOptions, launcher: &FakeLauncher, dir: &Path, signal
         host_data_dir: dir.join("host-data"),
         agents_dir: dir.join("agents"),
         temp_dir: dir.join("tmp"),
-        sink: sink.clone(),
+        sink,
         now: fixed_clock(),
     };
     std::fs::create_dir_all(dir.join("tmp")).unwrap();
     std::fs::create_dir_all(dir.join("host-data")).unwrap();
-    let code = run_exec(opts, host, signal).await;
-    (code, sink)
+    run_exec(opts, host, signal).await
 }
 
 fn leftover_roots(dir: &Path) -> usize {
@@ -641,6 +653,34 @@ async fn an_answered_run_leaves_its_unawaited_commands_and_only_their_folder() {
     }
 }
 
+/// A leftover root that is never done being removed holds neither the result line nor, for longer than the sweep's wait, the exit.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_sweep_holds_the_exit_for_its_wait_and_the_result_not_at_all() {
+    #[derive(Default)]
+    struct Timed(Mutex<Vec<(tokio::time::Instant, String)>>);
+    impl Sink for Timed {
+        fn out(&self, text: &str) {
+            self.0.lock().unwrap().push((tokio::time::Instant::now(), text.to_owned()));
+        }
+        fn err(&self, text: &str) {
+            panic!("{text}");
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut launcher = FakeLauncher::new("sess_stalled_sweep", vec![Turn::Events(vec![assistant("done"), completed()])]);
+    launcher.stall_sweep = true;
+    let mut opts = options(dir.path());
+    opts.json = true;
+    let sink = Arc::new(Timed::default());
+    assert_eq!(run_into(sink.clone(), opts, &launcher, dir.path(), never()).await, 0);
+
+    let (said, last) = sink.0.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&last).unwrap()["type"], "result");
+    let waited = said.elapsed();
+    let wait = super::boundary::SWEEP_WAIT;
+    assert!((wait..wait + Duration::from_millis(100)).contains(&waited), "{waited:?}");
+}
+
 /// A run removes the roots of earlier runs once nothing recorded in them runs, and touches no other folder.
 #[test]
 fn a_root_is_swept_once_nothing_that_uses_it_runs() {
@@ -660,9 +700,43 @@ fn a_root_is_swept_once_nothing_that_uses_it_runs() {
     let unused = root("mixdog-headless-pristine-unused", Some(earlier.clone()));
     let unknown = root("mixdog-headless-pristine-unknown", None);
     let other = root("other", Some(earlier));
-    super::boundary::sweep(temp.path());
-    assert_eq!([used, unused, unknown, other].map(|root| root.exists()), [true, false, true, true]);
-    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 3, "the sweep leaves no folder of its own");
+    // Without a record the name tells: a sweep cut short, or a root a late write made again.
+    let maker = super::boundary::maker().unwrap();
+    let cut_short = root(&format!("mixdog-headless-pristine-{}-1-aB3", maker.rsplit_once('-').unwrap().0), None);
+    let being_made = root(&format!("mixdog-headless-pristine-{maker}-aB3"), None);
+
+    super::boundary::sweep(temp.path(), &AtomicBool::new(true));
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 6, "a stopped sweep removes nothing");
+    super::boundary::sweep(temp.path(), &AtomicBool::new(false));
+    assert_eq!([used, unused, unknown, other, cut_short, being_made].map(|root| root.exists()), [true, false, true, true, false, true]);
+    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 4, "the sweep leaves no folder of its own");
+}
+
+/// Another container's pids say nothing here: its roots stay, by their record and by their name, as does one whose namespace
+/// could not be read.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sweep_keeps_the_roots_of_another_pid_namespace() {
+    use std::os::unix::fs::MetadataExt;
+    let temp = tempfile::tempdir().unwrap();
+    let own = std::fs::metadata("/proc/self/ns/pid").unwrap().ino();
+    let ended = format!("{} 1\n", std::process::id());
+    let root = |name: String, users: Option<String>| {
+        let root = temp.path().join(format!("mixdog-headless-pristine-{name}"));
+        std::fs::create_dir(&root).unwrap();
+        if let Some(users) = users {
+            std::fs::write(root.join("users"), users).unwrap();
+        }
+        root
+    };
+    let roots = [
+        root("recorded".into(), Some(format!("pidns {}\n{ended}", own + 1))),
+        root(format!("{}-{}-1-aB3", own + 1, std::process::id()), None),
+        root("unread".into(), Some(format!("pidns \n{ended}"))),
+        root("own".into(), Some(format!("pidns {own}\n{ended}"))),
+    ];
+    super::boundary::sweep(temp.path(), &AtomicBool::new(false));
+    assert_eq!(roots.map(|root| root.exists()), [true, true, true, false]);
 }
 
 /// A record that is not whole keeps its root, and neither a link in place of a root nor one in place of the record is followed.
@@ -710,7 +784,7 @@ fn a_sweep_keeps_what_it_cannot_judge_and_follows_no_link() {
     assert!(std::process::Command::new("cmd").args(["/d", "/c", "mklink", "/J"]).arg(&link).arg(&target).output().unwrap().status.success());
     kept.push(link);
 
-    super::boundary::sweep(temp.path());
+    super::boundary::sweep(temp.path(), &AtomicBool::new(false));
     assert!(!gone.exists());
     for root in kept {
         assert!(root.symlink_metadata().is_ok(), "{}", root.display());

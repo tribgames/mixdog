@@ -265,7 +265,7 @@ impl SessionActor {
                     run.input.send_replace(InputState::Durable);
                 }
             }
-            Effect::ItemAck(tx) | Effect::MarkAck(tx) => {
+            Effect::ItemAck(tx) | Effect::DraftAck(tx) | Effect::MarkAck(tx) => {
                 let _ = tx.send(Ok(()));
             }
             // A stop that came while the request was being saved closes it: its card is never shown.
@@ -308,7 +308,7 @@ impl SessionActor {
             Effect::Draft(write, ack) => self.draft_push(write, ack),
             Effect::ChainUndo { .. } => {}
             Effect::RunCompacted(compacted) => {
-                let super::super::outbox::RunCompacted { turn, last, input, before, own_pass, ack } = *compacted;
+                let super::super::outbox::RunCompacted { turn, last, input, before, own_pass, ack, .. } = *compacted;
                 if let Some(run) = self.run.as_mut().filter(|run| run.turn == turn) {
                     // The turn's end is recorded on the row as the compaction left it, and acknowledges what the input still tells.
                     if let Some((iid, body)) = last

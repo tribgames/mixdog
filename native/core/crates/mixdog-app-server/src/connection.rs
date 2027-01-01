@@ -91,6 +91,8 @@ pub(crate) struct Connection {
     /// Set once the initialize response is queued. The session is latched earlier, so this
     /// is what keeps a server request from overtaking the response on the control lane.
     handshake_done: AtomicBool,
+    /// It is being handed the server requests that waited for it ([`crate::Outgoing`]); held while one is published to it.
+    pub(crate) catching_up: Mutex<bool>,
     subs: Mutex<Option<HashMap<FeedId, Sub>>>,
     next_sub: AtomicU64,
     host: Mutex<HostState>,
@@ -144,6 +146,7 @@ impl Connection {
             browser_dialog_order: Default::default(),
             session: OnceLock::new(),
             handshake_done: AtomicBool::new(false),
+            catching_up: Mutex::new(false),
             subs: Mutex::new(Some(HashMap::new())),
             next_sub: AtomicU64::new(1),
             host: Mutex::new(HostState { pending: Some(HashMap::new()) }),

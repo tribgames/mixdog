@@ -325,7 +325,12 @@ impl OrderedReserve {
     }
 
     fn try_take(self: &Arc<Self>, bytes: usize) -> Option<Reservation> {
-        let (total, any_head) = (self.total, self.admits_any_head);
+        self.try_take_within(self.total, bytes)
+    }
+
+    /// [`Self::try_take`] that leaves what is above `total` to others.
+    fn try_take_within(self: &Arc<Self>, total: usize, bytes: usize) -> Option<Reservation> {
+        let any_head = self.admits_any_head;
         self.used.try_update(Ordering::AcqRel, Ordering::Acquire, |used| (used + bytes <= total || (any_head && used == 0)).then_some(used + bytes)).ok()?;
         let budget: Arc<dyn ByteBudget> = self.clone();
         Some(Reservation::new(bytes, budget))
@@ -1352,13 +1357,13 @@ impl Shared {
         true
     }
 
-    /// Queues `frame` when the control reserve takes it; `None` when it has no room for it now.
-    fn try_queue_control(&self, frame: &Bytes, release: Option<SubscriptionId>) -> Option<Result<(), SinkClosed>> {
+    /// Queues `frame` when the control reserve takes it within `room`; `None` when it has no room for it now.
+    fn try_queue_control(&self, frame: &Bytes, release: Option<SubscriptionId>, room: usize) -> Option<Result<(), SinkClosed>> {
         let mut state = self.lock();
         if state.closing.is_some() {
             return Some(Err(SinkClosed));
         }
-        let hold = self.reserve.try_take(frame.len())?;
+        let hold = self.reserve.try_take_within(room, frame.len())?;
         let number = state.number();
         state.control.push_back(Queued { number, frame: frame.clone(), release, hold });
         state.after_control = number + 1;
@@ -1368,7 +1373,7 @@ impl Shared {
     }
 
     fn queue_control(&self, frame: Bytes, release: Option<SubscriptionId>) -> Result<(), SinkClosed> {
-        if let Some(queued) = self.try_queue_control(&frame, release) {
+        if let Some(queued) = self.try_queue_control(&frame, release, self.reserve.total) {
             return queued;
         }
         self.slow_consumer(&format!(
@@ -1383,8 +1388,13 @@ impl Shared {
     /// [`Self::queue_control`] that waits for the reserve's room instead of closing; ends with the connection. The answers
     /// waiting hold at most `queueBytes` between them: a peer that keeps asking and reads nothing is a slow consumer once
     /// they would hold more, whatever it sends meanwhile.
+    ///
+    /// A server request sent this way is one of those that waited for the client to connect: they follow each other within half
+    /// of the reserve (one that is larger, alone), so the answers to what the client asks as it connects, which may not wait,
+    /// find room beside them.
     async fn queue_answer(self: Arc<Self>, frame: Bytes) -> Result<(), SinkClosed> {
-        if let Some(queued) = self.try_queue_control(&frame, None) {
+        let room = if crate::append_batch::method_of(&frame).is_some() { self.reserve.total / 2 } else { self.reserve.total };
+        if let Some(queued) = self.try_queue_control(&frame, None, room) {
             return queued;
         }
         let Some(_waiting) = self.answers_waiting.try_take(frame.len()) else {
@@ -1401,7 +1411,7 @@ impl Shared {
             let returned = self.reserve.returned.notified();
             tokio::pin!(returned);
             returned.as_mut().enable();
-            if let Some(queued) = self.try_queue_control(&frame, None) {
+            if let Some(queued) = self.try_queue_control(&frame, None, room) {
                 return queued;
             }
             tokio::select! {

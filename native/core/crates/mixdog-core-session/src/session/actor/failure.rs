@@ -21,6 +21,7 @@ fn repair_refused(refused: RepairRefused) -> CoreError {
 
 impl SessionActor {
     pub(super) fn fail_entry(&mut self, entry: Entry, error: &CoreError) {
+        let stored = entry.stored();
         // A row that will never be written: its result stays with the draft.
         self.draft_results.remove(&entry.id);
         #[cfg(any(test, feature = "test-support"))]
@@ -69,7 +70,7 @@ impl SessionActor {
                         run.cancel.abort_default();
                     }
                 }
-                Effect::ItemAck(tx) | Effect::MarkAck(tx) => {
+                Effect::ItemAck(tx) | Effect::DraftAck(tx) | Effect::MarkAck(tx) => {
                     let _ = tx.send(Err(RunError::NotApplied));
                 }
                 Effect::PublishApproval { aid, .. } => self.book.forget(aid),
@@ -89,8 +90,9 @@ impl SessionActor {
                 // The draft is what recovers the run when its records do not land: it is written still.
                 Effect::Draft(write, ack) => self.draft_push(write, ack),
                 Effect::ChainUndo { before, after } => self.cell.turn_chain.undo(before, &after),
+                // The log holds a stored one whatever takes its entry away.
                 Effect::RunCompacted(compacted) => {
-                    let _ = compacted.ack.send(Err(RunError::NotApplied));
+                    let _ = compacted.ack.send(if stored { Ok(()) } else { Err(RunError::NotApplied) });
                 }
                 // The row was withdrawn with its unit: it is written when it is delivered again.
                 Effect::Transcribe { .. } => {}
@@ -105,12 +107,21 @@ impl SessionActor {
     /// later record, with the next record or turn. A turn that waited for it is refused.
     /// The units retained on a write rolled back cleanly (`retain`: a room post, an import) are kept in their place,
     /// unreleased: their requests hear the failure now and they go with the next write. A unit is failed or held whole.
-    pub(super) fn hold_failed(&mut self, error: &CoreError, cause: Arc<str>, retain: bool) {
+    /// `attempted`: the entries the failed write carried. A run's compaction is answered by the write that carried it alone: one
+    /// behind a write of unknown outcome goes with the next, once; any other not stored is refused, and never written.
+    pub(super) fn hold_failed(&mut self, error: &CoreError, cause: Arc<str>, retain: bool, attempted: &[u64]) {
         for (_, tx) in self.writes_landed.drain(..) {
             let _ = tx.send(Err(RunError::NotApplied));
         }
         self.generation += 1;
         self.save_failure = cause;
+        // What only the lane's room kept back meets the failure as what was handed on does: nothing else would wake it.
+        if std::mem::take(&mut self.short_of_room) {
+            self.outbox.handoff(usize::MAX, true);
+            self.retry_due = false;
+        }
+        let compactions = if retain { Vec::new() } else { self.outbox.compactions_outside(attempted) };
+        let waits: std::collections::HashSet<u64> = compactions.into_iter().filter(|id| self.outbox.compaction_waits(*id)).collect();
         let retained: std::collections::HashSet<u64> = if retain { self.outbox.handed_retained().into_iter().collect() } else { Default::default() };
         for id in &retained {
             self.outbox.keep(*id);
@@ -141,7 +152,7 @@ impl SessionActor {
                 self.outbox.get(**id).is_some_and(|entry| {
                     !entry.held
                         && (answers_a_client(entry)
-                            || (retain && entry.effects.iter().any(|effect| matches!(effect, Effect::RunCompacted(_))))
+                            || ((retain || !attempted.contains(*id)) && entry.effects.iter().any(|effect| matches!(effect, Effect::RunCompacted(_))))
                             || entry.effects.iter().any(|effect| matches!(effect, Effect::InputDurable))
                             || matches!(&entry.change, Change::Record { record, .. } if matches!(&**record, Record::Item(row) if row.turn.as_ref().is_some_and(|turn| refused.iter().any(|rid| rid == turn.as_str())))))
                 })
@@ -178,8 +189,13 @@ impl SessionActor {
         // A close's mark or a toast waiting behind the failed barrier was part of the save that threw in Node (`closeSession`
         // answers `false`, the notice posting rejects): its caller hears the failure. So does a run waiting for its compaction.
         for id in self.outbox.waiting(|effect| matches!(effect, Effect::MarkAck(_) | Effect::AfterPublish(_) | Effect::RunCompacted(_))) {
-            self.fail_unit(id, error);
+            if !waits.contains(&id) {
+                self.fail_unit(id, error);
+            }
         }
+        // A record encoded already and not handed on goes with what is held: its encoding, which hands the held ones, is past.
+        // One behind a record still encoding or a draft step goes once that is done.
+        self.retry_due |= self.outbox.encoded_behind_held();
         self.rebuild_projected();
         self.loop_as_stored();
         if !notes.is_empty() || header_moved {

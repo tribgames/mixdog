@@ -2,27 +2,38 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 use bytes::Bytes;
+use mixdog_core_api::ConnectionSink;
 use mixdog_core_api::FeedSource;
+use mixdog_core_api::Lane;
 use mixdog_core_api::Reply;
 use mixdog_core_api::ServerRequestSink;
 use mixdog_core_api::Subscribe;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::ids::ConnectionId;
+use mixdog_core_api::ids::FeedId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::ids::ServerRequestId;
+use mixdog_core_api::ids::SubscriptionId;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_api::ids::TurnId;
 use mixdog_core_api::mock::ControlCall;
+use mixdog_core_api::mock::MockConnection;
+use mixdog_core_api::mock::MockLimits;
 use mixdog_core_api::mock::MockThread;
 use mixdog_core_api::server_request::PendingServerRequest;
+use mixdog_core_api::sink::LaneRecovery;
+use mixdog_core_api::sink::LaneRelease;
+use mixdog_core_api::sink::SinkClosed;
 use mixdog_core_api::thread::Decision;
 use mixdog_protocol::ApprovalRemember;
 use mixdog_protocol::ApprovalResolution;
 use mixdog_protocol::ConnectionKind;
 use serde_json::Value;
 use serde_json::json;
+use tokio::sync::Semaphore;
 
 use super::Client;
 use super::Rig;
@@ -31,6 +42,7 @@ use super::Wire;
 use super::actor::ActorThread;
 use super::actor::ApprovalActor;
 use super::settle;
+use crate::connection::Sub;
 
 fn thread(rig: &Rig, id: &str) -> Arc<MockThread> {
     let thread = rig.core.mock.directory().insert(ThreadId::from(id));
@@ -452,6 +464,100 @@ async fn concurrent_publishes_never_overtake_an_initialize_response() {
         let delivered: HashSet<&str> = ids(&frames[1..]).into_iter().collect();
         assert_eq!(frames.len() - 1, REQUESTS, "every request once");
         assert_eq!(delivered.len(), REQUESTS, "no request twice");
+    }
+}
+
+/// A writer that takes one waiting request per permit, and runs `dropped` once as a waiting send is given up.
+struct Paced {
+    wire: Arc<MockConnection>,
+    permits: Arc<Semaphore>,
+    dropped: Arc<Mutex<Option<super::Hook>>>,
+}
+
+struct OnDrop(Arc<Mutex<Option<super::Hook>>>);
+
+impl Drop for OnDrop {
+    fn drop(&mut self) {
+        let hook = self.0.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+    }
+}
+
+impl ConnectionSink for Paced {
+    fn id(&self) -> ConnectionId {
+        self.wire.id()
+    }
+
+    fn send_control(&self, frame: Bytes) -> Result<(), SinkClosed> {
+        self.wire.send_control(frame)
+    }
+
+    fn send_answer(&self, frame: Bytes) -> std::pin::Pin<Box<dyn Future<Output = Result<(), SinkClosed>> + Send>> {
+        let (wire, permits, dropped) = (self.wire.clone(), self.permits.clone(), OnDrop(self.dropped.clone()));
+        Box::pin(async move {
+            let _dropped = dropped;
+            permits.acquire().await.unwrap().forget();
+            wire.send_control(frame)
+        })
+    }
+
+    fn send_control_release(&self, frame: Bytes, release: LaneRelease) -> Result<(), SinkClosed> {
+        self.wire.send_control_release(frame, release)
+    }
+
+    fn open_lane(&self, sub: SubscriptionId, recovery: Arc<dyn LaneRecovery>) -> Result<(Arc<dyn Lane>, LaneRelease), SinkClosed> {
+        self.wire.open_lane(sub, recovery)
+    }
+}
+
+/// A second attach replaces the subscription while `ap2` waits for room, so for a moment the connection is not eligible: `ap2`'s
+/// turn comes in that moment, which ends before `ap3`'s turn or only after the catching up ended. Either way `ap2` stays first.
+#[tokio::test(start_paused = true)]
+async fn a_subscription_replaced_while_requests_wait_for_room_keeps_their_order() {
+    for ends_before_the_next_turn in [true, false] {
+        let rig = Rig::new();
+        let _thread = thread(&rig, "t1");
+        for (n, id) in ["ap1", "ap2", "ap3"].into_iter().enumerate() {
+            rig.outgoing.publish(pending(id, "t1", "t1", n as u64));
+        }
+        let wire = Arc::new(MockConnection::new(ConnectionId(1), MockLimits::default()));
+        let (permits, dropped) = (Arc::new(Semaphore::new(1)), Arc::new(Mutex::new(None)));
+        rig.origins.lock().unwrap().insert(ConnectionId(1), mixdog_protocol::Origin::Local);
+        let handle = rig.server.open(ConnectionId(1), Arc::new(Paced { wire: wire.clone(), permits: permits.clone(), dropped: dropped.clone() }));
+        let client = Client { handle, wire };
+        client.initialize(VERSION, json!({}));
+        watch(&client, 1, "t1").await;
+        settle().await;
+
+        // The second attach, step by step as `finish_subscribe` takes them.
+        let conn = rig.outgoing.connection(ConnectionId(1)).unwrap();
+        let feed = FeedId::from("t1");
+        let source = conn.live_feed(&feed).unwrap();
+        let sub = conn.next_subscription_id();
+        let _ = conn.register_subscription(feed.clone(), Sub { id: sub.clone(), feed: source, live: false });
+        let attached = {
+            let conn = conn.clone();
+            move || conn.send_attach_response(&feed, &sub, || Ok::<(), SinkClosed>(())).unwrap()
+        };
+        if ends_before_the_next_turn {
+            *dropped.lock().unwrap() = Some(Box::new(attached));
+            permits.add_permits(10);
+            settle().await;
+        } else {
+            permits.add_permits(10);
+            settle().await;
+            assert!(!*conn.catching_up.lock().unwrap(), "nothing runs on while the connection is not eligible");
+            attached();
+        }
+        rig.outgoing.redeliver(&conn);
+        settle().await;
+
+        // `watch` may have read the first along with the attach response.
+        let frames = control(client.drain());
+        let order: Vec<&str> = ids(&frames).into_iter().filter(|id| *id != "ap1").collect();
+        assert_eq!(order, ["ap2", "ap3"], "ends before the next turn: {ends_before_the_next_turn}");
     }
 }
 

@@ -493,6 +493,8 @@ pub struct MemStore {
     /// The next batch holding a record the predicate takes tells `.1` it arrived, then waits for `.2` before it becomes durable;
     /// the session's actor steps meanwhile ([`MemStore::hold_record`]).
     pub record_gate: RecordGate,
+    /// The next read of a page of the transcript tells `.0` it arrived, then waits for `.1`.
+    pub page_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     /// Wakes after every batch lands in a log (or a log is created): the event a test waits on for a record to be durable.
     pub committed: Arc<tokio::sync::Notify>,
     /// Each run's draft file, by thread and run: its bodies in order.
@@ -799,6 +801,17 @@ impl SessionLog for MemLog {
 }
 
 impl ThreadStore for MemStore {
+    fn page_ready(&self, _id: &ThreadId) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
+        let gate = lock(&self.page_gate).take();
+        Box::pin(async move {
+            if let Some((arrived, go)) = gate {
+                arrived.notify_one();
+                go.notified().await;
+            }
+            Ok(())
+        })
+    }
+
     fn read_head(&self, _lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<HeadRead, CoreError> {
         self.head_reads.fetch_add(1, Ordering::SeqCst);
         let records = self.records(id);

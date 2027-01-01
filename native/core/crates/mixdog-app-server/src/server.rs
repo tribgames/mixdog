@@ -1127,7 +1127,7 @@ impl Shared {
 
     /// Writes the outcome of a request; whether its answer, a result or an error, entered the connection's outgoing queue.
     /// The slot of the request is already free.
-    fn finish(&self, conn: &Connection, id: &RequestId, outcome: Result<Reply, CoreError>) -> bool {
+    fn finish(&self, conn: &Arc<Connection>, id: &RequestId, outcome: Result<Reply, CoreError>) -> bool {
         match outcome {
             Ok(Reply::Value(result)) => conn.sink.send_control(response_frame(id, &result)).is_ok(),
             Ok(Reply::Subscribe(sub)) => self.finish_subscribe(conn, id, sub),
@@ -1136,7 +1136,7 @@ impl Shared {
     }
 
     /// [`finish`](Self::finish) of a subscribing reply.
-    fn finish_subscribe(&self, conn: &Connection, id: &RequestId, sub: Subscribe) -> bool {
+    fn finish_subscribe(&self, conn: &Arc<Connection>, id: &RequestId, sub: Subscribe) -> bool {
         let Subscribe { result, feed, window, resume_from } = sub;
         let Value::Object(result) = result else {
             let error = internal("subscribing reply without an object result");

@@ -35,9 +35,9 @@ use tokio_tungstenite::tungstenite::http::StatusCode;
 const TOKEN: &str = "discovery-token";
 const REQUEST: &str = r#"{"id":1,"method":"initialize","params":{}}"#;
 
-type Client = WebSocketStream<TcpStream>;
+pub(crate) type Client = WebSocketStream<TcpStream>;
 
-async fn listen(limits: Limits) -> (ConnectionHub, WebSocketListener) {
+pub(crate) async fn listen(limits: Limits) -> (ConnectionHub, WebSocketListener) {
     listen_as(limits, ListenerOrigin::Loopback).await
 }
 
@@ -48,7 +48,7 @@ async fn listen_as(limits: Limits, origin: ListenerOrigin) -> (ConnectionHub, We
     (hub, listener)
 }
 
-struct Dial<'a> {
+pub(crate) struct Dial<'a> {
     path: &'a str,
     token: Option<&'a str>,
     origin: Option<&'a str>,
@@ -77,7 +77,7 @@ async fn dial(addr: SocketAddr, dial: Dial<'_>) -> Result<Client, WsError> {
     tokio_tungstenite::client_async(request, tcp).await.map(|(client, _)| client)
 }
 
-async fn connected(listener: &mut WebSocketListener, dial_with: Dial<'_>) -> (Client, AcceptedConnection) {
+pub(crate) async fn connected(listener: &mut WebSocketListener, dial_with: Dial<'_>) -> (Client, AcceptedConnection) {
     let client = dial(listener.local_addr(), dial_with).await.unwrap();
     let server = listener.accept().await.expect("listener open");
     (client, server)
@@ -215,15 +215,24 @@ fn phone_only_calls() -> [(&'static str, serde_json::Value); 7] {
 }
 
 fn phone_only_server(origins: ConnectionHub) -> mixdog_app_server::AppServer {
-    use mixdog_app_protocol::v1::{CapabilityState, ServerCapabilities};
-    use mixdog_app_server::{AppServer, Outgoing, ServerConfig, VersionOrder};
     use mixdog_core_api::mock::{MockCore, MockLimits};
 
-    let available = || CapabilityState::Available;
     let methods: &'static [&'static str] = Box::leak(phone_only_calls().map(|(method, _)| method).to_vec().into_boxed_slice());
+    server_over(origins, Arc::new(MockCore::new(methods, MockLimits::default())), mixdog_app_server::Outgoing::new())
+}
+
+pub(crate) fn server_over(
+    origins: ConnectionHub,
+    core: Arc<mixdog_core_api::mock::MockCore>,
+    outgoing: Arc<mixdog_app_server::Outgoing>,
+) -> mixdog_app_server::AppServer {
+    use mixdog_app_protocol::v1::{CapabilityState, ServerCapabilities};
+    use mixdog_app_server::{AppServer, ServerConfig, VersionOrder};
+
+    let available = || CapabilityState::Available;
     AppServer::new(
-        Arc::new(MockCore::new(methods, MockLimits::default())),
-        Outgoing::new(),
+        core,
+        outgoing,
         Arc::new(move |id| origins.origin_of(id)),
         ServerConfig {
             user_agent: "mixdog-test".to_owned(),
@@ -250,14 +259,10 @@ fn phone_only_server(origins: ConnectionHub) -> mixdog_app_server::AppServer {
     .unwrap()
 }
 
-/// `method` sent over a connection to a listener of `origin` (dialled with the relay `peers` header) on the real server
-/// over the mock core, which echoes what it is served; the answer to it.
-async fn answer_to(origin: ListenerOrigin, peers: &[&str], method: &'static str, params: &serde_json::Value) -> serde_json::Value {
+/// Drives `accepted` on `server` until it ends.
+pub(crate) fn serve(server: &mixdog_app_server::AppServer, accepted: AcceptedConnection) {
     use mixdog_app_server::Inbound;
 
-    let (hub, mut listener) = listen_as(Limits::default(), origin).await;
-    let server = phone_only_server(hub);
-    let (mut client, accepted) = connected(&mut listener, Dial { peers, ..Dial::default() }).await;
     let AcceptedConnection { id, mut inbound, sink, .. } = accepted;
     let handle = server.open(id, Arc::new(sink.clone()));
     tokio::spawn(async move {
@@ -272,6 +277,15 @@ async fn answer_to(origin: ListenerOrigin, peers: &[&str], method: &'static str,
             }
         }
     });
+}
+
+/// `method` sent over a connection to a listener of `origin` (dialled with the relay `peers` header) on the real server
+/// over the mock core, which echoes what it is served; the answer to it.
+async fn answer_to(origin: ListenerOrigin, peers: &[&str], method: &'static str, params: &serde_json::Value) -> serde_json::Value {
+    let (hub, mut listener) = listen_as(Limits::default(), origin).await;
+    let server = phone_only_server(hub);
+    let (mut client, accepted) = connected(&mut listener, Dial { peers, ..Dial::default() }).await;
+    serve(&server, accepted);
 
     let initialize = serde_json::json!({
         "id": 0, "method": "initialize",

@@ -25,7 +25,7 @@ use serde_json::json;
 
 /// Set for [`serves_if_asked`], the server the exec's model starts: the file it writes its port to.
 const SERVER: &str = "LEFT_RUNNING_SERVER_PORT_FILE";
-/// How long anything this test waits for may take on a loaded machine; the run the server held once lasted an hour.
+/// How long anything this test waits for may take on a loaded machine.
 const LIMIT: Duration = Duration::from_secs(50);
 /// More than any pipe holds: a server that wrote this much is being read.
 const PAST_ANY_PIPE: u64 = 4 * 1024 * 1024;
@@ -342,16 +342,21 @@ fn a_server_left_running_answers_and_writes_on_after_the_exec_has_exited() {
     let (_second, program) = install();
     let just_answer = || {
         let output = exec(&program, JUST_ANSWER).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{said}");
+        said
     };
     just_answer();
     assert_eq!(files(root), left, "another exec leaves the folder of a server that runs");
     ask(server.0, "how much").expect("the server runs still");
     drop(server);
     // The readers end once their pipes have closed, a moment after the server.
+    let mut said = String::new();
     wait_until("an exec removes the folder once the server ended", || {
-        just_answer();
+        said = just_answer();
         !root.exists()
     });
+    let found: Vec<PathBuf> = std::fs::read_dir(&tmp).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert!(found.is_empty(), "the exec that removed the folder left {found:?}, with the files {:?}; it said {said:?}", files(&tmp));
     drop(first);
 }

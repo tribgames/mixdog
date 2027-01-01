@@ -2017,6 +2017,8 @@ pub(crate) struct SessionActor {
     outbox: Outbox,
     /// Records released unsaved (a failed barrier) are handed again with the next records (`retry_due`).
     retry_due: bool,
+    /// The last handoff left units behind for want of room in the durability lane: the next goes once there is some.
+    short_of_room: bool,
     /// The callers of the repair under way ([`Ctl::Repair`]); empty while none is.
     repairs: Vec<Waiter>,
     /// The checks of a damaged context started so far: only the newest one's answer counts.
@@ -2526,6 +2528,11 @@ async fn resumed_tools_settled(gate: Option<&super::handle::ResumedToolsGate>) {
     }
 }
 
+/// The durability lane has room for one unit, or is gone.
+async fn lane_room(lane: &mpsc::Sender<ToDurability>) {
+    let _ = lane.reserve().await;
+}
+
 /// A delete's go for its mark; an error when the delete dropped it.
 async fn mark_go(mark: &mut Option<oneshot::Receiver<serde_json::Map<String, Value>>>) -> Result<serde_json::Map<String, Value>, oneshot::error::RecvError> {
     match mark {
@@ -2637,6 +2644,7 @@ impl SessionActor {
             projected: state.clone(),
             acked: state,
             retry_due: false,
+            short_of_room: false,
             repairs: Vec::new(),
             context_checks: 0,
             writes_landed: Vec::new(),
@@ -2883,6 +2891,7 @@ impl SessionActor {
                 go = mark_go(&mut self.delete_mark), if marking => { self.stepping(); self.mark_deleted(go.ok()) }
                 Some(msg) = self.ch.dur_rx.recv() => { self.stepping(); self.on_durability(msg) }
                 Some(done) = self.jobs_rx.recv() => { self.stepping(); self.on_job(done) }
+                () = lane_room(&self.ch.dur_tx), if self.short_of_room => self.stepping(),
                 // The core's hold moved while a queue drain waits on it: the pump below drains once it is open (a release, a
                 // cancelled drain).
                 Ok(()) = self.start_hold.changed(), if self.drain_held => self.stepping(),
@@ -3703,6 +3712,9 @@ impl SessionActor {
                     let _ = ack.send(Ok(()));
                 }
                 self.draft_pump();
+                if !self.draft_fenced() {
+                    self.retry_due |= self.outbox.encoded_behind_held();
+                }
             }
             JobDone::DraftRetryDue => self.draft_retry(),
             JobDone::DraftEnded(rid) => {
@@ -3946,14 +3958,15 @@ impl SessionActor {
                     *display = Display::Shared(shown);
                 }
                 self.outbox.encoded(id, encoded, stored, unit);
-                if self.outbox.has_unsaved() || self.outbox.awaits_retry() {
-                    self.retry_due = true;
-                }
             }
             Err(error) => {
                 self.fail_unit(id, &error);
                 self.rebuild_projected();
             }
+        }
+        // A record that could not be encoded holds back what is behind it no more, as one that was.
+        if self.outbox.has_unsaved() || self.outbox.awaits_retry() {
+            self.retry_due = true;
         }
     }
 

@@ -131,6 +131,8 @@ pub(crate) struct RunCompacted {
     pub before: Arc<mixdog_store::schema::record::Header>,
     /// The run's own pass made it.
     pub own_pass: bool,
+    /// It went on past a write of unknown outcome that did not carry it ([`Outbox::compaction_waits`]): a second one refuses it.
+    pub retried: bool,
     pub ack: oneshot::Sender<Result<(), RunError>>,
 }
 
@@ -190,6 +192,8 @@ pub(crate) enum Effect {
     /// held), and no record after it is handed on before it ([`Outbox::handoff`]), so the draft and the log together hold a
     /// prefix of what the run produced, as when each waited for the one before. `Some`: the run's own step, told once written.
     Draft(super::turn_draft::DraftWrite, Option<oneshot::Sender<Result<(), RunError>>>),
+    /// The step of a draft write that is dropped ([`Outbox::drop_drafts`]): told where the write would have started.
+    DraftAck(oneshot::Sender<Result<(), RunError>>),
     /// The turn's hop and bot chain moved from `before` to `after` with this unit's message: a failure that withdraws the unit
     /// puts them back.
     ChainUndo {
@@ -228,6 +232,11 @@ pub(crate) struct Entry {
 }
 
 impl Entry {
+    /// Its record is in the log.
+    pub fn stored(&self) -> bool {
+        matches!(self.durable, Some(Durable { stage: Stage::Acked(_), .. }))
+    }
+
     /// A view-only copy of this entry to show: its change and the notes it holds, which it gives up.
     fn view_copy(&mut self) -> Entry {
         Entry {
@@ -423,11 +432,49 @@ impl Outbox {
         self.entries.iter().any(|entry| matches!(entry.durable, Some(Durable { stage: Stage::Held(_), .. })))
     }
 
-    /// The ids of the unreleased entries not handed to a barrier whose effects match `waits`, in order.
+    /// A retry now would hand on some record encoded and not handed on yet, with those a failed barrier left ahead of it.
+    pub fn encoded_behind_held(&self) -> bool {
+        let (end, _) = self.handable_end(usize::MAX, true);
+        let has = |stage: fn(&Stage) -> bool| self.entries.iter().take(end).any(|entry| entry.durable.as_ref().is_some_and(|durable| stage(&durable.stage)));
+        has(|stage| matches!(stage, Stage::Held(_))) && has(|stage| matches!(stage, Stage::Encoded(_)))
+    }
+
+    /// The ids of the entries that answer a run's compaction, not stored, held or in the write of `attempted`.
+    pub fn compactions_outside(&self, attempted: &[u64]) -> Vec<u64> {
+        self.entries
+            .iter()
+            .filter(|entry| !entry.held && !entry.stored() && !attempted.contains(&entry.id))
+            .filter(|entry| entry.effects.iter().any(|effect| matches!(effect, Effect::RunCompacted(_))))
+            .map(|entry| entry.id)
+            .collect()
+    }
+
+    /// The compaction entry `id` answers was in no write: its unit, handed on or not, goes with the next. `false` the second time.
+    pub fn compaction_waits(&mut self, id: u64) -> bool {
+        let first = self.get_mut(id).is_some_and(|entry| {
+            entry.effects.iter_mut().any(|effect| match effect {
+                Effect::RunCompacted(compacted) => !std::mem::replace(&mut compacted.retried, true),
+                _ => false,
+            })
+        });
+        if !first {
+            return false;
+        }
+        let unit = self.unit_of(id);
+        for durable in self.entries.iter_mut().filter_map(|entry| entry.durable.as_mut()).filter(|durable| Some(durable.unit) == unit) {
+            if let Stage::Handed(encoded) = &durable.stage {
+                durable.stage = Stage::Encoded(encoded.clone());
+            }
+        }
+        true
+    }
+
+    /// The ids of the unreleased entries neither stored nor handed to a barrier whose effects match `waits`, in order.
     pub fn waiting(&self, waits: impl Fn(&Effect) -> bool) -> Vec<u64> {
         self.entries
             .iter()
-            .filter(|entry| !entry.held && !matches!(entry.durable, Some(Durable { stage: Stage::Handed(_), .. })) && entry.effects.iter().any(&waits))
+            .filter(|entry| !entry.held && !entry.stored() && !matches!(entry.durable, Some(Durable { stage: Stage::Handed(_), .. })))
+            .filter(|entry| entry.effects.iter().any(&waits))
             .map(|entry| entry.id)
             .collect()
     }
@@ -591,7 +638,7 @@ impl Outbox {
 
     /// The next whole units in accept order, every record of each encoded, at most `room` units (one message of the
     /// durability lane each), stopping at the first unit still encoding, and at the first held record unless this is a
-    /// `retry` (a held record goes before every record after it). A unit is handed on whole, however many records it
+    /// `retry` (a held record goes before every record after it). `true`: some were left for want of room. A unit is handed on whole, however many records it
     /// holds (a whole inherited conversation), so the store writes it as one commit.
     ///
     /// The order invariant: this outbox is the one owner of every record not yet durable, and the log takes records only
@@ -602,8 +649,8 @@ impl Outbox {
     /// sequence less what was failed to its waiter, whatever fails, retries, arrives meanwhile or closes; a crash loses what
     /// was not written, never reorders it, and a close whose write fails keeps the session open with everything not written
     /// held (`SessionActor::close_undone`, the close rule).
-    pub fn handoff(&mut self, room: usize, retry: bool) -> Vec<HandedUnit> {
-        let end = self.handable_end(room, retry);
+    pub fn handoff(&mut self, room: usize, retry: bool) -> (Vec<HandedUnit>, bool) {
+        let (end, short) = self.handable_end(room, retry);
         let mut out: Vec<HandedUnit> = Vec::new();
         let mut last_unit = None;
         for entry in self.entries.iter_mut().take(end) {
@@ -623,12 +670,14 @@ impl Outbox {
             }
             out.last_mut().expect("pushed").records.push((entry.id, CommitRecord { record: durable.record.clone(), encoded }, durable.bytes));
         }
-        out
+        (out, short)
     }
 
-    /// The units that can go: the entries up to the returned index (exclusive) whose records are all encoded.
-    fn handable_end(&self, room: usize, retry: bool) -> usize {
+    /// The units that can go: the entries up to the returned index (exclusive) whose records are all encoded, and whether `room`
+    /// stopped them there.
+    fn handable_end(&self, room: usize, retry: bool) -> (usize, bool) {
         let mut end = 0;
+        let mut short = false;
         let mut units = 0;
         let mut current: Option<u64> = None;
         let mut index = 0;
@@ -658,6 +707,7 @@ impl Outbox {
                 // The unit before this one is whole.
                 end = index;
                 if units == room {
+                    short = true;
                     current = None;
                     break;
                 }
@@ -670,7 +720,7 @@ impl Outbox {
         if current.is_some() && index == self.entries.len() {
             end = index;
         }
-        end
+        (end, short)
     }
 
     pub fn acked(&mut self, id: u64, ordinal: u64) {
@@ -708,6 +758,9 @@ impl Outbox {
     /// run (the held ones before it ran theirs at the failure) settles once it is view-only or acked. Then showing: the
     /// first entry neither shown nor held is shown once it exists in its final form (view-only, or every record of its unit
     /// encoded) and no failure would withdraw it or its unit ([`withdrawn_on_failure`]).
+    ///
+    /// A unit kept unreleased ([`Self::keep`]) stops both, but not the run's draft: what a failed barrier left, kept or held,
+    /// holds no draft step back.
     pub fn pop_ready(&mut self) -> Option<Ready> {
         let front = self.entries.front()?;
         if let Some(Durable { stage: Stage::Acked(ordinal), .. }) = &front.durable {
@@ -726,6 +779,10 @@ impl Outbox {
                 return Some(if entry.shown { Ready::Settle(entry, ordinal) } else { Ready::Release(entry, ordinal) });
             }
         }
+        if let Some(index) = self.draft_behind_kept() {
+            let entry = self.entries.remove(index)?;
+            return Some(if entry.shown { Ready::Settle(entry, None) } else { Ready::Release(entry, None) });
+        }
         let index = self.entries.iter().position(|entry| !entry.held && !entry.shown)?;
         if !self.showable(index) {
             return None;
@@ -733,6 +790,15 @@ impl Outbox {
         let entry = &mut self.entries[index];
         entry.shown = true;
         Some(Ready::Show(entry.view_copy()))
+    }
+
+    /// The first draft step, when every record before it is stored or was left by a failed barrier.
+    fn draft_behind_kept(&self) -> Option<usize> {
+        let index = self.entries.iter().position(|entry| match &entry.durable {
+            None => entry.effects.iter().any(|effect| matches!(effect, Effect::Draft(..) | Effect::DraftAck(_))),
+            Some(durable) => !matches!(durable.stage, Stage::Held(_) | Stage::Acked(_)),
+        })?;
+        self.entries[index].durable.is_none().then_some(index)
     }
 
     /// The entry [`Self::pop_ready`] gives next, when it is a turn's terminal record, stored. An entry's id is never
@@ -833,7 +899,7 @@ impl Outbox {
             entry.effects = std::mem::take(&mut entry.effects)
                 .into_iter()
                 .filter_map(|effect| match effect {
-                    Effect::Draft(DraftWrite::Append { rid: run, .. } | DraftWrite::Replace { rid: run, .. }, ack) if run == rid => ack.map(Effect::ItemAck),
+                    Effect::Draft(DraftWrite::Append { rid: run, .. } | DraftWrite::Replace { rid: run, .. }, ack) if run == rid => ack.map(Effect::DraftAck),
                     effect => Some(effect),
                 })
                 .collect();
@@ -866,6 +932,90 @@ mod tests {
         let id = outbox.push(Some((record, Class::Normal)), change, Vec::new(), Vec::new());
         outbox.acked(id, ordinal);
         id
+    }
+
+    /// A record accepted in a unit of its own (`retain`: kept unreleased by a failed write), encoded unless `encoding`.
+    fn record(outbox: &mut Outbox, retain: bool, encoding: bool) -> u64 {
+        let value = serde_json::json!({ "k": "meta", "change": { "inline": { "set": { "title": "t" }, "unset": [] } } });
+        let record: Record = serde_json::from_value(value).expect("a record");
+        let encoded = EncodedRecord(mixdog_store::encode::encode_record(record.clone()).expect("encodes"));
+        let record = Arc::new(record);
+        outbox.begin_unit(retain);
+        let change = Change::Record { record: record.clone(), display: super::super::state::Display::None };
+        let id = outbox.push(Some((record, Class::Normal)), change, Vec::new(), Vec::new());
+        outbox.end_unit();
+        if !encoding {
+            outbox.encoded(id, encoded, None, Vec::new());
+        }
+        id
+    }
+
+    /// The commits a store that refuses each one is asked for, as the actor hands on, fails and retries, up to 100.
+    fn refused_commits(outbox: &mut Outbox, mut retry: bool) -> usize {
+        for commits in 0..100 {
+            if outbox.handoff(usize::MAX, retry).0.is_empty() {
+                return commits;
+            }
+            for id in outbox.handed() {
+                if outbox.get(id).and_then(|entry| entry.durable.as_ref()).is_some_and(|durable| durable.retain) {
+                    outbox.keep(id);
+                } else {
+                    outbox.hold(id);
+                }
+            }
+            retry = outbox.encoded_behind_held();
+        }
+        100
+    }
+
+    /// Two rows are refused with one still encoding behind them and an encoded one behind that: nothing is asked for again until
+    /// the encoding ends, and then all of it once.
+    #[test]
+    fn refused_rows_are_not_asked_for_again_behind_a_record_still_encoding() {
+        let mut outbox = Outbox::new(SessionLimits::default());
+        let rows = [false, false].map(|encoding| record(&mut outbox, false, encoding));
+        outbox.handoff(usize::MAX, false);
+        let encoding = record(&mut outbox, false, true);
+        let last = record(&mut outbox, false, false);
+        for id in rows {
+            outbox.hold(id);
+        }
+        let retry = outbox.encoded_behind_held();
+        assert_eq!(refused_commits(&mut outbox, retry), 0);
+        let encoded = {
+            let durable = outbox.get(last).and_then(|entry| entry.durable.as_ref()).expect("a record");
+            let Stage::Encoded(encoded) = &durable.stage else { panic!("it waits encoded") };
+            encoded.clone()
+        };
+        outbox.encoded(encoding, encoded, None, Vec::new());
+        assert!(outbox.encoded_behind_held());
+        assert_eq!(refused_commits(&mut outbox, true), 1);
+        outbox.fail_all();
+    }
+
+    /// A kept unit ahead of them holds back neither a draft step nor the answer of one that is dropped, each in its place; a
+    /// record not yet refused or stored does.
+    #[test]
+    fn a_kept_unit_holds_no_draft_step_back() {
+        use super::super::turn_draft::DraftWrite;
+        for dropped in [false, true] {
+            let mut outbox = Outbox::new(SessionLimits::default());
+            let kept = record(&mut outbox, true, false);
+            outbox.handoff(usize::MAX, false);
+            let (ack, _told) = oneshot::channel();
+            let write = DraftWrite::Append { rid: "r".into(), body: Value::Null };
+            let draft = outbox.push(None, Change::Barrier, Vec::new(), vec![Effect::Draft(write, Some(ack))]);
+            record(&mut outbox, false, false);
+            if dropped {
+                outbox.drop_drafts("r");
+            }
+            assert!(outbox.pop_ready().is_none(), "dropped={dropped}: the record ahead is in the store's hands");
+            outbox.keep(kept);
+            let ready = outbox.pop_ready();
+            assert!(matches!(&ready, Some(Ready::Release(entry, None)) if entry.id == draft), "dropped={dropped}");
+            assert!(outbox.encoded_behind_held(), "dropped={dropped}: what was behind it goes with what was kept");
+            outbox.fail_all();
+        }
     }
 
     /// A stored terminal record withdrawn by a failure leaves nothing noted of it for the next turn's: the next one is

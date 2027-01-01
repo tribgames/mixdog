@@ -92,6 +92,7 @@ mod imp {
     use super::ShutdownOutcome;
     use super::Waited;
     use crate::left::OwnFolders;
+    use crate::left::Tap;
     use crate::usage::TreeUse;
 
     /// `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` (winnt.h), which windows-sys does not export: the
@@ -569,8 +570,9 @@ mod imp {
             *self.fate() == Fate::Left
         }
 
-        /// This process ends: ends what runs from `own` in a job [`Self::leave`] let go of, and unties the rest.
-        pub(crate) async fn end_own(self: Arc<Self>, own: Arc<OwnFolders>) -> ShutdownOutcome {
+        /// This process ends: ends what runs from `own` in a job [`Self::leave`] let go of, has what the rest writes to `taps`
+        /// read on, and unties the rest.
+        pub(crate) async fn end_own(self: Arc<Self>, own: Arc<OwnFolders>, taps: Vec<Arc<Tap>>) -> ShutdownOutcome {
             let ended = tokio::task::spawn_blocking(move || {
                 let mut own_left: Vec<crate::console_hosts::Member> = Vec::new();
                 for _ in 0..KILL_ROUNDS {
@@ -580,8 +582,13 @@ mod imp {
                     crate::console_hosts::wait_all(&own_left, KILL_WAIT);
                     own_left = self.lend(|job| crate::console_hosts::running_from(job, |image| own.hold(image))).unwrap_or_default();
                     if own_left.is_empty() {
+                        // Held over both, so a kill ends the readers too.
                         let fate = self.fate();
-                        return *fate != Fate::Left || self.outlive_handles().is_ok();
+                        if *fate != Fate::Left {
+                            return true;
+                        }
+                        crate::left::drain_left(&self, &taps);
+                        return self.outlive_handles().is_ok();
                     }
                 }
                 false
@@ -735,6 +742,7 @@ mod imp {
     use tokio_util::sync::CancellationToken;
 
     use crate::left::OwnFolders;
+    use crate::left::Tap;
     use crate::usage::Followed;
     use crate::usage::TreeUse;
 
@@ -793,20 +801,32 @@ mod imp {
             matches!(*self.fate(), Fate::Left | Fate::Untied)
         }
 
-        /// This process ends: ends what runs from `own` in a tree [`Self::leave`] let go of, and unties the rest if it is still
-        /// tied. A tree in which one of `own` may still run stays the warden's.
-        pub(crate) async fn end_own(self: std::sync::Arc<Self>, own: std::sync::Arc<OwnFolders>) -> ShutdownOutcome {
+        /// This process ends: ends what runs from `own` in a tree [`Self::leave`] let go of, has what the rest writes to `taps`
+        /// read on, and unties the rest if it is still tied. A tree in which one of `own` may still run stays the warden's.
+        pub(crate) async fn end_own(self: std::sync::Arc<Self>, own: std::sync::Arc<OwnFolders>, taps: Vec<std::sync::Arc<Tap>>) -> ShutdownOutcome {
             let Some(tree) = self.tree.get() else { return ShutdownOutcome::Unverified };
-            let ended = tree.end_of(|pid| runs_from(&own, pid)).await;
+            if !tree.end_of(|pid| runs_from(&own, pid)).await {
+                return ShutdownOutcome::ConfirmedFailure;
+            }
+            let containment = std::sync::Arc::clone(&self);
+            let _ = tokio::task::spawn_blocking(move || containment.let_go(&taps)).await;
+            ShutdownOutcome::Unverified
+        }
+
+        fn let_go(&self, taps: &[std::sync::Arc<Tap>]) {
+            let Some(tree) = self.tree.get() else { return };
             let mut fate = self.fate();
+            if !matches!(*fate, Fate::Left | Fate::Untied) {
+                return;
+            }
+            crate::left::drain_left(self, taps);
             // The root is reaped. A member that still runs keeps the session's id from being given to a new process; a session
             // with none has nothing to let go of.
             // SAFETY: getsid has no memory preconditions.
             let same_session = || tree.runs_any(|pid| unsafe { libc::getsid(pid as libc::pid_t) } == tree.root() as libc::pid_t);
-            if ended && *fate == Fate::Left && same_session() && crate::warden::untie(tree.root(), tree.root_token().as_deref()).is_ok() {
+            if *fate == Fate::Left && same_session() && crate::warden::untie(tree.root(), tree.root_token().as_deref()).is_ok() {
                 *fate = Fate::Untied;
             }
-            if ended { ShutdownOutcome::Unverified } else { ShutdownOutcome::ConfirmedFailure }
         }
 
         /// `pid` is our own child, just spawned and not yet reaped: the one moment its start token is
