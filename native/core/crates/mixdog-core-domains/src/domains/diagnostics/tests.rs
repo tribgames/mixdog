@@ -435,6 +435,18 @@ async fn an_unopened_scope_a_starting_worker_switched_off_organizing_and_a_conne
     assert_eq!(run(&rig, json!({}), 2).await["automation"]["level"], "notChecked", "a starting worker has not failed");
 }
 
+#[tokio::test]
+async fn a_local_runtime_without_a_model_is_an_issue_only_where_a_route_takes_it() {
+    for (provider, listed) in [("openai", false), ("mixdog-local", true)] {
+        let rig = scripted(json!({
+            "toolModules": { "localProvider": { "installed": true, "enabled": true, "models": [{ "id": "a", "installed": false }] } },
+            "mainRoute": { "provider": provider, "model": "a" },
+        }))
+        .await;
+        assert_eq!(issue_ids(&rig, 1).await.contains(&"localModel".to_owned()), listed, "{provider}");
+    }
+}
+
 /// What the user has to do is named with what to act on, and no model is picked for them.
 #[tokio::test]
 async fn a_run_names_the_sign_in_model_and_storage_issues() {

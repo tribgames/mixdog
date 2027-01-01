@@ -1045,7 +1045,10 @@ async fn run_check(
         "localProvider" => {
             let local = object(reads.tool_module_settings().await)?.and_then(|s| s.get("localProvider").cloned());
             let local = local.filter(Value::is_object);
-            let issue = local.as_ref().and_then(issues::local_model_issue);
+            let issue = match &local {
+                Some(local) => issues::local_model_issue(local, sources, thread).await,
+                None => None,
+            };
             found(rests_on(local.and_then(|l| report_local_provider(&l)), config_read), issue)
         }
         "git" | "office" | "tidy" => {

@@ -190,18 +190,27 @@ pub(super) async fn provider_issues(sources: &dyn DoctorSources, route: Option<&
     issues
 }
 
-pub(super) fn local_model_issue(local: &Value) -> Option<Issue> {
+const LOCAL_PROVIDER: &str = "mixdog-local";
+
+/// Whether new conversations, or the one the checks are about, take a local model.
+async fn runs_locally(sources: &dyn DoctorSources, thread: Option<&ThreadId>) -> bool {
+    let (main, own) = futures::join!(sources.main_route(), sources.provider_route(thread));
+    [main, own].into_iter().filter_map(|route| route.ok().flatten()).any(|route| route["provider"] == LOCAL_PROVIDER)
+}
+
+/// A runtime without a model is a problem only where a route takes one.
+pub(super) async fn local_model_issue(local: &Value, sources: &dyn DoctorSources, thread: Option<&ThreadId>) -> Option<Issue> {
     if local.get("installed") != Some(&Value::Bool(true)) || local.get("enabled") != Some(&Value::Bool(true)) {
         return None;
     }
     let phrase = if latest_installation_failed(local) {
         phrase("The local model installation failed")
-    } else if installed_models(local) == 0 {
+    } else if installed_models(local) == 0 && runs_locally(sources, thread).await {
         phrase("Local Provider has no model installed")
     } else {
         return None;
     };
-    Some(Issue::new("localModel", phrase, FixKind::Model).at("mixdog-local"))
+    Some(Issue::new("localModel", phrase, FixKind::Model).at(LOCAL_PROVIDER))
 }
 
 fn git_missing(settings: &Value) -> bool {
