@@ -43,6 +43,7 @@ import { usePhoneSurfaceMarked } from '../mobile-surface';
 import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim, refreshTitleBarDim } from '../titlebar-dim';
 import { CapabilitySettings, getCachedCapabilitySettings, preloadCapabilitySettings } from './CapabilitySettings';
+import type { CapabilitySettingsProps } from './capability-data';
 import { prefetchHarnessTools } from './harness-state';
 import { preloadConnectionInfo } from './connection-info';
 import { preloadDesktopStatus } from './desktop-status-cache';
@@ -73,6 +74,8 @@ interface SettingsViewProps {
   open?: boolean;
   initialSection?: SettingsSection | null;
   onCompose?: (text: string) => void;
+  onOpenView?: CapabilitySettingsProps['onOpenView'];
+  onOpenUpdate?: CapabilitySettingsProps['onOpenUpdate'];
   onClose(): void;
   /** In a window of its own: the page alone, without the dialog's layer, modality and X. */
   windowed?: boolean;
@@ -242,6 +245,8 @@ export const SettingsView = memo(function SettingsView({
   open = true,
   initialSection = null,
   onCompose,
+  onOpenView,
+  onOpenUpdate,
   onClose,
   windowed = false,
   opening,
@@ -561,6 +566,8 @@ export const SettingsView = memo(function SettingsView({
                 active={open}
                 onCompose={onCompose}
                 onOpenCategory={openCategory}
+                onOpenView={onOpenView}
+                onOpenUpdate={onOpenUpdate}
               />
             </div>
           </div>

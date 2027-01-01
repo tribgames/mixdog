@@ -1,4 +1,6 @@
 // Modal-dialog plumbing shared by the settings dialog and the onboarding wizard.
+import { isPhoneSurfaceMarked } from '../mobile-surface';
+import { touchPrimaryPointer } from '../surface-input-focus';
 
 export const FOCUSABLE_SELECTOR = [
   'a[href]',
@@ -147,7 +149,8 @@ export function openModal(host: HTMLElement, pane?: HTMLElement): () => void {
 }
 
 /** Hands focus back after a modal closes: the opener, else the focused pane's composer, else another visible
- *  composer; nothing if none is usable (gone, disabled, or still inert behind another modal). */
+ *  composer; nothing if none is usable (gone, disabled, or still inert behind another modal). On a touch or phone
+ *  surface only the opener: the composer would raise the on-screen keyboard. */
 export function refocusAfterModal(opener: Element | null): void {
   const usable = (element: Element | null | undefined): element is HTMLElement =>
     Boolean(
@@ -157,10 +160,13 @@ export function refocusAfterModal(opener: Element | null): void {
         typeof (element as HTMLElement).focus === 'function'
     );
   const visible = (element: HTMLElement) => element.getClientRects().length > 0;
-  const composers = [
-    ...document.querySelectorAll<HTMLElement>('.pane-cell.is-focused .composer textarea'),
-    ...document.querySelectorAll<HTMLElement>('.composer textarea'),
-  ];
+  const composers =
+    touchPrimaryPointer() || isPhoneSurfaceMarked()
+      ? []
+      : [
+          ...document.querySelectorAll<HTMLElement>('.pane-cell.is-focused .composer textarea'),
+          ...document.querySelectorAll<HTMLElement>('.composer textarea'),
+        ];
   [opener, ...composers.filter(visible)].find(usable)?.focus();
 }
 

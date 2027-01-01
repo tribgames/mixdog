@@ -1103,6 +1103,53 @@ async fn signed_in(store: Arc<dyn SecretStore>) -> (tempfile::TempDir, Arc<McpHu
     (dir, hub, oauth, shared, port)
 }
 
+/// Doctor's fact: a refusal that removes the tokens is on record, through a cancelled retry, until the user signs out.
+/// A sign-in never finished, or ended by the user, is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_removed_by_a_refusal_is_on_record_until_the_user_signs_out() {
+    let _seams = crate::oauth_seams().await;
+    let (_dir, hub, shared, port) = hub_at_the_test_server(Arc::new(MemoryStore::default())).await;
+    let entry = json!({"url": format!("http://127.0.0.1:{port}/mcp")});
+    hub.apply(vec![McpServerConfig::from_entry("acme", &entry, &Default::default()).unwrap()]);
+    until_failed(&hub.server("acme").unwrap()).await;
+    let oauth = hub.oauth("acme").unwrap();
+    let cancelled_login = async || {
+        let session = oauth.login_flow("acme", AccountMode::Reauth).start().await.unwrap();
+        while !matches!(session.next().await.expect("an authorize state"), LoginState::Authorize { .. }) {}
+        session.cancel();
+        while !session.next().await.expect("a terminal state").is_terminal() {}
+    };
+    let sign_in = async || {
+        let session = oauth.login_flow("acme", AccountMode::Connect).start().await.unwrap();
+        authorize(session.as_ref(), &shared, port).await;
+    };
+
+    cancelled_login().await;
+    assert!(!oauth.sign_in_lost().await.unwrap(), "never signed in");
+
+    for refusal in ["invalid_grant", "invalid_client"] {
+        sign_in().await;
+        shared.lock().unwrap().refresh_error = Some(refusal);
+        let token = oauth.token().await.unwrap();
+        oauth.renew(token, None).await.expect_err("the grant is gone");
+        shared.lock().unwrap().refresh_error = None;
+        assert!(!oauth.has_stored_tokens().await.unwrap(), "{refusal}");
+        assert!(oauth.sign_in_lost().await.unwrap(), "{refusal}");
+        cancelled_login().await;
+        assert!(oauth.sign_in_lost().await.unwrap(), "{refusal}: a cancelled retry forgets nothing");
+        oauth.sign_out(false).await.unwrap();
+        assert!(!oauth.sign_in_lost().await.unwrap(), "{refusal}: signed out by the user");
+    }
+
+    // The refusal is met by the retry itself.
+    sign_in().await;
+    shared.lock().unwrap().refresh_error = Some("invalid_grant");
+    cancelled_login().await;
+    assert!(!oauth.has_stored_tokens().await.unwrap());
+    assert!(oauth.sign_in_lost().await.unwrap(), "refused during a retry");
+    hub.close_all().await;
+}
+
 /// A switch is cancelled while its sign-in is being stored: the write goes through, and putting the previous sign-in
 /// back fails. What is stored is the switch's sign-in. A connection opened as the previous one does not take its
 /// token: it keeps the one it had, and renews nothing.

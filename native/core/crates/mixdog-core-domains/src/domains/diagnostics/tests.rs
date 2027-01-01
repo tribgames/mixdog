@@ -244,6 +244,32 @@ async fn an_mcp_repair_reconnects_only_the_lost_servers_and_says_ok_once_they_co
 }
 
 #[tokio::test]
+async fn only_a_server_that_had_a_sign_in_here_is_listed_for_signing_in_again() {
+    let server = |name: &str, extra: Value| {
+        let mut row = json!({ "name": name, "status": "sign-in required", "connected": false });
+        row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        row
+    };
+    let never = json!({ "signedIn": false });
+    let lost = json!({ "signedIn": false, "signInLost": true });
+    let rig = scripted(json!({ "mcpStatus": { "servers": [
+        server("never", json!({ "oauth": never })),
+        server("refused", json!({ "oauth": { "signedIn": true } })),
+        server("removed", json!({ "oauth": lost })),
+        server("keyed", json!({})),
+        server("off", json!({ "status": "disabled", "oauth": lost })),
+        server("unused", json!({ "accounts": [{ "oauth": never }, { "oauth": never }] })),
+        server("one-lost", json!({ "accounts": [{ "oauth": never }, { "oauth": lost }] })),
+        server("lost-off", json!({ "accounts": [{ "oauth": never }, { "oauth": lost, "enabled": false }] })),
+    ] } }))
+    .await;
+    let mut listed = issue_ids(&rig, 1).await;
+    listed.retain(|id| id.starts_with("mcpSignIn:"));
+    listed.sort();
+    assert_eq!(listed, ["mcpSignIn:keyed", "mcpSignIn:one-lost", "mcpSignIn:refused", "mcpSignIn:removed"]);
+}
+
+#[tokio::test]
 async fn a_memory_repair_says_ok_only_when_the_ledger_shows_a_success() {
     let ledger = |failures: u64, success: i64| json!({ "cycles": { "cycle1": { "consecutive_failures": failures, "last_success_at": success } } }).to_string();
     let rig = scripted(json!({ "toolModules": { "memory": { "installed": true, "enabled": true } } })).await;

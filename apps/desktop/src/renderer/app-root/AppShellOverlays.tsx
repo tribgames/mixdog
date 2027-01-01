@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, type ComponentProps } from 'react';
-import { OPEN_DOCTOR_EVENT } from '../command-surface-doctor-event';
+import { flushSync } from 'react-dom';
 import { OPEN_TASK_SESSION_EVENT } from '../agent-task-events';
 import { NEW_TASK_IN_WORKTREE_EVENT } from '../worktree-session-events';
 import { sendTextToComposer } from '../composer-text-inbox';
@@ -124,18 +124,6 @@ export function AppShellOverlays({
   setError,
   snapshot,
 }: AppShellOverlaysProps) {
-  // Settings → System → Doctor opens the same /doctor dialog instead of
-  // running the checks where their result has nowhere to show.
-  useEffect(() => {
-    const openDoctor = () => {
-      setSettingsOpen(false);
-      setCommandSurfaceSessionId('');
-      setCommandSurface('doctor');
-    };
-    window.addEventListener(OPEN_DOCTOR_EVENT, openDoctor);
-    return () => window.removeEventListener(OPEN_DOCTOR_EVENT, openDoctor);
-  }, [setCommandSurface, setCommandSurfaceSessionId, setSettingsOpen]);
-
   // Settings → Worktrees opens a session or a New Task: the dialog closes so it shows.
   useEffect(() => {
     const close = () => setSettingsOpen(false);
@@ -155,6 +143,14 @@ export function AppShellOverlays({
       sendTextToComposer(text);
     },
     [setSettingsOpen]
+  );
+  const openViewFromSettings = useCallback(
+    (section: SlashSettingsSection | SettingsCategory) => {
+      // Gone first: Settings give the focus back as they go, and the composer's model picker takes it then.
+      flushSync(() => setSettingsOpen(false));
+      openSettings?.(section);
+    },
+    [openSettings, setSettingsOpen]
   );
   const closeCommandSurface = () => {
     setCommandSurface(null);
@@ -227,6 +223,7 @@ export function AppShellOverlays({
             initialSection={settingsOpening.section}
             opening={settingsOpening}
             onCompose={composeFromSettings}
+            onOpenView={openViewFromSettings}
             onClose={closeSettings}
           />
         )}
@@ -234,7 +231,7 @@ export function AppShellOverlays({
           if (commandSurface !== surface) return null;
 
           const isSessionScoped = surface === 'context' || surface === 'inherit';
-          // A conversation's /doctor is about that conversation; Settings → Doctor names none.
+          // A conversation's /doctor is about that conversation.
           const namesSession = isSessionScoped || surface === 'doctor';
           const key = namesSession ? `${surface}:${commandSurfaceSessionId}` : surface;
           const sessionId = namesSession ? commandSurfaceSessionId : '';

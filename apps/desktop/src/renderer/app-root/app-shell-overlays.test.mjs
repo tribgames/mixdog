@@ -88,3 +88,37 @@ test('AppShellOverlays renders the unsaved-changes dialog for a pending tab clos
   await settleLazy(10);
   assert.match(document.body.textContent || '', /test\.ts, notes\.md/, 'one question names every file');
 });
+
+test('Settings over the main window are gone before the model picker their Doctor card leads to is asked for', async (t) => {
+  const { dom, root } = mountShell(t);
+  const { document } = dom.window;
+  const issues = [{ id: 'model', fix: 'model', text: 'No model is chosen', args: {} }];
+  dom.window.mixdogDesktop = {
+    invokeCapability: async ({ capability }) => ({
+      value: capability === 'runDoctor' ? { checks: [], issues } : null,
+      snapshot: null,
+    }),
+    readCapabilities: async (requests) => requests.map(() => ({ ok: true, value: null })),
+    listProviderModels: async () => [],
+    getSnapshot: async () => null,
+    subscribeState: () => () => {},
+  };
+  await import('../settings/SettingsView.tsx');
+  const asked = [];
+  function Shell() {
+    const [settingsOpen, setSettingsOpen] = React.useState(true);
+    return React.createElement(AppShellOverlays, {
+      ...defaultProps,
+      settingsOpen,
+      settingsOpening: { section: 'update' },
+      setSettingsOpen,
+      openSettings: (section) => asked.push([section, document.querySelector('.mixdog-settings, .mx-dialog-card')]),
+    });
+  }
+  const press = (name) =>
+    act(async () => [...document.querySelectorAll('button')].find((button) => button.textContent === name).click());
+  await act(async () => root.render(React.createElement(Shell)));
+  await press('Run diagnostics');
+  await press('Choose');
+  assert.deepEqual(asked, [['model', null]]);
+});

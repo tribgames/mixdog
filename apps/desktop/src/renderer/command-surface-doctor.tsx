@@ -28,7 +28,11 @@ import { Button } from './ui/primitives';
 import { supportsProviderAccounts } from './usage-account-pools';
 import { useDesktopUpdater } from './use-desktop-updater';
 
-type DoctorPage = SettingsSection | SettingsCategory;
+export type DoctorPage = SettingsSection | SettingsCategory;
+/** Skills, the extension sections and the composer's model picker are views of the app, not pages of Settings. */
+type AppView = Extract<DoctorPage, 'model' | 'skills' | 'plugins' | 'voice' | 'memory' | 'git' | 'mcp'>;
+export const isAppView = (section: DoctorPage): section is AppView =>
+  section === 'model' || section === 'skills' || extensionSectionForSettings(section) !== null;
 
 /** Parts of which the checks know only the switch or a version. */
 const UNPROVEN = new Set(['node', 'office', 'tidy', 'logs', 'sessionLog']);
@@ -37,12 +41,10 @@ const UNPROVEN = new Set(['node', 'office', 'tidy', 'logs', 'sessionLog']);
 function useFixPage(): (section: DoctorPage) => boolean {
   const { has, serverWindow } = useSettingsPages();
   return (section) => {
-    // Skills and the extension sections are views of the app, not pages of Settings.
-    if (section === 'skills' || extensionSectionForSettings(section)) return true;
+    if (isAppView(section)) return true;
     // The updater is this PC's: a server window's System page has no update entry.
     if (section === 'update' && serverWindow) return false;
-    // `memory` is among the extension sections, so what is left names a setting or a page of Settings.
-    return has(categoryForSettingsItem(section as Exclude<DoctorPage, 'memory'>));
+    return has(categoryForSettingsItem(section));
   };
 }
 
@@ -66,12 +68,12 @@ interface RowButton {
 }
 
 function ProblemRow({ row, button }: { row: DoctorRow; button?: RowButton }) {
-  const { problem, solved } = issueWords(row.issue);
+  const { problem, solved, about } = issueWords(row.issue);
   const waits = row.state === 'open' || row.state === 'failed';
   return (
     <Row
       title={(row.state === 'solved' && solved) || problem}
-      description={row.reason || undefined}
+      description={row.reason || about}
       leading={<Sign kind={SIGN_OF[row.state]} />}
       layout="auto"
     >
@@ -220,6 +222,7 @@ function endWords({ issue, state, reason }: DoctorRow): string {
 export function DoctorDialog({
   api,
   sessionId,
+  inSettings = false,
   onOpenSettings,
   onOpenUpdate,
   onClose,
@@ -227,8 +230,11 @@ export function DoctorDialog({
   api: SurfaceApi;
   /** The conversation the checks are about; none judges the default route. */
   sessionId: string;
+  /** The card stands on Settings: the composer may be behind them or in another window, so `onOpenSettings` leads to its
+   *  picker, and a provider is connected on their own page. */
+  inSettings?: boolean;
   onOpenSettings?: (section: DoctorPage) => void;
-  /** In a window that may not install: opens the update's dialog where that can be. */
+  /** In a window of its own: opens the update's dialog in the main window. */
   onOpenUpdate?: () => void;
   onClose(): void;
 }) {
@@ -283,6 +289,11 @@ export function DoctorDialog({
       }
     );
   };
+  const modelButton = ({ text, args }: DoctorIssue) => {
+    const connects = text === 'Connect a provider';
+    const label = connects ? DOCTOR_BUTTONS.connect() : args.model ? DOCTOR_BUTTONS.change() : DOCTOR_BUTTONS.choose();
+    return inSettings ? leadTo(connects ? 'providers' : 'model', label) : { label, onClick: chooseModel };
+  };
   const buttonOf = ({ issue, state: now }: DoctorRow) => {
     switch (issue.fix) {
       case 'repair':
@@ -293,16 +304,7 @@ export function DoctorDialog({
         // No sign-in of its own: a key is typed on the providers' page.
         return leadTo('providers', DOCTOR_BUTTONS.signIn());
       case 'model':
-        if (issue.target) return localModel();
-        return {
-          label:
-            issue.text === 'Connect a provider'
-              ? DOCTOR_BUTTONS.connect()
-              : issue.args.model
-                ? DOCTOR_BUTTONS.change()
-                : DOCTOR_BUTTONS.choose(),
-          onClick: chooseModel,
-        };
+        return issue.target ? localModel() : modelButton(issue);
       case 'storage':
         return leadTo('storage', issue.id === 'storage' ? DOCTOR_BUTTONS.cleanUp() : DOCTOR_BUTTONS.open());
       case 'page':

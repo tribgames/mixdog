@@ -10,7 +10,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const checks = [{ id: 'git', label: 'git', level: 'ok' }];
 const issue = (id, fix, more = {}) => ({ id, fix, text: `core text of ${id}`, args: {}, ...more });
-const MCP = issue('mcp', 'repair', { args: { names: 'notes' } });
+const MCP = issue('mcp', 'repair', { args: { names: 'jira, notes' } });
 const MEMORY = issue('memory', 'repair');
 const PHONE = issue('phone', 'repair');
 const MODEL = issue('model', 'model');
@@ -124,10 +124,10 @@ test('the cards of two sessions know nothing of each other', async (context) => 
   assert.equal(card.title(), 'Everything looks healthy');
 
   await card.open('a');
-  assert.deepEqual(card.rows(), ['MCP disconnected', 'No model chosen | Choose']);
+  assert.deepEqual(card.rows(), ['MCP disconnected | Jira, notes', 'No model chosen | Choose']);
   await card.calls[1].answer({ ok: true });
   assert.deepEqual([card.calls[3].name, card.calls[3].sessionId], ['runDoctor', 'a']);
-  assert.deepEqual(card.rows(), ['MCP connected', 'No model chosen | Choose']);
+  assert.deepEqual(card.rows(), ['MCP connected | Jira, notes', 'No model chosen | Choose']);
 });
 
 test('a second press starts neither a repair nor a sign-in again', async (context) => {
@@ -162,7 +162,7 @@ test('Fix all repairs its rows one after another in place, then the checks run o
   await card.open();
   await card.calls[0].answer({ checks, issues: [MCP, MODEL, MEMORY, PHONE] });
   assert.deepEqual(card.rows(), [
-    'MCP disconnected',
+    'MCP disconnected | Jira, notes',
     'No model chosen | Choose',
     'Memory organizing stopped',
     'Phone disconnected',
@@ -183,7 +183,7 @@ test('Fix all repairs its rows one after another in place, then the checks run o
   await card.calls[3].answer({ ok: true });
 
   const after = [
-    'MCP connected',
+    'MCP connected | Jira, notes',
     'No model chosen | Choose',
     'Memory organizing stopped | Memory was not organized | Retry',
     'Phone connected',
@@ -207,11 +207,11 @@ test('a repair the checks do not confirm, or whose call fails, can be tried agai
   await card.open();
   await card.calls[0].answer({ checks, issues: [MCP, PHONE] });
   await card.press('Fix all');
-  await card.calls[1].answer({ ok: true });
-  await card.calls[2].fail(new Error('socket hang up'));
+  await card.calls[1].fail(new Error('socket hang up'));
+  await card.calls[2].answer({ ok: true });
   await card.calls[3].answer({ checks, issues: [MCP, PHONE] });
-  assert.equal(card.rows()[0], 'MCP disconnected | Retry');
-  assert.match(card.rows()[1], /^Phone disconnected \| .+ \| Retry$/);
+  assert.match(card.rows()[0], /^MCP disconnected \| (?!Jira).+ \| Retry$/, 'the reason in place of the names');
+  assert.equal(card.rows()[1], 'Phone disconnected | Retry');
 });
 
 test('closing the card stops no repair, and the next one shows where they are', async (context) => {
@@ -225,14 +225,14 @@ test('closing the card stops no repair, and the next one shows where they are', 
   assert.deepEqual(card.calls[2].args, ['memory']);
 
   await card.open();
-  assert.deepEqual(card.rows(), ['MCP connected', 'Memory organizing stopped']);
+  assert.deepEqual(card.rows(), ['MCP connected | Jira, notes', 'Memory organizing stopped']);
   assert.equal(card.calls.length, 3, 'nothing is asked while the repairs go on');
   await act(async () => card.close());
   await card.calls[2].answer({ ok: true });
   await card.calls[3].answer({ checks, issues: [] });
 
   await card.open();
-  assert.deepEqual(card.rows(), ['MCP connected', 'Memory organized']);
+  assert.deepEqual(card.rows(), ['MCP connected | Jira, notes', 'Memory organized']);
   await card.calls[4].answer({ checks, issues: [] });
   await act(async () => card.close());
   await card.open();
@@ -284,14 +284,14 @@ test('the rows of the user lead to the sign-in, the model picker and the storage
     checks,
     issues: [
       issue('signIn:anthropic-oauth', 'signIn', { args: { provider: 'Anthropic OAuth' }, target: 'anthropic-oauth' }),
-      issue('mcpSignIn:notes', 'signIn', { target: 'notes' }),
+      issue('mcpSignIn:dropbox', 'signIn', { args: { name: 'dropbox' }, target: 'dropbox' }),
       issue('model:session', 'model', { args: { model: 'gone' } }),
       STORAGE,
     ],
   });
   assert.deepEqual(card.rows(), [
     'Sign in to Claude again | Sign in',
-    'MCP needs sign-in | Sign in',
+    'Dropbox needs sign-in | Sign in',
     'Chosen model unavailable | Change',
     'Low storage space | Clean up',
   ]);
@@ -302,7 +302,7 @@ test('the rows of the user lead to the sign-in, the model picker and the storage
     card.calls.slice(1).map((call) => [call.name, call.args[0]]),
     [
       ['beginOAuthProviderLogin', 'anthropic-oauth'],
-      ['beginMcpOAuthLogin', 'notes'],
+      ['beginMcpOAuthLogin', 'dropbox'],
     ]
   );
 

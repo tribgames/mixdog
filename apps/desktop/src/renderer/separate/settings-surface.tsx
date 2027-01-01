@@ -6,6 +6,7 @@ import { SettingsView } from '../settings/SettingsView';
 import { requestConnectionDialog } from '../settings/connection-intent';
 import type { SettingsCategory } from '../settings/settings-items';
 import { loadWorktreeSettings } from '../settings/worktree-settings-store';
+import { askSettings, askUpdate } from './conversation-requests';
 import {
   COMPOSE_EVENT,
   SETTINGS_EVENTS,
@@ -83,6 +84,8 @@ function Surface({ handover, onClose }: SeparateSurfaceProps<SettingsPart>) {
         opening={handover}
         onCategory={show}
         onCompose={compose}
+        onOpenView={askSettings}
+        onOpenUpdate={askUpdate}
         onClose={onClose}
       />
       <RemoteClaimPrompt />

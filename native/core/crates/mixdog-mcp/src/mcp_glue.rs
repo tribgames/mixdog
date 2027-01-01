@@ -678,7 +678,11 @@ impl McpGlue {
             Err(_) => return Some(json!({"error": "sign-in state unavailable: the lane did not run the read"})),
         };
         if !signed_in {
-            return Some(json!({"signedIn": false}));
+            return Some(match oauth.sign_in_lost().await {
+                Ok(true) => json!({"signedIn": false, "signInLost": true}),
+                Ok(false) => json!({"signedIn": false}),
+                Err(_) => json!({"error": "sign-in state unavailable: the lane did not run the read"}),
+            });
         }
         let who = match oauth.stored_identity().await {
             Ok(who) => who,

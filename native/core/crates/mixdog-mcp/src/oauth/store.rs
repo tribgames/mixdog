@@ -1,7 +1,8 @@
 //! Where a sign-in lives: the secret store (`mixdog-secrets`, the Node-compatible keychain) holds
-//! the credentials; beside it, two non-secret files per account tell the rest of the app what is
+//! the credentials; beside it, non-secret files per account tell the rest of the app what is
 //! stored without a keychain read — `<account>.rev` (the entry's revision, with `+tokens` when it
-//! holds tokens) and `<account>.who` (who the sign-in belongs to).
+//! holds tokens), `<account>.who` (who the sign-in belongs to) and `<account>.lost` (a refusal
+//! removed the tokens, and the user has not signed out since).
 
 use std::path::PathBuf;
 
@@ -131,10 +132,30 @@ impl MarkerFiles {
         .map_err(|e| StoreError::new(e.to_string()))
     }
 
+    /// Records, or on a sign-out forgets, that a refusal removed the sign-in. Its own file: `.rev` reads the same
+    /// after a refusal as after a sign-out or an unfinished first sign-in.
     #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    pub async fn write_lost(&self, account: &str, lost: bool) -> Result<(), StoreError> {
+        let (dir, name) = (self.dir.clone(), format!("{account}.lost"));
+        on_lane(self.io, move || {
+            if lost {
+                write_atomic(&dir, &name, "")
+            } else {
+                std::fs::remove_file(dir.join(&name)).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+            }
+        })
+        .await?
+        .map_err(|e| StoreError::new(e.to_string()))
+    }
+
+    pub async fn lost(&self, account: &str) -> Result<bool, StoreError> {
+        Ok(self.read(format!("{account}.lost")).await?.is_some())
+    }
+
     /// The marker's text; `Ok(None)` when it cannot be read (Node's `catch { return false }`
     /// in `hasStoredMcpOAuthTokens`), `Err` when the read job did not run, which says nothing
     /// about the file and must not read as "signed out".
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
     async fn read(&self, name: String) -> Result<Option<String>, StoreError> {
         let path = self.dir.join(name);
         on_lane(self.io, move || std::fs::read_to_string(path).ok()).await

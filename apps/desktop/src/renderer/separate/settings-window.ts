@@ -1,7 +1,6 @@
 // Settings in a window of their own, as the main window sees them: how they open, and what they ask of it.
 import type { SeparateEvent } from '../../shared/separate-window';
 import { OPEN_TASK_SESSION_EVENT } from '../agent-task-events';
-import { OPEN_DOCTOR_EVENT } from '../command-surface-doctor-event';
 import { sendTextToComposer } from '../composer-text-inbox';
 import { CONNECTORS_CHANGED_EVENT, OPEN_CONNECTORS_EVENT } from '../connector-connect';
 import {
@@ -56,7 +55,6 @@ export const SETTINGS_EVENTS: Readonly<Record<string, boolean>> = {
   [OPEN_PROVIDER_SETTINGS_EVENT]: false,
   [OPEN_AGENTS_VIEW_EVENT]: true,
   [OPEN_CONNECTORS_EVENT]: true,
-  [OPEN_DOCTOR_EVENT]: true,
   [OPEN_IMPORTED_SESSION_EVENT]: true,
   [OPEN_TASK_SESSION_EVENT]: true,
   [NEW_TASK_IN_WORKTREE_EVENT]: true,
@@ -109,6 +107,8 @@ function receive(event: SeparateEvent): void {
   if (name === COMPOSE_EVENT) sendTextToComposer(String(detail ?? ''));
   else if (name === SETTINGS_TOUR_EVENT || Object.hasOwn(SETTINGS_EVENTS, name))
     window.dispatchEvent(new CustomEvent(name, { detail }));
+  // What their Doctor card asks for (conversation-requests.ts) leaves them open.
+  else return;
   // The tour closes settings itself, or starts in them.
   if (raise && name !== START_STARTER_TOUR_EVENT) closeSettingsWindow();
 }

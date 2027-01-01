@@ -457,6 +457,9 @@ impl Run<'_> {
                 creds.discovery = None;
             }
         };
+        if scope != Invalidate::Client && !self.in_memory {
+            self.oauth.record_lost(cache).await;
+        }
         if scope == Invalidate::All {
             change(&mut self.creds);
             if !self.in_memory {

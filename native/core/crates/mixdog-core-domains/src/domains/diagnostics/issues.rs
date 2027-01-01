@@ -89,17 +89,32 @@ pub enum Repair {
 
 /// The servers of `status` in use here whose `status` is one of `states`.
 fn servers_in(status: &Value, states: &[&str]) -> Vec<String> {
+    names_of(status, states, |_| true)
+}
+
+fn names_of(status: &Value, states: &[&str], keep: impl Fn(&Value) -> bool) -> Vec<String> {
     let Some(servers) = array(status.get("servers")) else { return Vec::new() };
     let (active, _) = scoped(servers);
     active
         .iter()
         .filter(|server| server.get("status").and_then(Value::as_str).is_some_and(|state| states.contains(&state)))
+        .filter(|server| keep(server))
         .map(|server| js_text(server.get("name")))
         .collect()
 }
 
 fn lost_servers(status: &Value) -> Vec<String> {
     servers_in(status, &["failed", "disconnected"])
+}
+
+/// A server that needs a sign-in is a problem only when it had one here: tokens still stored, or removed by a
+/// refusal. A connector is judged by its switched-on accounts; no OAuth state at all says nothing against it.
+fn had_sign_in(server: &Value) -> bool {
+    let had = |row: &Value| row.get("oauth").is_none_or(|oauth| oauth["signedIn"] == true || oauth["signInLost"] == true);
+    match array(server.get("accounts")) {
+        Some(accounts) => accounts.iter().any(|account| account["enabled"] != false && had(account)),
+        None => had(server),
+    }
 }
 
 pub(super) fn mcp_issues(status: &Value) -> Vec<Issue> {
@@ -112,7 +127,7 @@ pub(super) fn mcp_issues(status: &Value) -> Vec<Issue> {
     if !lost.is_empty() {
         issues.push(Issue::new("mcp", phrase_with("MCP connection lost: {{names}}", [("names", lost.join(", "))]), FixKind::Repair));
     }
-    issues.extend(servers_in(status, &["sign-in required"]).into_iter().map(|name| {
+    issues.extend(names_of(status, &["sign-in required"], had_sign_in).into_iter().map(|name| {
         Issue::new(format!("mcpSignIn:{name}"), phrase_with("MCP server {{name}} needs sign-in", [("name", name.clone())]), FixKind::SignIn).at(name)
     }));
     issues

@@ -5,7 +5,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import type { DesktopModelSelection, SessionSnapshot } from '../../shared/contract';
 import { isAgentHomeSessionId } from '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { sessionProjectPath } from '../../shared/project-identity';
-import type { SeparateHandover, SeparateMessage, SeparatePart } from '../../shared/separate-window';
+import type { SeparateHandover, SeparatePart } from '../../shared/separate-window';
 import { isDeletedBotSession } from '../agent-chat-mode';
 import { agentHomeTitle } from '../agent-contacts-model';
 import { openAgentProfile } from '../agent-panel-tab';
@@ -43,7 +43,6 @@ import { useSessionPanelShown } from '../pane-side-dock-hooks';
 import { DownloadSessionContext } from '../project-file-download';
 import { DesktopLoadingSurface } from '../RendererRecovery';
 import { sessionDisplayTitle } from '../session-display-title';
-import { takeRequestedBuiltInFeature } from '../settings/built-in-feature-request';
 import { defaultSessionLaneStore, seedCreatedSessionLane, useSessionLane } from '../session-lane-store';
 import { requestSessionRead } from '../session-read-request';
 import { registerSessionRailRoom, sessionRailFit, useSessionRailWidth } from '../session-rail-layout';
@@ -61,7 +60,14 @@ import { takeVisualizePartBack } from '../visualize-windows';
 import { adoptWorktreeChoice, draftWorktreeChoice } from '../worktree-branch-model';
 import { WorkspaceTabStrip } from '../WorkspaceTabStrip';
 import { collectArrivedPanels } from './arrived-panels';
-import { askMainWindow, type ConversationRequests, forwardShellRequests } from './conversation-requests';
+import {
+  askMainWindow,
+  askSettings,
+  askUpdate,
+  type ConversationRequests,
+  forwardShellRequests,
+  tellMainWindow,
+} from './conversation-requests';
 import { useCoverHeld } from './cover';
 import { conversationTab, draftOf } from './draft-part';
 import { useEngagedSession } from './engaged-sessions';
@@ -81,10 +87,6 @@ const conversation = (sessionId: string): ConversationPart => ({ kind: 'conversa
 const TITLE_REFERENCES = ['agents'] as const;
 const NO_REFERENCES: Parameters<typeof useSidebarReferences>[1] = [];
 const noop = (): void => undefined;
-
-function tellMainWindow(message: SeparateMessage): void {
-  window.mixdogDesktop?.separate?.self?.tell(message);
-}
 
 /** The conversation's row, its read marks, and the end of the window with its session. */
 function useOwnSession(sessionId: string, selection: NavigationSelection, onClose: () => void) {
@@ -197,14 +199,6 @@ function useCommandSurface(sessionId: string, inherit: Inherit) {
     </Suspense>
   );
   return { element, open: setSurface };
-}
-
-const askUpdate = (): void => askMainWindow(tellMainWindow, 'open-update', {});
-
-function askSettings(section: ConversationRequests['open-settings']['section'] = null): void {
-  // The built-in whose dialog was asked for here opens in the main window, where Extensions is.
-  const builtIn = takeRequestedBuiltInFeature();
-  askMainWindow(tellMainWindow, 'open-settings', { section, ...(builtIn ? { builtIn } : {}) });
 }
 
 /** The app's own keymap over a window with one tab: what it opens outside the conversation opens in the main window. */

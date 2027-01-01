@@ -1,5 +1,7 @@
 // Every text of the Doctor card (command-surface-doctor.tsx).
+import { connectorById } from '../shared/core-src/runtime/shared/connector-catalog.mjs';
 import type { DoctorIssue, DoctorPart } from './command-surface-doctor-run';
+import { baseConnectorId } from './connectors-model';
 import { t } from './i18n';
 import { providerDisplayName } from './provider-display';
 import { MAIN_SUBSCRIPTIONS } from './subscription-providers';
@@ -28,8 +30,12 @@ export const DOCTOR_BUTTONS = {
   open: () => t('Open'),
 };
 
-/** A problem in two to four words, and what its row says once it is gone; a row without that leaves the list. */
-export function issueWords(issue: DoctorIssue): { problem: string; solved?: string } {
+/** As the Connectors list names it: a server of the catalog goes by its service ("Dropbox"), another by its own name. */
+const serverName = (server: string): string => connectorById(baseConnectorId(server))?.name ?? server;
+
+/** A problem in two to four words, what its row says once it is gone (a row without that leaves the list), and what it is
+ *  about where the problem itself does not say. */
+export function issueWords(issue: DoctorIssue): { problem: string; solved?: string; about?: string } {
   if (issue.fix === 'page') {
     const part = partName({ id: issue.id, label: issue.text });
     return { problem: issue.failed ? t('{{name}} check failed', { name: part }) : part };
@@ -37,9 +43,15 @@ export function issueWords(issue: DoctorIssue): { problem: string; solved?: stri
   const name = MAIN_SUBSCRIPTIONS.get(issue.target) || issue.args.provider || providerDisplayName(issue.target);
   switch (issue.id.split(':', 1)[0]) {
     case 'mcp':
-      return { problem: t('MCP disconnected'), solved: t('MCP connected') };
-    case 'mcpSignIn':
-      return { problem: t('MCP needs sign-in'), solved: t('MCP connected') };
+      return {
+        problem: t('MCP disconnected'),
+        solved: t('MCP connected'),
+        about: issue.args.names?.split(', ').map(serverName).join(', '),
+      };
+    case 'mcpSignIn': {
+      const server = { name: serverName(issue.args.name || issue.target) };
+      return { problem: t('{{name}} needs sign-in', server), solved: t('{{name}} connected', server) };
+    }
     case 'signIn':
       return { problem: t('Sign in to {{name}} again', { name }), solved: t('Doctor: Connected') };
     case 'model':

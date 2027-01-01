@@ -1,8 +1,8 @@
-import { Fragment } from 'react';
+import { Fragment, useState } from 'react';
 
 import type { DesktopApi } from '../../shared/contract';
 import { PANE_SPLIT_SHORTCUT, WORKSPACE_SHORTCUT_SPECS, type WorkspaceShortcutGroup } from '../app-workspace-shortcuts';
-import { requestOpenDoctor } from '../command-surface-doctor-event';
+import { DoctorDialog, type DoctorPage, isAppView } from '../command-surface-doctor';
 import { t } from '../i18n';
 import { customProviderDisplayNames, resolveProviderDisplayName } from '../model-catalog';
 import { record } from '../record-utils';
@@ -25,6 +25,7 @@ import { HarnessRolesPanel } from './harness-roles-panel';
 import { HarnessDelegationPanel, HarnessOutputStylePanel } from './harness-style-mode-panels';
 import { HarnessSystemPanel } from './harness-system-panel';
 import { HarnessToolsPanel } from './harness-tools-panel';
+import { categoryForSettingsItem } from './settings-items';
 import { SkinPanel } from './skin-panel';
 import { StoragePanel } from './storage-panel';
 import { BotsPanel } from './desktop-pet-toggle';
@@ -483,6 +484,33 @@ function ScrollJumpLogRow() {
   );
 }
 
+function DiagnosticsRow({ openCategory, openView, openUpdate }: PanelContext) {
+  const [open, setOpen] = useState(false);
+  const leadTo = (section: DoctorPage) => {
+    setOpen(false);
+    if (isAppView(section)) openView?.(section);
+    else openCategory?.(categoryForSettingsItem(section));
+  };
+  return (
+    <>
+      <ResourceRow
+        title={t('Runtime, providers and installation')}
+        actions={<Button onClick={() => setOpen(true)}>{t('Run diagnostics')}</Button>}
+      />
+      {open && (
+        <DoctorDialog
+          api={window.mixdogDesktop}
+          sessionId=""
+          inSettings
+          onOpenSettings={leadTo}
+          onOpenUpdate={openUpdate}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
 function SystemPanel(context: PanelContext) {
   return (
     <>
@@ -492,10 +520,7 @@ function SystemPanel(context: PanelContext) {
       <DesktopPowerGroup />
       <NetworkProxyGroup active={context.active} />
       <Group title={t('Diagnostics')}>
-        <ResourceRow
-          title={t('Runtime, providers and installation')}
-          actions={<Button onClick={requestOpenDoctor}>{t('Run diagnostics')}</Button>}
-        />
+        <DiagnosticsRow {...context} />
         <ScrollJumpLogRow />
       </Group>
     </>

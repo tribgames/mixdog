@@ -418,6 +418,20 @@ impl McpOAuth {
         self.files.identity(&self.account).await
     }
 
+    /// Whether a refusal removed the sign-in and the user has not signed out since, without a keychain read.
+    pub async fn sign_in_lost(&self) -> Result<bool, super::store::StoreError> {
+        self.files.lost(&self.account).await
+    }
+
+    /// Called before a refusal removes the stored tokens; without stored tokens there is no sign-in to lose.
+    async fn record_lost(&self, cache: &Cache) {
+        if cache.entry.as_ref().is_some_and(|entry| entry.tokens.is_some())
+            && let Err(error) = self.files.write_lost(&self.account, true).await
+        {
+            tracing::warn!(%error, "the lost MCP sign-in could not be recorded");
+        }
+    }
+
     /// `entry`'s tokens are the current ones from now (none without an entry).
     fn hold(&self, entry: Option<&Entry>) {
         let tokens = entry.and_then(|e| e.tokens.as_ref());
@@ -608,12 +622,14 @@ impl McpOAuth {
                 Ok(())
             }
             Err(TokenError::Oauth(code)) if matches!(code.as_str(), "invalid_client" | "unauthorized_client") => {
+                self.record_lost(cache).await;
                 self.erase(cache).await?;
                 Err(OAuthError::ReauthenticationRequired)
             }
             Err(TokenError::Oauth(code)) if code == "invalid_grant" => {
                 // The grant is gone. The registration goes too: an authorization server that
                 // forgot its clients would fail every later sign-in at the authorization endpoint.
+                self.record_lost(cache).await;
                 self.persist(cache, false, |e| {
                     e.tokens = None;
                     e.client_information = None;
@@ -654,6 +670,9 @@ impl McpOAuth {
         self.credential.login_version.fetch_add(1, Ordering::Relaxed);
         if let Err(error) = self.erase(&mut cache).await {
             return Err(unrecorded(error).await);
+        }
+        if let Err(error) = self.files.write_lost(&self.account, false).await {
+            tracing::warn!(%error, "MCP OAuth signed out but the record of a lost sign-in remains");
         }
         Ok(revoked)
     }

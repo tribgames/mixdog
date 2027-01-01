@@ -7,6 +7,7 @@ import type {
   SessionSnapshot,
 } from '../../shared/contract';
 import { DESKTOP_READ_CAPABILITIES } from '../../shared/contract';
+import type { DoctorPage } from '../command-surface-doctor';
 import { providerDisplayName } from '../provider-display';
 import { heldModelManagementCatalog, readModelManagementCatalog } from '../model-catalog-cache';
 import { t, uiFormatLocale } from '../i18n';
@@ -73,6 +74,8 @@ export interface CapabilitySettingsProps {
   active?: boolean;
   onCompose?: (text: string) => void;
   onOpenCategory?: (category: SettingsCategory) => void;
+  onOpenView?: PanelContext['openView'];
+  onOpenUpdate?: PanelContext['openUpdate'];
   /** Extensions rail: the panel HEADER owns the create action, so the add
    *  form opens from outside the list instead of sitting permanently inside
    *  it. Hosts that never pass these keep the list-only rendering. */
@@ -106,6 +109,10 @@ export interface PanelContext {
   installDesktopUpdate(confirmed?: boolean): Promise<void>;
   compose?: (text: string) => void;
   openCategory?: (category: SettingsCategory) => void;
+  /** Shows a view of the app (Extensions, Skills, the composer's model picker) where the app has it. */
+  openView?: (section: DoctorPage) => void;
+  /** In a window of its own: opens the app update's dialog in the main window. */
+  openUpdate?: () => void;
   /** Create-form disclosure driven by the host's header action. */
   createOpen?: boolean;
   closeCreate?(): void;
