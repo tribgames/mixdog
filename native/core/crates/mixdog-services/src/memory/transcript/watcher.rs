@@ -178,6 +178,11 @@ impl ChangeSink for Sink {
     fn changed(&self, _watch_id: &str, paths: Vec<String>, _kind: ChangeKind) {
         let _ = self.0.send(paths);
     }
+
+    /// The queue has no reader until the memory service has opened, which a profile without a cluster never does.
+    fn accepts(&self, watch_id: &str) -> bool {
+        watch_id == WATCH_ID
+    }
 }
 
 struct Shared {
@@ -429,5 +434,18 @@ impl TranscriptWatcher {
     /// Ingests that took their slot: from then on `stop` no longer cancels them, and `finished` waits for them.
     pub(crate) fn ingests_started(&self) -> usize {
         self.shared.ingests_started.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Defect caught: every watched folder's changes were queued for a memory service that never opened, and stayed for good.
+    #[test]
+    fn the_sink_takes_only_the_transcript_watch() {
+        let sink = TranscriptSink::default().change_sink();
+        assert!(sink.accepts(WATCH_ID));
+        assert!(!sink.accepts("git-folder:1"));
     }
 }
