@@ -344,6 +344,23 @@ test('cancelling or a failed step ends the sign-in at that step, the steps befor
   assert.equal(fault(agentRow()), '');
 });
 
+test('a sign-in the core starts after its row is gone is cancelled and opens nothing', async (t) => {
+  const begun = Promise.withResolvers();
+  const calls = [];
+  const run = async (capability, args) => {
+    calls.push([capability, args]);
+    return capability === 'beginOAuthProviderLogin' ? begun.promise : {};
+  };
+  const render = await mount(t, acpAgents(true, official('signedOut', { canSignIn: true })), { run });
+  const before = opened.length;
+  await act(async () => button(agentRow(), 'Connect').click());
+  await render(acpAgents(false, official('off')));
+  await act(async () => begun.resolve({ flowId: 'late', url: consentPage, state: 'pending' }));
+  assert.deepEqual(calls.slice(1), [['cancelOAuthProviderLogin', ['late']]]);
+  assert.equal(signInDialog(), null);
+  assert.equal(opened.length, before);
+});
+
 test('Sign in opens the page the core hands over, takes the code, and can be cancelled', async (t) => {
   const calls = [];
   let flow = 0;
