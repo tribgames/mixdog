@@ -629,6 +629,14 @@ mod tests {
         };
         eventually_on!(&[&handle.cell.stepped], || (handle.cell.queued.load().len() == 1).then_some(())).await;
         assert!(handle.cell.queued.load().len() == 1, "the fire rides the thread's queue");
+        // A removal the store refuses leaves the fire queued, still waited on, with its start.
+        let removal = |record: &mixdog_store::schema::record::Record| matches!(record, mixdog_store::schema::record::Record::Queue(queue) if queue.action == mixdog_store::schema::record::QueueAction::Dequeue);
+        *crate::session::testing::lock(&rig.store.fail_when) = Some((Box::new(removal), false));
+        let params = json!({ "threadId": handle.id, "opId": "cancel-lost", "queuedId": handle.cell.queue.load()[0].qid, "restore": false });
+        let request = CoreRequest { method: Method("thread/queue/delete"), params, op: Some(OpId::from("cancel-lost")), ctx: CallContext::internal("test") };
+        assert!(matches!(handle.request(request).await, Err(CoreError::BarrierFailed { .. })), "the removal was not saved");
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1).then_some(())).await;
+        assert!(!waiting.is_finished() && handle.cell.routine_starts.lock().unwrap().len() == 1);
         cancel.cancel();
         assert_eq!(waiting.await.unwrap(), TurnSettle::Cancelled);
         assert!(handle.cell.routine_starts.lock().unwrap().is_empty());
@@ -636,6 +644,150 @@ mod tests {
         hold.notify_one();
         eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
         assert_eq!(runs.lock().unwrap().len(), 1, "the dropped fire never ran");
+    }
+
+    /// A waiting fire is published as its routine, never as its header; "Send now" leaves it a turn of its own, no hand-back
+    /// returns its prompt, and taking it off the queue settles it. A room's queued prompt is not published.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_waiting_fire_is_named_stays_its_own_turn_and_settles_when_taken_off() {
+        use crate::session::run::{DrainRequest, DrainStage, Priority};
+        let rig = Rig::new();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let bodies: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let steered: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let (gate, record, took) = (hold.clone(), bodies.clone(), steered.clone());
+        rig.set_script(Arc::new(move |run| {
+            let (gate, record, took) = (gate.clone(), record.clone(), took.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let first = {
+                    let mut bodies = record.lock().unwrap();
+                    bodies.push(run.input_body.clone());
+                    bodies.len() == 1
+                };
+                if first {
+                    gate.notified().await;
+                    let steers = run.port.take_steers(DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next }).await.expect("take");
+                    took.lock().unwrap().extend(steers.into_iter().map(|steer| steer.content));
+                }
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.transcript = Arc::new(crate::session::transcript::RecordTranscript);
+        let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+        let handle = start_thread(&directory).await;
+        turn(&handle, "user work", "op-1").await;
+        let running = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
+        let fire = |id: &str| {
+            let (directory, thread) = (directory.clone(), handle.id.clone());
+            let turn = RoutineTurn { content: json!("[Routine trigger] Your schedule fired.\n\nCheck the build"), ..routine(id, &thread) };
+            tokio::spawn(async move { directory.run_routine_turn(turn, Box::new(|| {}), CancellationToken::new()).await })
+        };
+        let published = || handle.cell.view.load_full().state.queued.clone().unwrap_or_default();
+        let first = fire("routine_1");
+        eventually_on!(&[&handle.cell.stepped], || (published().len() == 1).then_some(())).await;
+        let second = fire("routine_2");
+        eventually_on!(&[&handle.cell.stepped], || (published().len() == 2).then_some(())).await;
+        assert!(directory.submit_member_turn(&handle.id, &json!("[mixdog-runtime] Group room \"x\"."), "rsub_1", 1, "").await);
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 3 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        assert_eq!(published().len(), 2, "the room's prompt is not published");
+        let row = published()[1].clone();
+        assert_eq!((row["text"].clone(), row["routineTrigger"]["name"].clone()), (json!("Check the build"), json!("daily")));
+
+        let delete = |id: Value, op: &'static str| {
+            let handle = handle.clone();
+            async move {
+                let mut params = json!({ "threadId": handle.id, "opId": op, "restore": true });
+                if !id.is_null() {
+                    params["queuedId"] = id;
+                }
+                let request = CoreRequest { method: Method("thread/queue/delete"), params, op: Some(OpId::from(op)), ctx: CallContext::internal("test") };
+                let Ok(Reply::Value(value)) = handle.request(request).await else { panic!("the queue answers") };
+                value
+            }
+        };
+        assert_eq!(delete(Value::Null, "restore-all").await["count"], json!(0), "no fire goes back to a composer");
+        let cancelled = delete(row["id"].clone(), "cancel-2").await;
+        assert_eq!((cancelled["count"].clone(), cancelled["text"].clone()), (json!(1), json!("")));
+        assert_eq!(second.await.unwrap(), TurnSettle::Cancelled);
+
+        let qid = published()[0]["id"].as_str().expect("queued id").to_owned();
+        // A take-over of a fire (a 1.5.10 client's "Send now" on its bubble) is only refused; "Send now" itself moves it up.
+        let params = json!({ "threadId": handle.id, "opId": "take-1", "turnId": running, "queuedId": qid });
+        let request = CoreRequest { method: Method("turn/takeover"), params, op: Some(OpId::from("take-1")), ctx: CallContext::internal("test") };
+        let Ok(Reply::Value(receipt)) = handle.request(request).await else { panic!("a receipt") };
+        assert_eq!(receipt["kind"], "refused", "{receipt}");
+        assert_eq!(published()[0]["priority"], "later", "the refusal moves nothing");
+        handle.cell.steer(Some(&running), qid.into()).expect("sent now");
+        eventually_on!(&[&handle.cell.stepped], || (published().first().is_some_and(|row| row["priority"] == "now")).then_some(())).await;
+        assert!(!handle.cell.run.load_full().expect("still running").cancel.is_aborted());
+        hold.notify_one();
+        assert!(matches!(first.await.unwrap(), TurnSettle::Done { .. }));
+        assert!(!format!("{:?}", steered.lock().unwrap()).contains("Check the build"), "never steered into the running turn");
+        assert_eq!(bodies.lock().unwrap()[1]["meta"]["transcript"]["routineTrigger"], json!({ "kind": "schedule", "name": "daily" }));
+    }
+
+    /// A fire that lost its start record before it ran (the core restarted) still runs unattended, with the selection its
+    /// entry keeps; one stored without its marker, with none. Neither goes back to a composer, nor does a wake.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_queued_fire_without_its_start_record_runs_unattended_from_its_entry() {
+        let rig = Rig::new();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        /// A run's `unattended`, skill selection and restored routine name.
+        type Ran = (bool, Option<String>, Option<String>);
+        let runs: Arc<Mutex<Vec<Ran>>> = Arc::default();
+        let (gate, record) = (hold.clone(), runs.clone());
+        rig.set_script(Arc::new(move |run| {
+            let (gate, record) = (gate.clone(), record.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let first = {
+                    let mut runs = record.lock().unwrap();
+                    runs.push((run.unattended, run.skill_selection.clone(), run.restored_routine.as_ref().map(|routine| routine.name.clone())));
+                    runs.len() == 1
+                };
+                if first {
+                    gate.notified().await;
+                }
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let handle = start_thread(&directory).await;
+        turn(&handle, "user work", "op-1").await;
+        eventually_on!(&[&handle.cell.stepped], || (runs.lock().unwrap().len() == 1).then_some(())).await;
+        let fire = {
+            let (directory, thread) = (directory.clone(), handle.id.clone());
+            tokio::spawn(async move { directory.run_routine_turn(routine("routine_1", &thread), Box::new(|| {}), CancellationToken::new()).await })
+        };
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1).then_some(())).await;
+        handle.cell.routine_starts.lock().unwrap().clear();
+        // As 1.5.10 stored a fire: sent inside the core, with no marker.
+        let params = json!({ "threadId": handle.id, "opId": "op-2", "input": { "prompt": "[Routine trigger] Your webhook fired.\n\nuse a skill" } });
+        let request = CoreRequest { method: Method("turn/start"), params, op: Some(OpId::from("op-2")), ctx: CallContext::internal("test") };
+        let Ok(Reply::Value(queued)) = handle.request(request).await else { panic!("queued") };
+        assert_eq!(queued["kind"], "queued");
+        assert!(directory.wake_turn(&handle.id, "A task reported back", "wake_1", 0).await.is_some());
+        // A send inside the core that is of no known kind is the app's too: not taken over with, not handed back.
+        let params = json!({ "threadId": handle.id, "opId": "op-3", "input": { "prompt": "a bot's note" } });
+        let request = CoreRequest { method: Method("turn/start"), params, op: Some(OpId::from("op-3")), ctx: CallContext::internal("test") };
+        let Ok(Reply::Value(note)) = handle.request(request).await else { panic!("queued") };
+        let running = handle.cell.run.load_full().expect("still running").turn.clone();
+        let params = json!({ "threadId": handle.id, "opId": "take-note", "turnId": running, "queuedId": note["queuedId"] });
+        let request = CoreRequest { method: Method("turn/takeover"), params, op: Some(OpId::from("take-note")), ctx: CallContext::internal("test") };
+        let Ok(Reply::Value(receipt)) = handle.request(request).await else { panic!("a receipt") };
+        assert_eq!(receipt["kind"], "refused", "{receipt}");
+        let params = json!({ "threadId": handle.id, "opId": "restore-all", "restore": true });
+        let request = CoreRequest { method: Method("thread/queue/delete"), params, op: Some(OpId::from("restore-all")), ctx: CallContext::internal("test") };
+        let Ok(Reply::Value(restored)) = handle.request(request).await else { panic!("the queue answers") };
+        assert_eq!((restored["count"].clone(), handle.cell.queue.load().len()), (json!(0), 4));
+        hold.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || (runs.lock().unwrap().len() == 5 && idle(&handle)).then_some(())).await;
+        let _ = fire.await;
+        let runs = runs.lock().unwrap();
+        let restored: Vec<_> = runs.iter().filter(|run| run.2.is_some()).cloned().collect();
+        assert_eq!(restored, [(true, Some(String::new()), Some(String::new())), (true, Some("Check the build".to_owned()), Some("daily".to_owned()))]);
     }
 
     /// A record read that the lane refuses is an error: not a closed or missing thread.

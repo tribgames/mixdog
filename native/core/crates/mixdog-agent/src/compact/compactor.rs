@@ -12,6 +12,7 @@ use mixdog_js::token_estimate::estimate_tokens;
 use mixdog_protocol::ProviderId;
 use mixdog_protocol::message_class::user_text::UserText;
 
+use super::combined::Joint;
 use super::conversation::Places;
 use super::conversation::Replaceable;
 use super::conversation::is_row;
@@ -149,6 +150,8 @@ pub struct Work<'a> {
     pub may_wait: bool,
     /// Each billed request is entered here as it is answered.
     pub spent: Option<&'a SummarySpendLog>,
+    /// Of a part written ahead: what joins it to the other one.
+    pub joint: Option<&'a Joint>,
 }
 
 /// Writes what stands for the messages that leave, and says whether a pass drops enough to need it.
@@ -191,6 +194,16 @@ pub trait HandoffSource: Send + Sync {
     /// else the skip reason.
     fn can_prepare(&self) -> Result<(), &'static str> {
         Err(crate::env::SWAP_UNSUPPORTED)
+    }
+
+    /// Whether the fork that writes the note may write the addition of the first merge beside it.
+    fn combines(&self) -> bool {
+        false
+    }
+
+    /// Whether [`Self::combines`] is expected of it once the session has sent its next request.
+    fn will_combine(&self) -> bool {
+        false
     }
 
     /// This source with the request it forks taken now: a note written later in the background forks the request settled
@@ -333,6 +346,7 @@ impl Read {
             forked_only: false,
             may_wait: false,
             spent,
+            joint: None,
         }
     }
 
@@ -804,6 +818,20 @@ impl FreshCompactor {
         Ok(CompactOutput { messages, usage, input_excludes_cache, dropped_count, dropped, skipped, pipeline_ms, summary_ms, summary_route })
     }
 
+    /// Whether a history of `messages`, going on from `ahead`, merges recaps of their summary, and the summary shows both those and
+    /// what they are added to.
+    fn merges_shown(&self, messages: &[AgentMessage], ahead: Option<&HeldHistory>) -> bool {
+        let Some(summary) = messages.iter().rfind(|m| crate::project::is_summary_message(m)) else { return false };
+        let (kept, full) = (Kept::of(summary), Shares::within(u64::MAX, self.config.token_calibration).unwaited());
+        let first = |kept: &Kept| kept.recaps.first().filter(|held| held.unread.is_empty() && held.unmade.is_empty()).map(|held| held.recap.text.clone());
+        let shown = first(&kept).filter(|text| !text.is_empty() && kept.running != RunningSummary::default());
+        if shown.is_none() || ahead.is_some_and(|ahead| ahead.kept.running.history != kept.running.history || first(&ahead.kept) != shown) {
+            return false;
+        }
+        let recaps = kept.recaps.iter().map(expected_tokens).sum::<u64>() + expected_recaps(self.unwritten_tokens(messages));
+        recaps > full.recaps && !full.history_over(estimate_tokens(&kept.running.history), true)
+    }
+
     async fn prepare_checked(&self, messages: &[AgentMessage]) -> bool {
         if messages.iter().any(|m| matches!(m.message.content, mixdog_core_api::domain::provider::Content::Parts(_))) {
             self.parts.media.prepare(messages).await.is_ok()
@@ -853,6 +881,14 @@ impl Compactor for FreshCompactor {
         let (kept, full) = (Kept::of(summary), Shares::within(u64::MAX, self.config.token_calibration).unwaited());
         let recaps: u64 = kept.recaps.iter().map(|held| held_tokens(&held.recap)).sum();
         recaps > full.recaps || full.history_over(estimate_tokens(&kept.running.history), false)
+    }
+
+    fn merges_ahead(&self, messages: &[AgentMessage], ahead: Option<&HeldHistory>) -> bool {
+        self.summary.as_ref().is_some_and(|summary| summary.combines()) && self.merges_shown(messages, ahead)
+    }
+
+    fn leaves_merge(&self, messages: &[AgentMessage]) -> bool {
+        self.summary.as_ref().is_some_and(|summary| summary.will_combine()) && self.merges_shown(messages, None)
     }
 
     fn said_digest(&self, messages: &[AgentMessage]) -> Option<u64> {
@@ -979,7 +1015,8 @@ impl Compactor for FreshCompactor {
             Err(error) => return Some(Err(error)),
         };
         let covers = (part == Part::History).then_some(read.covers);
-        let work = Work { history: part == Part::History, note: part == Part::Note, forked_only: true, ..read.work(&self.parts, &by.lanes, Some(&by.spent)) };
+        let written = Work { history: part == Part::History, note: part == Part::Note, ..read.work(&self.parts, &by.lanes, Some(&by.spent)) };
+        let work = Work { forked_only: true, joint: Some(&by.joint), ..written };
         Some(summary.write(work).await.map(|handoff| Handoff { covers, ..handoff }))
     }
 
@@ -991,6 +1028,8 @@ impl Compactor for FreshCompactor {
 #[derive(Clone, Debug, Default)]
 pub struct SummaryConfig {
     pub mode: SummaryMode,
+    /// The fork that writes the note never writes the addition of a merge beside it.
+    pub note_alone: bool,
     pub context_window: u64,
     /// Provider token-count calibration (1.0 when the estimate is exact).
     pub token_calibration: f64,
@@ -1017,6 +1056,7 @@ impl PlannedHandoff {
             resolver: session.resolver.clone(),
             config: SummaryConfig {
                 mode: session.summary_mode,
+                note_alone: false,
                 context_window: config.context_window,
                 token_calibration: policy.token_calibration,
                 conversation_threshold_tokens: session.conversation_threshold_tokens,
@@ -1074,6 +1114,13 @@ impl HandoffSource for PlannedHandoff {
         // The memory's own model is the Maintainer's.
         let recap_steps: Vec<RouteStep> = work.recaps.map(|_| RouteStep::Maintainer).into_iter().chain(steps.iter().copied()).collect();
         let lanes = work.lanes.clone();
+        let both = (work.history && work.note && self.combines()).then(Joint::whole);
+        let joint = work.joint.or(both.as_ref());
+        if !self.combines()
+            && let Some(joint) = joint
+        {
+            joint.part();
+        }
         let recipe = Recipe {
             writer: &writer,
             recap_steps: &recap_steps,
@@ -1083,6 +1130,7 @@ impl HandoffSource for PlannedHandoff {
             lanes,
             ahead: work.forked_only,
             may_wait: work.may_wait,
+            joint,
         };
         let note = async {
             if !work.note {
@@ -1097,7 +1145,21 @@ impl HandoffSource for PlannedHandoff {
                 prompt: &|room: &Room| isolated_note_request(room, &work.previous.note, records.get_or_init(|| note_records(work.live, work.redactor))),
                 read: &|text: &str| Ok(text.to_owned()),
             };
-            match writer.note(&route_plan, &isolated).await {
+            let offered = match joint {
+                Some(joint) => joint.offered().await,
+                None => None,
+            };
+            let combined = match offered {
+                Some(combined) => writer.combined(combined).await,
+                None => Ok(None),
+            };
+            let written = match combined {
+                Ok(Some(written)) => Ok(written),
+                Ok(None) => writer.note(&route_plan, &isolated).await,
+                Err(error) if work.forked_only || matches!(error, CompactError::Aborted) => Err(error),
+                Err(_) => writer.note_without_fork(&route_plan.steps, &isolated).await,
+            };
+            match written {
                 Ok(written) => Ok(Some(written)),
                 // Written ahead, the compaction still can.
                 Err(error) if work.forked_only || matches!(error, CompactError::Aborted) || (work.may_wait && !answered(&error)) => Err(error),
@@ -1115,6 +1177,10 @@ impl HandoffSource for PlannedHandoff {
         let (note, route) = note.map_or_else(|| (earlier(), None), |(note, route)| (note, Some(route)));
         kept.note = note;
         Ok(Handoff { kept, failed, covers: None, usage, input_excludes_cache, summary_ms: elapsed_ms(started), route })
+    }
+
+    fn combines(&self) -> bool {
+        !self.config.note_alone && self.config.mode == SummaryMode::Smart && self.fork.warm()
     }
 
     fn can_prepare(&self) -> Result<(), &'static str> {

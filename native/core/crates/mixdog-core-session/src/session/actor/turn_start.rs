@@ -78,6 +78,18 @@ pub fn continues_work(body: &Value) -> bool {
     continues(body, false)
 }
 
+/// The routine of the stored queue `entry`; an entry without its marker is held as a webhook's, whose text no one vouches for.
+fn restored_routine(thread: &ThreadId, entry: &Value) -> super::super::seams::RestoredRoutine {
+    use mixdog_services::bots::RoutineKind;
+    let trigger = entry.pointer("/transcriptMeta/routineTrigger");
+    let text = |key: &str| trigger.and_then(|trigger| trigger[key].as_str()).unwrap_or_default();
+    super::super::seams::RestoredRoutine {
+        kind: if text("kind") == "schedule" { RoutineKind::Schedule } else { RoutineKind::Webhook },
+        agent_id: mixdog_core_base::rooms::ids::agent_id_of_home_session(thread.as_str()).unwrap_or_default(),
+        name: text("name").to_owned(),
+    }
+}
+
 struct TurnLaunch {
     turn: TurnId,
     admitted_pick: Option<Value>,
@@ -94,6 +106,7 @@ struct TurnLaunch {
     goal_reminder: Option<super::super::goal_reminder::GoalReminder>,
     notice: super::super::prompt_notice::CarriedNotice,
     unattended: bool,
+    restored_routine: Option<super::super::seams::RestoredRoutine>,
 }
 
 struct TurnTask {
@@ -758,6 +771,13 @@ impl SessionActor {
         self.starting_end = Some((turn.clone(), TurnEndForm::Display));
         // Dequeue queued work (drained user prompts and completion wakes) in the same atomic outbox unit as its
         // input row and start record, so a crash or failed write leaves it queued instead of dropping it.
+        // A queued routine whose start record is gone (the thread was loaded again) runs as one from what its entry holds.
+        let stored = work
+            .qids
+            .iter()
+            .find_map(|qid| self.projected.queue.iter().find(|q| q.qid == *qid))
+            .filter(|q| routine.is_none() && super::super::pending::is_routine_entry(&q.entry))
+            .map(|q| q.entry.clone());
         for qid in &work.qids {
             if self.projected.queue.iter().any(|q| q.qid == *qid) {
                 self.accept_record(dequeue(qid), Class::Control, Display::None, Vec::new(), Vec::new());
@@ -806,7 +826,9 @@ impl SessionActor {
             None => (None, None),
         };
         let notice = super::super::prompt_notice::CarriedNotice::default();
-        let mut skill_selection = None;
+        let restored_routine = stored.as_ref().map(|entry| restored_routine(&self.id, entry));
+        // Where the entry keeps no selection, none: its text is not trusted.
+        let mut skill_selection = stored.map(|entry| entry[super::super::pending::SKILL_SELECTION].as_str().unwrap_or_default().to_owned());
         let agent = match routine {
             Some(routine) => {
                 skill_selection = routine.skill_selection;
@@ -815,7 +837,7 @@ impl SessionActor {
             }
             None => agent,
         };
-        let unattended = (agent.is_some() && !caller_watchdog) || super::super::goal_lane::automatic(&input_body);
+        let unattended = (agent.is_some() && !caller_watchdog) || restored_routine.is_some() || super::super::goal_lane::automatic(&input_body);
         let prompt_state = prompt_state(&input, submitter.as_ref(), wake);
         // The run is the busy session's running work, which a confirmed stop's abort cancels.
         let core_abort = self.abort_with_core(&cancel);
@@ -935,6 +957,7 @@ impl SessionActor {
             goal_reminder,
             notice,
             unattended,
+            restored_routine,
         });
     }
 
@@ -980,6 +1003,7 @@ impl SessionActor {
             goal_reminder,
             notice,
             unattended,
+            restored_routine,
         } = launch;
         // `noteTurnForCacheWarm` (`ask-session.mjs:313`) runs in the run's task, below.
         let model_context = ModelContext {
@@ -1061,6 +1085,7 @@ impl SessionActor {
             goal_reminder,
             notice,
             unattended,
+            restored_routine,
             verb: super::super::live_end::done_verb(self.turns_closed),
             thread: self.id.clone(),
             turn: turn.clone(),

@@ -53,6 +53,7 @@ mixdog-remote = { workspace = true }
 mixdog-tools = { workspace = true }
 # The code graph helper's host: the composition's one, shared by the tool, the prewarm, the worktree cleanup and the stop.
 mixdog-graph-host = { workspace = true }
+mixdog-image-vault = { workspace = true }
 # The search helper's host: the file service's walks and text searches, and the last stop step.
 mixdog-search-host = { workspace = true }
 mixdog-workspace = { workspace = true }

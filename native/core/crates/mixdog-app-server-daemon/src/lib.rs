@@ -84,6 +84,7 @@ pub mod held_requests;
 mod held_run_scenes;
 pub mod hook_rule_setup;
 pub mod host_runtime_draft;
+mod idle_memory;
 pub mod js_runtime;
 pub mod late_agent_cells;
 pub mod late_lifecycle;

@@ -12,6 +12,13 @@ fn turn(n: usize, words: usize) -> Vec<AgentMessage> {
     messages
 }
 
+/// The part of `whole` that a merge writes whose addition shares its allowance with other parts.
+fn share(prompt: &str, whole: usize) -> usize {
+    let most =
+        prompt.split_once("The addition takes at most ").and_then(|(_, rest)| rest.split_once(' ')).map_or(1_500, |(most, _)| most.parse().expect("a number"));
+    whole * most / 1_500
+}
+
 /// A hundred and twenty turns compacted every third: the conversation has one size, its rules stand word for word until they are withdrawn,
 /// and a recap keeps its bytes from the compaction that made it to the one that merges it.
 #[tokio::test]
@@ -23,7 +30,7 @@ async fn a_long_chain_of_compactions_has_one_size_and_never_rewords_what_it_hold
         Piece::Merge if prompt.contains("\"you may push now\"") => {
             Ok(merged("merged", &[r#"REMOVE: {"quote":"never push without asking","scope":"git","evidence":"you may push now"}"#]))
         }
-        Piece::Merge => Ok(merged(&"merged history ".repeat(200), &[])),
+        Piece::Merge => Ok(merged(&"merged history ".repeat(share(prompt, 200)), &[])),
         _ => usual(piece, prompt),
     });
     let compactor = writing(&model, "openai", 200_000, false);
@@ -78,8 +85,8 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
     let told_by = |gone: &[Vec<usize>], text: &str| -> Vec<usize> {
         text.split('@').filter_map(|part| part.parse::<usize>().ok()).flat_map(|at| gone[at].clone()).collect()
     };
-    let addition = format!("\n{}", "- merged history and more of what was merged\n".repeat(120));
-    let most_added = estimate_tokens(&addition) + 20;
+    let addition = |lines: usize| format!("\n{}", "- merged history and more of what was merged\n".repeat(lines));
+    let most_added = estimate_tokens(&addition(120)) + 40;
     let refuses = Arc::new(AtomicBool::new(false));
     let model = Model::new(0, {
         let (gone, refuses) = (gone.clone(), refuses.clone());
@@ -95,7 +102,7 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
                 gone.push(marks(leaving));
                 let rule = r#"ADD: {"quote":"never  push “without asking”","scope":"git"}"#;
                 let rules = [rule];
-                Ok(merged(&format!("@{}@{addition}", gone.len() - 1), if prompt.contains("without asking") { &rules } else { &[] }))
+                Ok(merged(&format!("@{}@{}", gone.len() - 1, addition(share(prompt, 120))), if prompt.contains("without asking") { &rules } else { &[] }))
             }
             Piece::Condense if refuses.load(Ordering::SeqCst) => Ok("I would rather not\nEND".to_owned()),
             Piece::Condense => {
@@ -104,6 +111,7 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
                 Ok(format!("DROP: {}\nEND", named.join(", ")))
             }
             Piece::Note => Ok("found out ".repeat(100)),
+            Piece::Both => usual(piece, prompt),
         }
     });
     let compactor = writing(&model, "openai", 200_000, true);
@@ -180,8 +188,8 @@ async fn a_hundred_compactions_keep_every_message_in_one_place() {
             assert!(rule.is_some() && line == rule && kept.running.rules.len() == 1, "round {round}: {line:?}");
         }
         let recaps: u64 = kept.recaps.iter().map(|held| estimate_tokens(&held.recap.text)).sum();
-        // Behind a history that could not be condensed the recaps wait to be merged.
-        assert!(recaps <= if refuses.load(Ordering::SeqCst) { 45_000 } else { 28_000 }, "round {round}: {recaps}");
+        // Behind a history that could not be condensed the recaps of three rounds wait to be merged, on top of a full share.
+        assert!(recaps <= if refuses.load(Ordering::SeqCst) { 50_000 } else { 28_000 }, "round {round}: {recaps}");
         largest = largest.max(compactor.estimate_tokens(&out));
         messages = stored(&out);
         if running {

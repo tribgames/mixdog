@@ -147,9 +147,30 @@ impl SessionActor {
         let pending_undo = pending_undo_from_header(&self.projected.header).or_else(|| pending_undo_from_header(&self.acked.header));
         let cwd = self.projected.header.get("cwd").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|s| !s.is_empty()).map(str::to_owned);
         // The preview names a prompt of images alone by their captions.
+        // A routine is named as its marker row is; what the model alone reads is left unnamed.
         let named = |queued: &Queued| {
-            let text = Taken::of(queued).text;
-            if mixdog_js::js_trim(&text).is_empty() { message_text(queued.entry["message"].clone()) } else { text }
+            let entry = &queued.entry;
+            if let Some(trigger) = entry.pointer("/transcriptMeta/routineTrigger") {
+                return ["name", "event"].iter().filter_map(|key| trigger[*key].as_str()).collect::<Vec<_>>().join(" · ");
+            }
+            if super::super::pending::is_runtime_entry(entry)
+                || super::super::goal_lane::is_goal_entry(entry)
+                || entry.get("isMeta") == Some(&Value::Bool(true))
+                || entry.pointer("/options/kickoff") == Some(&Value::Bool(true))
+            {
+                return String::new();
+            }
+            let blank = |text: &str| mixdog_js::js_trim(text).is_empty();
+            let typed = Taken::of(queued).text;
+            if !blank(&typed) {
+                return typed;
+            }
+            let text = entry
+                .pointer("/options/displayText")
+                .and_then(Value::as_str)
+                .filter(|text| !blank(text))
+                .map_or_else(|| message_text(entry["message"].clone()), str::to_owned);
+            mixdog_services::task_reports::send::strip_agent_message_envelope(mixdog_services::bots::strip_routine_trigger_header(&text))
         };
         let queued_entries = self.projected.queue.iter().map(|q| UndoQueuedEntry { qid: q.qid.clone(), entry: q.entry.clone(), text: named(q) }).collect();
         UndoActorSnapshot {

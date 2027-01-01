@@ -4421,6 +4421,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     }
     let worktree_task = worktree_maintenance.start(&maintenance_schedule, &now_ms, b.log.line_log(), worktree_stop.clone());
     crate::op_retention::register(&maintenance_schedule, b.gates.clone(), &now_ms, b.log.line_log());
+    crate::idle_memory::register(&maintenance_schedule, [job_board.clone(), call_board.clone()], read_state.clone(), directory.clone(), &now_ms);
     let maintenance_loop = maintenance_schedule.start(mixdog_core_base::maintenance::DEFAULT_TICK, now_ms.clone(), maintenance_stop.clone());
     let late_temps = tokio::sync::watch::Sender::new(None);
     let storage_work = crate::storage::Work::new(&b.cancel);

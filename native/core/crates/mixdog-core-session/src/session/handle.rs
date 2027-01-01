@@ -66,7 +66,6 @@ use super::prompt_submission::Submission;
 use super::prompt_submission::materialize_prompt_submission;
 use super::prompt_submission::touches_store;
 use super::run::ProducerMsg;
-use super::state::Queued;
 use super::stop;
 use super::view::SnapshotParams;
 use mixdog_core_base::approvals::Lineage;

@@ -30,6 +30,7 @@ mod lines;
 mod markdown;
 mod message;
 mod queued;
+pub use queued::queued_text;
 pub mod skills;
 pub mod tool_failures;
 mod turn_done;

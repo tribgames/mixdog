@@ -681,6 +681,7 @@ async fn prepare_drive(
         review,
         agent_turn,
         unattended,
+        restored_routine: _,
         verb,
         skill_selection: routine_selection,
         input: submitted,

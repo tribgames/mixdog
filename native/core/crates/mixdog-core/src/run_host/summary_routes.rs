@@ -7,6 +7,7 @@ use mixdog_agent::compact::summary_run::{
 use mixdog_agent::env::Clock;
 use mixdog_ai::providers::antigravity_cli::acp_wire::strip_effort_suffix;
 use mixdog_ai::service::routes::{compaction_cache_warm, lighter_subscription_model, request_cache_lifetime};
+use mixdog_core_api::domain::provider::ModelRequest;
 use serde_json::Value;
 
 /// The conversation's own route.
@@ -132,7 +133,7 @@ impl SummaryRoutes {
 
     /// `model: resolveHandoffSummaryModel(sessionRef) || model` (`pre-send-compact.mjs`, `compaction-runner.mjs`), then
     /// `resolveSessionRoute`: the session's provider with that model.
-    fn session_model(session: &SessionRoute) -> &str {
+    pub(super) fn session_model(session: &SessionRoute) -> &str {
         session.summary_model.as_deref().filter(|model| !model.is_empty()).unwrap_or(&session.model)
     }
 
@@ -215,6 +216,14 @@ pub struct SavedRequest {
 pub trait ForkSender: Send + Sync {
     /// `shorter`: the previous answer was cut off by the output limit.
     async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure>;
+    /// The saved request itself; `None` where it cannot be read.
+    async fn saved(&self) -> Option<Arc<ModelRequest>> {
+        None
+    }
+    /// The same fork with `prompt` in place of the note's instruction.
+    async fn send_prompt(&self, _route: &SummaryRoute, _prompt: &str) -> Result<SummaryResponse, SummaryFailure> {
+        Err(SummaryFailure::NotSent)
+    }
 }
 
 /// `compactionForkRequest` and `compactionCacheWarm` of one session at one moment.
@@ -260,6 +269,15 @@ impl ForkSource for SessionFork {
 
     async fn send_shorter(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
         self.sender.send(route, true).await
+    }
+
+    async fn saved(&self) -> Option<Arc<ModelRequest>> {
+        self.forkable()?;
+        self.sender.saved().await
+    }
+
+    async fn send_prompt(&self, route: &SummaryRoute, prompt: &str) -> Result<SummaryResponse, SummaryFailure> {
+        self.sender.send_prompt(route, prompt).await
     }
 }
 

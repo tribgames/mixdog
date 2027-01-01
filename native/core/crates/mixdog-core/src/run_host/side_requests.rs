@@ -148,24 +148,41 @@ pub(crate) struct RequestFork {
 #[async_trait]
 impl ForkSender for RequestFork {
     async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
-        if self.provider_name != route.provider_name || self.request.model != route.model {
-            return Err(SummaryFailure::Failed("saved compaction request is on a different route".to_owned()));
-        }
+        self.on_its_route(route)?;
         self.send_fork(shorter).await
+    }
+
+    async fn saved(&self) -> Option<Arc<ModelRequest>> {
+        Some(self.request.clone())
+    }
+
+    async fn send_prompt(&self, route: &SummaryRoute, prompt: &str) -> Result<SummaryResponse, SummaryFailure> {
+        self.on_its_route(route)?;
+        self.send_forked_with(prompt).await
     }
 }
 
 impl RequestFork {
+    fn on_its_route(&self, route: &SummaryRoute) -> Result<(), SummaryFailure> {
+        if self.provider_name != route.provider_name || self.request.model != route.model {
+            return Err(SummaryFailure::Failed("saved compaction request is on a different route".to_owned()));
+        }
+        Ok(())
+    }
+
     /// The compaction's fork of the saved request, sent on its provider.
     pub(crate) async fn send_fork(&self, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
+        if shorter { self.send_forked_with(&format!("{NOTE_REQUEST}{SHORTER_REQUEST}")).await } else { self.send_forked_with(NOTE_REQUEST).await }
+    }
+
+    async fn send_forked_with(&self, prompt: &str) -> Result<SummaryResponse, SummaryFailure> {
         let reply = self
             .reply
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .ok_or_else(|| SummaryFailure::Failed("saved compaction request has no settled reply".to_owned()))?;
-        let prompt = if shorter { format!("{NOTE_REQUEST}{SHORTER_REQUEST}") } else { NOTE_REQUEST.to_owned() };
-        let mut fork = forked_request(&self.request, Some(&reply), &prompt);
+        let mut fork = forked_request(&self.request, Some(&reply), prompt);
         at_medium_effort(&mut fork, &self.provider_name);
         // The ledger source, and a transport scope of its own: no pooled socket or response chain of the
         // main session is touched (`forkTransportScope(sessionId, 'compact')`).
@@ -340,6 +357,36 @@ mod tests {
         let response = side.store.fork_sender(&thread).send(&route, false).await.unwrap();
         assert_eq!(response.text, "the summary");
         assert!(!response.tool_call);
+    }
+
+    /// A compaction's own prompt goes on the same saved request, only while that is the one it may fork.
+    #[tokio::test]
+    async fn a_prompt_of_the_compactions_own_forks_the_saved_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let side = side(dir.path()).await;
+        let provider = Arc::new(MockProvider::new([MockAttempt::Body(b"t:both\ndone\n".to_vec())]));
+        let tap = side.tap(run(provider.clone(), false));
+        let thread = ThreadId::from("t");
+        tap.begin(&request("hi")).settle(&reply("ok"));
+        let (_, sender) = side.store.compaction_fork(&thread).unwrap();
+        assert_eq!(sender.saved().await.unwrap().messages, request("hi").messages);
+        let route = |model: &str| SummaryRoute {
+            step: RouteStep::Session,
+            provider_name: "mock".into(),
+            model: model.into(),
+            context_window: 100_000,
+            model_window: 100_000,
+            calibration: 1.0,
+            fast: false,
+            effort: None,
+            sender: Arc::new(Quiet),
+        };
+        assert!(matches!(sender.send_prompt(&route("another"), "write both").await, Err(SummaryFailure::Failed(_))));
+        assert_eq!(sender.send_prompt(&route("mock-model"), "write both").await.unwrap().text, "both");
+
+        side.store.retire_compaction_fork(&thread);
+        assert!(sender.saved().await.is_none(), "compacted since");
+        assert!(matches!(sender.send_prompt(&route("mock-model"), "write both").await, Err(SummaryFailure::NotSent)));
     }
 
     /// A gate answering the fork's writes in order (`true`: admitted).

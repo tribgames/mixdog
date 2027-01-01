@@ -988,8 +988,11 @@ fn collect_discarded_queued_entries(actor: &UndoActorSnapshot, affected_turns: &
 }
 
 fn collect_discarded_queued_messages(actor: &UndoActorSnapshot, affected_turns: &[String], cut_ordinal: u64) -> UndoDiscardedQueuedMessages {
-    let texts: Vec<String> = collect_discarded_queued_entries(actor, affected_turns, cut_ordinal).into_iter().map(|(_, text)| text).collect();
-    UndoDiscardedQueuedMessages { count: u32::try_from(texts.len()).unwrap_or(u32::MAX), texts }
+    let entries = collect_discarded_queued_entries(actor, affected_turns, cut_ordinal);
+    let count = u32::try_from(entries.len()).unwrap_or(u32::MAX);
+    // An entry with nothing to name is counted, but is no row of the preview.
+    let texts = entries.into_iter().map(|(_, text)| text).filter(|text| !text.is_empty()).collect();
+    UndoDiscardedQueuedMessages { count, texts }
 }
 
 fn build_preview_response(

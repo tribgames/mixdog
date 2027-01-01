@@ -5180,6 +5180,13 @@
         "cwd": {
           "type": "string"
         },
+        "expectedHead": {
+          "description": "The head commit the caller saw: GitHub refuses the merge once the pull request has another.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "method": true,
         "opId": {
           "type": "string"

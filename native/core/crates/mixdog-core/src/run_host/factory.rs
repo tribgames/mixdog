@@ -283,6 +283,11 @@ pub trait RunParts: Send + Sync + 'static {
     /// The turn's host parts; a refusal fails the turn with its error.
     async fn assemble(&self, input: AssembleInput<'_>) -> Result<Assembled, TurnError>;
 
+    /// Marks the thread as `routine`'s unattended run until the mark is dropped.
+    fn mark_routine_run(&self, _thread: &ThreadId, _routine: &mixdog_core_session::session::RestoredRoutine) -> Option<super::unattended::RunMark> {
+        None
+    }
+
     /// The agents that run turns outside the loop; a host with none runs every turn in the loop.
     fn outside_agents(&self) -> Option<Arc<dyn OutsideAgents>> {
         None
@@ -428,10 +433,13 @@ impl RunFactory for RunHostFactory {
             asked: Arc::default(),
         };
         let cancel = run.cancel.clone();
+        // Marked before anything of the turn runs, until it ends.
+        let routine_mark = run.restored_routine.as_ref().and_then(|routine| parts.mark_routine_run(&run.thread, routine));
         // The turn's future is large: it is built and boxed here, so no copy of it is made on the stack of the thread that polls it.
         let turn: Pin<Box<dyn Future<Output = RunOutcome> + Send>> = Box::pin(drive_turn(parts, liveness, search_usage, run, before_loop.asked.clone()));
         Box::pin(async move {
             let _standby_hold = standby_hold;
+            let _routine_mark = routine_mark;
             // Its token is the one every store and route read the turn makes waits under.
             let outcome = mixdog_agent::compact::blob_reads::within_turn(cancel, turn).await;
             before_loop.settle(outcome).await

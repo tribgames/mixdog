@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
 
 use mixdog_core_api::domain::tool::ToolContext;
 use sha2::Digest as _;
@@ -351,6 +353,8 @@ pub(super) struct View {
     read: bool,
     /// Which responses delivered its rows.
     delivered: Delivered,
+    /// [`Inner::clock`] when its rows were last shown.
+    shown_at: u64,
     /// The view a call naming none takes its numbers from, when the file's newest read view is of other bytes: `tag` is
     /// that read's, `lines` the file's now.
     pub changed: bool,
@@ -358,7 +362,7 @@ pub(super) struct View {
 
 impl View {
     fn new(key: Hash, digest: Hash, raw: Hash, lines: Arc<Lines>, read: bool) -> Self {
-        Self { tag: tag_of(&key), key, digest, raw, lines, shown: Shown::default(), read, delivered: Delivered::default(), changed: false }
+        Self { tag: tag_of(&key), key, digest, raw, lines, shown: Shown::default(), read, delivered: Delivered::default(), shown_at: 0, changed: false }
     }
 
     /// Whether a read showed the view's rows; otherwise an edit's result or refusal did.
@@ -422,7 +426,7 @@ struct Inner {
     clock: u64,
     /// Results' views recorded so far, which salts each one's tag.
     results: u64,
-    /// What evicted views showed, oldest first.
+    /// What evicted views showed, the longest ago shown first.
     retired: VecDeque<Retired>,
     retired_bytes: usize,
     /// The rows searches showed, per session and file.
@@ -597,6 +601,8 @@ struct FileViews {
     /// Newest first.
     views: Vec<View>,
     touched: u64,
+    /// When its session last used it or was last seen live ([`ViewStore::retire_unused`]).
+    used: Instant,
     /// The edits this session made of the file, oldest first: the newest [`STEPS_PER_FILE`], each of at most
     /// [`MAX_STEP_RUNS`] runs, kept while a view of the file is.
     steps: Vec<Step>,
@@ -664,6 +670,7 @@ struct Retired {
     shown: Shown,
     read: bool,
     delivered: Delivered,
+    shown_at: u64,
 }
 
 impl Retired {
@@ -686,6 +693,7 @@ impl Retired {
             shown: self.shown.clone(),
             read: self.read,
             delivered: self.delivered.clone(),
+            shown_at: self.shown_at,
             changed: false,
         }
     }
@@ -803,8 +811,10 @@ impl ViewStore {
         }
         inner.clock += 1;
         let clock = inner.clock;
-        let file = inner.files.entry(key.clone()).or_insert_with(|| FileViews { views: Vec::new(), touched: clock, steps: Vec::new() });
+        view.shown_at = clock;
+        let file = inner.files.entry(key.clone()).or_insert_with(|| FileViews { views: Vec::new(), touched: clock, used: Instant::now(), steps: Vec::new() });
         file.touched = clock;
+        file.used = Instant::now();
         let added = view.bytes();
         file.views.insert(0, view);
         let dropped: Vec<View> = file.views.drain(VIEWS_PER_FILE.min(file.views.len())..).collect();
@@ -823,6 +833,7 @@ impl ViewStore {
         let clock = inner.clock;
         let file = inner.files.get_mut(&(scope.to_owned(), path.to_owned()))?;
         file.touched = clock;
+        file.used = Instant::now();
         file.views.iter().find(|v| v.tag == tag).cloned()
     }
 
@@ -975,7 +986,9 @@ impl ViewStore {
             }
             let shown = Shown::of(rows.clone(), rows);
             headers.push(header(&super::common::display_path(abs.as_path(), &ctx.cwd), &tag));
-            pending.push(Retired { scope: scope.to_owned(), path, key, raw, digest: None, shown, read: false, delivered: Delivered::default() });
+            inner.clock += 1;
+            let shown_at = inner.clock;
+            pending.push(Retired { scope: scope.to_owned(), path, key, raw, digest: None, shown, read: false, delivered: Delivered::default(), shown_at });
         }
         if !headers.is_empty() {
             let tagged = tag_below(answer, &headers.join("\n"), "");
@@ -1182,6 +1195,7 @@ impl ViewStore {
             shown: Shown::of(seen, whole),
             read: true,
             delivered: Delivered::default(),
+            shown_at: 0,
             changed,
         })
     }
@@ -1249,6 +1263,29 @@ impl ViewStore {
         inner.noted.retain(|noted| noted.scope != scope);
     }
 
+    /// Lets go of the texts of sessions not `live`, unused for `idle`. What their views showed is kept as of any evicted view:
+    /// a session that goes on still edits by them while the file is as it was.
+    pub(super) fn retire_unused(&self, live: &dyn Fn(&str) -> bool, idle: Duration) {
+        let now = Instant::now();
+        let mut inner = self.lock();
+        for ((scope, _), file) in &mut inner.files {
+            if live(scope) {
+                file.used = now;
+            }
+        }
+        let unused: Vec<_> = inner.files.extract_if(|_, file| now.duration_since(file.used) >= idle).collect();
+        if unused.is_empty() {
+            return;
+        }
+        inner.files.shrink_to_fit();
+        inner.bytes = inner.bytes.saturating_sub(unused.iter().map(|(_, file)| file.bytes()).sum());
+        for (key, file) in unused {
+            for view in file.views {
+                retire(&mut inner, &key, view);
+            }
+        }
+    }
+
     /// The results of `calls`, calls of model response `response`, reached `scope` cut short or not at all: the rows they
     /// showed are not rows the model received. What the response's other calls showed stays.
     pub fn withhold(&self, scope: &str, response: u64, calls: &[String]) {
@@ -1256,20 +1293,30 @@ impl ViewStore {
     }
 }
 
-/// Keeps what the evicted `view` of `key` showed; past [`MAX_RETIRED_BYTES`] the oldest kept go first.
+/// Keeps what the evicted `view` of `key` showed; past [`MAX_RETIRED_BYTES`] those shown the longest ago go first.
 fn retire(inner: &mut Inner, (scope, path): &(String, String), view: View) {
-    let (mut shown, mut delivered) = (view.shown, view.delivered);
+    let (mut shown, mut delivered, mut shown_at) = (view.shown, view.delivered, view.shown_at);
     if let Some(at) = inner.retired.iter().position(|r| r.of(scope, path) && r.key == view.key && r.raw == view.raw)
         && let Some(old) = inner.retired.remove(at)
     {
         inner.retired_bytes = inner.retired_bytes.saturating_sub(old.bytes());
         shown = old.shown.union(shown);
         delivered.join(&old.delivered);
+        shown_at = shown_at.max(old.shown_at);
     }
     shown.shrink();
     delivered.shrink();
-    let entry =
-        Retired { scope: scope.clone(), path: path.clone(), key: view.key, digest: Some(view.digest), raw: view.raw, shown, read: view.read, delivered };
+    let entry = Retired {
+        scope: scope.clone(),
+        path: path.clone(),
+        key: view.key,
+        digest: Some(view.digest),
+        raw: view.raw,
+        shown,
+        read: view.read,
+        delivered,
+        shown_at,
+    };
     keep_retired(inner, entry);
 }
 
@@ -1278,7 +1325,8 @@ fn keep_retired(inner: &mut Inner, entry: Retired) {
     if bytes > MAX_RETIRED_BYTES {
         return;
     }
-    inner.retired.push_back(entry);
+    let at = inner.retired.partition_point(|kept| kept.shown_at <= entry.shown_at);
+    inner.retired.insert(at, entry);
     inner.retired_bytes += bytes;
     while inner.retired_bytes > MAX_RETIRED_BYTES
         && let Some(old) = inner.retired.pop_front()
@@ -1641,6 +1689,43 @@ mod tests {
         assert!(!Arc::ptr_eq(&one.lines, &read("three", "a\r\nb\r\n").lines), "other line ends are another text");
         store.forget_scope("one");
         assert!(store.latest("one", "a.txt").is_none() && store.latest("two", "a.txt").is_some_and(|view| view.shows(1, 1)));
+    }
+
+    #[test]
+    fn an_unloaded_sessions_unused_text_goes_and_its_lines_still_name_the_unchanged_file() {
+        let store = ViewStore::default();
+        let (text, raw) = (Arc::new(lines("a\nb\n")), digest_bytes(b"a\nb\n"));
+        let [live, gone] =
+            ["live", "gone"].map(|scope| store.record(scope, "a.txt", Arc::clone(&text), raw, &Shown::of(vec![1], vec![1]), Source::Read(None)).unwrap());
+        store.retire_unused(&|_| false, Duration::from_secs(3600));
+        assert!(store.latest("gone", "a.txt").is_some(), "used lately");
+        // A live session's file was used as of this sweep.
+        store.retire_unused(&|scope| scope == "live", Duration::from_nanos(1));
+        assert!(store.latest("live", "a.txt").is_some_and(|view| view.tag == live) && store.latest("gone", "a.txt").is_none());
+        let held: usize = store.lock().files.values().map(FileViews::bytes).sum();
+        assert_eq!(store.lock().bytes, held);
+        assert!(matches!(store.lookup("gone", "a.txt", &gone, &text, raw), Found::Held(view) if view.shows(1, 1)));
+        assert!(matches!(store.lookup("gone", "a.txt", &gone, &Arc::new(lines("c\n")), digest_bytes(b"c\n")), Found::Changed));
+    }
+
+    #[test]
+    fn evicted_views_keep_the_order_they_were_shown_in_whatever_evicts_them() {
+        let store = ViewStore::default();
+        let show = |text: &str, source| {
+            store.record("s", "a.txt", Arc::new(lines(text)), digest_bytes(text.as_bytes()), &Shown::of(vec![1], vec![1]), source).unwrap()
+        };
+        let (first, second) = ("a\nb\n", "new\na\nb\n");
+        show(first, Source::Read(None));
+        let newest = show(second, Source::Read(None));
+        for _ in 1..VIEWS_PER_FILE {
+            show(second, Source::Result);
+        }
+        assert_eq!(store.lock().retired.len(), 1, "the first view went to make room");
+        store.retire_unused(&|_| false, Duration::ZERO);
+        assert_eq!(store.lock().retired.len(), VIEWS_PER_FILE + 1);
+        // The file is back to the first text; the numbers the session saw last are the second's.
+        let read = store.newest_read("s", "a.txt", &Arc::new(lines(first)), digest_bytes(first.as_bytes()));
+        assert_eq!(read.unwrap().map(|view| view.tag), Err(newest));
     }
 
     #[test]

@@ -522,6 +522,7 @@ impl SessionActor {
                     && !completions::is_notification(&q.entry)
                     && !super::super::super::goal_lane::is_goal_entry(&q.entry)
                     && !pending::is_slash_entry(&q.entry)
+                    && !pending::is_routine_entry(&q.entry)
             })
             .map(|q| QueuedId::from(q.qid.as_str()))
             .collect();
@@ -549,6 +550,7 @@ impl SessionActor {
                     && !self.sending_steers.contains_key(q.qid.as_str())
                     && !self.queued_stopped(q)
                     && !super::super::super::control::is_held_by_stop(&q.entry)
+                    && !pending::is_routine_entry(&q.entry)
                     && within_priority(&q.entry, max_priority)
             })
             .filter(|q| self.acked.queue.iter().any(|acked| acked.qid == q.qid))
@@ -1535,6 +1537,7 @@ impl SessionActor {
         !completions::is_notification(entry)
             && !super::super::super::goal_lane::is_goal_entry(entry)
             && !pending::is_slash_entry(entry)
+            && !pending::is_routine_entry(entry)
             && entry.get("isMeta") != Some(&Value::Bool(true))
             && entry.get("mode").and_then(Value::as_str) != Some("pending-resume")
     }
@@ -1584,6 +1587,7 @@ impl SessionActor {
                     && !super::super::super::control::is_held_by_stop(&q.entry)
                     && within_priority(&q.entry, max_priority)
                     && !pending::is_slash_entry(&q.entry)
+                    && !pending::is_routine_entry(&q.entry)
                     && !self.waits_for_route(&q.entry, *at)
             })
             .map(|(_, q)| q)

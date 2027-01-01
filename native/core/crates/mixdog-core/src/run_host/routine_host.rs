@@ -292,7 +292,7 @@ impl CoreRoutineSessions {
     }
 }
 
-fn run_kind(kind: RoutineKind) -> RunKind {
+pub(super) fn run_kind(kind: RoutineKind) -> RunKind {
     if kind == RoutineKind::Webhook { RunKind::Webhook } else { RunKind::Schedule }
 }
 

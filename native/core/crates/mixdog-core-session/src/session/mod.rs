@@ -314,6 +314,7 @@ pub use self::seams::NewThreadTools;
 pub use self::seams::OpenedLog;
 pub use self::seams::PrefixGuardSlot;
 pub use self::seams::RecordCodec;
+pub use self::seams::RestoredRoutine;
 pub use self::seams::ResumedTools;
 pub use self::seams::RoomMemberEvents;
 pub use self::seams::RunFactory;

@@ -270,7 +270,30 @@ async fn a_rule_beside_no_addition_is_kept() {
     messages.extend(talk(0, 10, 1_600));
     let out = compactor.compact(in_window(&messages, 32_000)).await.expect("compacts").messages;
     assert!(model.asked(Piece::Merge)[0].contains("HISTORY:\n<the addition>"), "it was to add");
-    assert_eq!(quotes(&Kept::of(summary_of(&out))), ["never touch prod"]);
+    let kept = Kept::of(summary_of(&out));
+    assert_eq!(quotes(&kept), ["never touch prod"]);
+    assert!(!kept.running.history.is_empty(), "what left is asked for again");
+}
+
+/// A route that lifts one of two rules of the same words, without an addition, and the next one that says it again.
+#[tokio::test]
+async fn a_rule_lifted_twice_takes_no_other_with_it() {
+    let asked = AtomicUsize::new(0);
+    let model = Model::new(0, move |piece, prompt| match piece {
+        Piece::Merge if prompt.contains("stop committing") => {
+            let addition = if asked.fetch_add(1, Ordering::SeqCst) == 0 { "(none)" } else { "m" };
+            Ok(merged(addition, &[r#"REMOVE: {"quote":"yes","scope":"commit","evidence":"stop committing"}"#]))
+        }
+        _ => usual(piece, prompt),
+    });
+    let compactor = writing(&model, "openai", 32_000, false);
+    let yes = |scope: &str| RuleEntry { scope: scope.to_owned(), ..rule("yes") };
+    let mut messages = going_on(Kept { running: RunningSummary { rules: vec![yes("commit"), yes("delete")], history: String::new() }, ..Kept::default() });
+    messages.extend([AgentMessage::assistant("done", Vec::new()), AgentMessage::user("stop committing"), AgentMessage::assistant("I will", Vec::new())]);
+    messages.extend(talk(0, 10, 1_600));
+    let out = compactor.compact(in_window(&messages, 32_000)).await.expect("compacts").messages;
+    let scopes: Vec<_> = Kept::of(summary_of(&out)).running.rules.into_iter().map(|rule| rule.scope).collect();
+    assert_eq!(scopes, ["delete"]);
 }
 
 /// An addition out of its form, or in no one's words, leaves the messages it is from to be read.

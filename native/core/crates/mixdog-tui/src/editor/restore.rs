@@ -45,7 +45,19 @@ fn field_string(entry: &Value, name: &str) -> Option<String> {
 /// (`displayText`, else `text`, else `prompt`) joined with newlines, blank texts left out.
 pub fn queued_restore_projection(entries: &[Value], selected_id: &str) -> QueuedRestoreProjection {
     let target = js_trim(selected_id);
-    let selected: Vec<&Value> = entries.iter().filter(|entry| target.is_empty() || field_string(entry, "id").unwrap_or_default() == target).collect();
+    // What is not a person's is not theirs to take back: the core leaves it queued. A core that marks no item
+    // `typed: false` is read by its routine and `lead` sender.
+    let app_authored = |entry: &&Value| match entry.get("typed").and_then(Value::as_bool) {
+        Some(typed) => !typed,
+        None => {
+            field_string(entry, "sender").unwrap_or_default() == "lead" || field_string(entry, "text").is_some_and(|text| text.starts_with("[Routine trigger]"))
+        }
+    };
+    let selected: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| !app_authored(entry))
+        .filter(|entry| target.is_empty() || field_string(entry, "id").unwrap_or_default() == target)
+        .collect();
     let ids = selected.iter().map(|entry| field_string(entry, "id").unwrap_or_default()).filter(|id| !id.is_empty());
     let text = selected
         .iter()

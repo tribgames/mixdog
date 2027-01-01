@@ -768,14 +768,19 @@ impl Worktrees {
     }
 
     /// Deletes what earlier removals moved away and could not delete yet, naming what stays with what blocks it, and ends the
-    /// restores that were interrupted.
+    /// archives and restores that were interrupted. A folder that was set apart is named as long as it is there.
     async fn finish_moved_away(&self, report: &mut ReconcileReport, cancel: &CancellationToken) -> Result<(), ScmFailure> {
-        for (folder, blocker) in self.sweep_trash(cancel).await? {
-            let left = remnant("directory", Some(&folder.to_string_lossy()), Some(&blocker));
+        let mut told = |folder: &Path, reason: &str, blocker: &str| {
+            let left = remnant("directory", Some(&folder.to_string_lossy()), Some(blocker));
             let id = folder.file_name().unwrap_or_default().to_string_lossy();
-            report.kept.push(json!({ "id": id, "reason": "deleting", "remaining": [left] }));
+            report.kept.push(json!({ "id": id, "reason": reason, "remaining": [left] }));
+        };
+        for (folder, blocker) in self.sweep_trash(cancel).await?.into_iter().chain(self.settle_archives(cancel).await?) {
+            told(&folder, "deleting", &blocker);
         }
-        self.settle_archives(cancel).await?;
+        for folder in self.folders_apart(cancel).await? {
+            told(&folder, "incomplete", "it changed after its worktree was saved; Mixdog does not delete it");
+        }
         self.settle_attempts(cancel).await
     }
 

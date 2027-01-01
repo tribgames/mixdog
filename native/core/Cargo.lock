@@ -4812,6 +4812,7 @@ dependencies = [
  "mixdog-fsio",
  "mixdog-graph-host",
  "mixdog-image-egress",
+ "mixdog-image-vault",
  "mixdog-imaging",
  "mixdog-js",
  "mixdog-launch",

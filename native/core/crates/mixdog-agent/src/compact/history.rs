@@ -4,15 +4,17 @@
 
 use std::hash::Hasher;
 use std::ops::Range;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use futures::StreamExt;
 use futures::future::{AbortHandle, BoxFuture, abortable};
 use futures::stream::FuturesUnordered;
 use mixdog_js::token_estimate::estimate_tokens;
 use mixdog_js::utf16_len;
+use tokio::sync::oneshot;
 
+use super::combined::{Addition, Combined, Departing, Joint};
 use super::kept::{Held, Kept};
 use super::lanes::{Lane, Lanes};
 use super::recap::{self, Recap, RecapRow, RecapStore, RecapText};
@@ -23,6 +25,8 @@ use crate::env::CompactError;
 
 /// The most tokens of recaps and user messages one merge reads.
 const MERGE_MAX_TOKENS: u64 = 16_000;
+/// The most recaps of one merge that adds to the history: of more, a model at times told only the last ones.
+const MERGE_MAX_RECAPS: usize = 12;
 /// What is shorter is not cut in two for a route without room for it.
 const HALVES_LEAST_TOKENS: u64 = 4_000;
 /// The share of its source a recap takes, before it is made.
@@ -170,6 +174,8 @@ pub struct Recipe<'a> {
     pub ahead: bool,
     /// The conversation goes on as it is where no model is reached: a stretch or a merge that none answers ends the writing.
     pub may_wait: bool,
+    /// What joins it to the writing of the note, whose fork can write the addition of the first merge.
+    pub joint: Option<&'a Joint>,
 }
 
 /// A stretch of the conversation in time order.
@@ -222,6 +228,7 @@ impl Slot {
     }
 }
 
+#[derive(Default)]
 struct Batch {
     leaving: Vec<Recap>,
     /// How many of the oldest stretches leave with it.
@@ -233,6 +240,31 @@ struct Batch {
     said: Vec<RecapRow>,
     /// The history gains what `leaving` adds to it; else the messages are only read for rules.
     adds: bool,
+    /// The most tokens the addition takes.
+    most: u64,
+    /// What is left of the batch it is a part of.
+    rest: Option<Rest>,
+    /// It was said once already that `leaving` adds nothing.
+    adds_nothing: bool,
+}
+
+/// The parts still due of a batch of more recaps than one merge tells.
+#[derive(Clone, Copy)]
+struct Rest {
+    recaps: usize,
+    /// What they may add to the history together.
+    most: u64,
+}
+
+/// How many of `sizes` one merge reads beside `tokens`: at least one of them where that is none.
+fn within(mut tokens: u64, sizes: impl Iterator<Item = u64>) -> usize {
+    sizes
+        .take_while(|size| {
+            let fits = tokens == 0 || tokens + size <= MERGE_MAX_TOKENS;
+            tokens += size;
+            fits
+        })
+        .count()
 }
 
 enum Done {
@@ -241,7 +273,14 @@ enum Done {
         leave: usize,
         adds: bool,
         read: Vec<usize>,
+        rest: Option<Rest>,
         merged: Result<RunningSummary, CompactError>,
+    },
+    /// A merge whose addition the note's fork was to write, beside what the routes wrote of the rules.
+    Combined {
+        batch: Batch,
+        addition: Option<Addition>,
+        rules: Result<RunningSummary, CompactError>,
     },
     /// The whole history, its oldest part condensed.
     Condensed(Result<String, CompactError>),
@@ -323,6 +362,8 @@ impl Recipe<'_> {
     /// ([`Held::unread`]). Written [`Self::ahead`], such a stretch is left to be written ([`Held::unmade`]). The note is not
     /// carried. Cancel-safe: nothing of it is anyone's until it returns, but the recaps the memory keeps.
     pub async fn write(&self, previous: &Kept, material: &Material) -> Result<(Kept, bool), CompactError> {
+        // Dropped where nothing is offered: the note waits for it.
+        let offer = self.joint.and_then(Joint::offer);
         let mut run = Run {
             recipe: self,
             material,
@@ -335,7 +376,16 @@ impl Recipe<'_> {
             refusals: 0,
             condense_failed: false,
             recap_failed: false,
+            combined: None,
+            adds_nothing: 0,
+            rest: None,
         };
+        if let Some(offer) = offer {
+            run.combined = run.combine(offer).await;
+            if run.combined.is_none() && run.recaps_over() {
+                mixdog_rt::turn_trace!("[compact] merge combined=no");
+            }
+        }
         run.finish().await?;
         if run.slots.iter().any(|slot| slot.counted) {
             let readers = self.writer.names(self.merge_steps).await;
@@ -466,26 +516,46 @@ impl Recipe<'_> {
     /// the other; the changes to the rules are checked against the whole messages all the same.
     async fn merge(&self, previous: RunningSummary, batch: &Batch, said: &[RecapRow]) -> Result<RunningSummary, CompactError> {
         let Batch { leaving, adds, .. } = batch;
-        let request = running::merge_request(&previous, leaving, said, *adds, self.shares.history.min(ADDITION_MOST_TOKENS));
-        let refused = AtomicBool::new(false);
+        let request = running::merge_request(&previous, leaving, said, *adds, batch.most);
+        let refused = AtomicBool::new(batch.adds_nothing);
+        // The rules added by a reply that was refused for its missing addition: the next one may not tell them.
+        let told = Mutex::new(Vec::new());
         let read = |reply: &str| {
+            let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
             let read = |adds| running::apply(&previous, reply, leaving, &batch.said, adds);
-            match read(*adds) {
-                // Said a second time it is so: what leaves is in the history already, and would else hold up all that follows it.
-                Err(why) if why == running::ADDS_NOTHING && refused.swap(true, Ordering::Relaxed) => read(false),
-                read => read,
-            }
-            .map_err(unread)
+            let mut merged = match read(*adds) {
+                Err(why) if why == running::ADDS_NOTHING => {
+                    let rules = read(false).map_err(unread)?;
+                    // Said a second time it is so: what leaves is in the history already, and would else hold up all that follows it.
+                    if !refused.swap(true, Ordering::Relaxed) {
+                        *told = rules.rules.into_iter().filter(|rule| !previous.holds(rule)).collect();
+                        return Err(unread(why));
+                    }
+                    rules
+                }
+                read => read.map_err(unread)?,
+            };
+            merged.hold(&told);
+            Ok(merged)
         };
         let ask = Ask { what: "merge", system: MERGE_SYSTEM, prompt: &|room: &Room| room.holds(MERGE_SYSTEM, &request).then(|| request.clone()), read: &read };
         match (self.writer.ask(self.merge_steps, &ask).await, halves(said, OVERLAP_CHARS)) {
             (Err(CompactError::Overflow(_)), Some((first, rest))) => {
                 let merged = Box::pin(self.merge(previous, batch, &first)).await?;
-                let rest_alone = Batch { leaving: Vec::new(), leave: 0, read: Vec::new(), sent: Vec::new(), said: batch.said.clone(), adds: false };
+                let rest_alone = Batch { said: batch.said.clone(), ..Batch::default() };
                 Box::pin(self.merge(merged, &rest_alone, &rest)).await
             }
             (written, _) => written.map(|(merged, _)| merged),
         }
+    }
+
+    /// The rules in force after `batch`, its addition being written elsewhere. What leaves can only end a permission for one piece of
+    /// work.
+    async fn rules(&self, previous: RunningSummary, batch: &Batch) -> Result<RunningSummary, CompactError> {
+        if batch.sent.is_empty() && !previous.rules.iter().any(|rule| rule.once) {
+            return Ok(previous);
+        }
+        self.merge(previous, batch, &batch.sent).await
     }
 
     /// `history` with its oldest part at its share: all of one that is not far over it, else the first step of several.
@@ -529,9 +599,44 @@ struct Run<'a> {
     refusals: usize,
     condense_failed: bool,
     recap_failed: bool,
+    /// The first merge, where the note's fork writes its addition, and that.
+    combined: Option<(Batch, oneshot::Receiver<Addition>)>,
+    /// How many of the oldest stretches were said to add nothing.
+    adds_nothing: usize,
+    rest: Option<Rest>,
 }
 
 impl<'a> Run<'a> {
+    /// Leaves the addition of the first merge to the note's fork, where the request it forks shows the recaps that leave. Only recaps
+    /// of earlier compactions can be among them, so none of this one is waited for; what the user said since is read beside them.
+    async fn combine(&self, offer: oneshot::Sender<Combined>) -> Option<(Batch, oneshot::Receiver<Addition>)> {
+        if !self.recaps_over() || self.history_over() {
+            return None;
+        }
+        let writer = self.recipe.writer;
+        let visible = writer.visible().await?;
+        let mut left: u64 = self.slots.iter().map(|slot| slot.tokens).sum();
+        let mut leaving = Vec::new();
+        for slot in self.slots.iter().take(visible.recaps.len()) {
+            let held = slot.recap.as_ref().filter(|recap| slot.rows.is_none() && slot.unread.is_empty() && !recap.text.is_empty());
+            let Some(recap) = held.filter(|_| left > self.recipe.shares.recaps_left()) else { break };
+            left = left.saturating_sub(slot.tokens);
+            leaving.push(recap.clone());
+        }
+        let leave = within(0, self.slots[..leaving.len()].iter().map(|slot| slot.tokens));
+        leaving.truncate(leave);
+        let texts = leaving.iter().map(|recap| recap.text.clone()).collect();
+        let departing = Departing::of(visible, texts, &self.running.history, self.addition_most())?;
+        if !writer.combines(&departing).await {
+            return None;
+        }
+        let taken: u64 = self.slots[..leave].iter().map(|slot| slot.tokens).sum();
+        let batch = Batch { leaving, leave, ..self.words(taken) };
+        let (answer, addition) = oneshot::channel();
+        offer.send(Combined { departing, answer }).ok()?;
+        Some((batch, addition))
+    }
+
     async fn finish(&mut self) -> Result<(), CompactError> {
         let lanes = &self.recipe.lanes;
         let mut out: FuturesUnordered<BoxFuture<'a, Done>> = FuturesUnordered::new();
@@ -579,6 +684,10 @@ impl<'a> Run<'a> {
         if self.recipe.lanes.waited_for() { shares } else { shares.unwaited() }
     }
 
+    fn addition_most(&self) -> u64 {
+        self.recipe.shares.history.min(ADDITION_MOST_TOKENS)
+    }
+
     fn recaps_most(&self) -> u64 {
         self.shares().recaps_most(estimate_tokens(&self.running.history))
     }
@@ -593,7 +702,11 @@ impl<'a> Run<'a> {
 
     /// The condensing or the merge that is due, else the oldest stretch without a recap.
     fn next(&self) -> Option<Work> {
-        if !self.writing && !self.condense_failed && self.history_over() {
+        if self.combined.is_some() {
+            return Some(Work::Combined);
+        }
+        // The parts of a batch add no more than one merge does, so nothing is condensed between them.
+        if !self.writing && !self.condense_failed && self.rest.is_none() && self.history_over() {
             return Some(Work::Condense);
         }
         if let Some(batch) = self.batch() {
@@ -606,35 +719,39 @@ impl<'a> Run<'a> {
     /// The oldest recaps that have to leave, as many as one merge reads, with what the user said in them: once every recap is
     /// made, so that one merge takes all of them, or as soon as those made fill one and are too many alone. With none to leave, or
     /// a history that takes no more, what the user said that no merge has read yet: words refused before alone, so that they hold
-    /// up no others. Each takes a stretch away, or makes one read or refused.
+    /// up no others. Each takes a stretch away, or makes one read or refused. Of more recaps than one merge tells, each part is a
+    /// merge of its own, which shares what the addition may take.
     fn batch(&self) -> Option<Batch> {
         if self.writing || self.merge_failed {
             return None;
         }
         let said = |slot: &Slot| slot.fresh().iter().map(|row| estimate_tokens(&row.text)).sum::<u64>();
-        let within = |sizes: &mut dyn Iterator<Item = u64>| {
-            let (mut taken, mut tokens) = (0, 0);
-            for size in sizes {
-                if tokens > 0 && tokens + size > MERGE_MAX_TOKENS {
-                    break;
+        if (self.recaps_over() || self.rest.is_some()) && !self.condense_failed && !self.adds_refused {
+            let tells = |slot: &Slot| slot.recap.as_ref().is_some_and(|recap| !recap.text.is_empty());
+            let (mut taken, whole) = match self.rest {
+                Some(rest) => (self.slots.len(), rest),
+                None => {
+                    let all_made = self.slots.iter().all(|slot| slot.recap.is_some());
+                    let made: u64 = self.slots.iter().filter(|slot| slot.recap.is_some()).map(|slot| slot.tokens).sum();
+                    let (mut leave, mut left) = (0, made);
+                    while left > self.recipe.shares.recaps_left() && self.slots.get(leave).is_some_and(|slot| slot.recap.is_some()) {
+                        left -= self.slots[leave].tokens;
+                        leave += 1;
+                    }
+                    let taken = within(0, self.slots[..leave].iter().map(|slot| slot.tokens + said(slot)));
+                    if !all_made && (taken == leave || made <= self.recaps_most()) {
+                        return None;
+                    }
+                    (taken, Rest { recaps: self.slots[..taken].iter().filter(|slot| tells(slot)).count(), most: self.addition_most() })
                 }
-                tokens += size;
-                taken += 1;
+            };
+            let parts = whole.recaps.div_ceil(MERGE_MAX_RECAPS).max(1);
+            let (recaps, most) = (whole.recaps.div_ceil(parts), whole.most / parts as u64);
+            if parts > 1 || self.rest.is_some() {
+                let last = self.slots.iter().enumerate().filter(|(_, slot)| tells(slot)).nth(recaps - 1);
+                taken = last.map_or(0, |(at, _)| at + 1);
             }
-            taken
-        };
-        if self.recaps_over() && !self.condense_failed && !self.adds_refused {
-            let all_made = self.slots.iter().all(|slot| slot.recap.is_some());
-            let made: u64 = self.slots.iter().filter(|slot| slot.recap.is_some()).map(|slot| slot.tokens).sum();
-            let (mut leave, mut left) = (0, made);
-            while left > self.recipe.shares.recaps_left() && self.slots.get(leave).is_some_and(|slot| slot.recap.is_some()) {
-                left -= self.slots[leave].tokens;
-                leave += 1;
-            }
-            let taken = within(&mut self.slots[..leave].iter().map(|slot| slot.tokens + said(slot)));
-            if !all_made && (taken == leave || made <= self.recaps_most()) {
-                return None;
-            }
+            let rest = (parts > 1).then(|| Rest { recaps: whole.recaps - recaps, most: whole.most - most });
             let slots = &self.slots[..taken];
             let leaving: Vec<Recap> = slots.iter().filter_map(|slot| slot.recap.clone()).filter(|recap| !recap.text.is_empty()).collect();
             let read: Vec<usize> = slots.iter().filter(|slot| !slot.fresh().is_empty()).map(|slot| slot.key).collect();
@@ -650,16 +767,24 @@ impl<'a> Run<'a> {
                 leave: if adds { taken } else { 0 },
                 leaving,
                 adds,
+                most,
+                rest,
+                adds_nothing: taken <= self.adds_nothing,
             });
         }
+        Some(self.words(0)).filter(|batch| !batch.read.is_empty())
+    }
+
+    /// What the user said that no merge has read yet, as much of it as one reads beside `tokens` of what leaves.
+    fn words(&self, tokens: u64) -> Batch {
         let waiting: Vec<&Slot> = self.slots.iter().filter(|slot| slot.waits() && !slot.tried).collect();
-        let taken = match waiting.first()?.refused {
-            0 => within(&mut waiting.iter().take_while(|slot| slot.refused == 0).map(|slot| said(slot))),
-            _ => 1,
+        let taken = match waiting.first() {
+            Some(slot) if slot.refused > 0 => usize::from(tokens == 0),
+            _ => within(tokens, waiting.iter().take_while(|slot| slot.refused == 0).map(|slot| estimated_tokens(&slot.unread))),
         };
         let read = self.with_later(waiting[..taken].iter().map(|slot| slot.key).collect());
         let said: Vec<RecapRow> = self.slots.iter().filter(|slot| read.contains(&slot.key)).flat_map(|slot| slot.unread.iter().cloned()).collect();
-        Some(Batch { leaving: Vec::new(), leave: 0, read, sent: said.clone(), said, adds: false })
+        Batch { read, sent: said.clone(), said, ..Batch::default() }
     }
 
     /// `read` and the stretches after it whose words are held to be read again after older ones: in one merge with those, so that no
@@ -734,14 +859,34 @@ impl<'a> Run<'a> {
         match work {
             Work::Merge(batch) => {
                 self.writing = true;
-                let (previous, adds) = (self.running.clone(), batch.adds);
+                let (previous, adds, rest) = (self.running.clone(), batch.adds, batch.rest);
                 let (merge, handle) = abortable(async move {
                     let _lane = lane;
                     let merged = recipe.merge(previous, &batch, &batch.sent).await;
-                    Done::Merge { leave: batch.leave, adds, read: batch.read, merged }
+                    Done::Merge { leave: batch.leave, adds, read: batch.read, rest, merged }
                 });
                 self.sparable = adds.then_some((Sparable::Merge, handle));
                 Box::pin(async move { merge.await.unwrap_or(Done::LetGo) })
+            }
+            Work::Combined => {
+                let (mut batch, addition) = self.combined.take().expect("it is what comes next");
+                self.writing = true;
+                let previous = self.running.clone();
+                Box::pin(async move {
+                    let rules = async {
+                        let _lane = lane;
+                        recipe.rules(previous.clone(), &batch).await
+                    };
+                    let (mut rules, addition) = tokio::join!(rules, addition);
+                    let addition = addition.ok();
+                    // The addition is not lost with the words: a merge of their own is still due to read them.
+                    if matches!(addition, Some(Addition::Text(_))) && !batch.sent.is_empty() && !matches!(rules, Ok(_) | Err(CompactError::Aborted)) {
+                        let _lane = recipe.lanes.enter().await;
+                        batch = Batch { leaving: batch.leaving, leave: batch.leave, ..Batch::default() };
+                        rules = recipe.rules(previous, &batch).await;
+                    }
+                    Done::Combined { batch, addition, rules }
+                })
             }
             Work::Condense => {
                 self.writing = true;
@@ -771,6 +916,10 @@ impl<'a> Run<'a> {
             self.writing = false;
             self.sparable = None;
         }
+        // The parts of a batch go on one after the other, and end with one that is not taken.
+        if matches!(done, Done::LetGo | Done::Merge { .. }) {
+            self.rest = None;
+        }
         match done {
             Done::Recap(_, Err(CompactError::Aborted))
             | Done::Merge { merged: Err(CompactError::Aborted), .. }
@@ -789,13 +938,32 @@ impl<'a> Run<'a> {
                 slot.recap = Some(recap);
             }
             Done::LetGo => {}
+            Done::Combined { rules: Err(CompactError::Aborted), .. } => return Err(CompactError::Aborted),
+            // Nothing of it is taken or held against anything: the merges that are due go as if no fork had been asked.
+            Done::Combined { rules: Err(error), .. } => mixdog_rt::turn_trace!("[compact] combined merge let go: {error:?}"),
+            Done::Combined { batch, addition, rules: Ok(mut rules) } => {
+                let leave = match addition {
+                    Some(Addition::Text(text)) => {
+                        rules.add(&text);
+                        batch.leave
+                    }
+                    // What leaves is for the merge that is due then.
+                    addition => {
+                        self.adds_nothing = if addition.is_some() { batch.leave } else { 0 };
+                        0
+                    }
+                };
+                return self.take(Done::Merge { leave, adds: leave > 0, read: batch.read, rest: None, merged: Ok(rules) });
+            }
             Done::Condensed(Ok(history)) => self.running.history = history,
             Done::Condensed(Err(error)) => {
                 mixdog_rt::turn_trace!("[compact] condensing failed, the history stays: {error:?}");
                 self.condense_failed = true;
             }
-            Done::Merge { leave, read, merged: Ok(merged), .. } => {
+            Done::Merge { leave, read, rest, merged: Ok(merged), .. } => {
                 self.running = merged;
+                self.rest = rest;
+                self.adds_nothing = self.adds_nothing.saturating_sub(leave);
                 self.was_read(&read);
                 let mut at = 0;
                 self.slots.retain_mut(|slot| {
@@ -819,6 +987,7 @@ impl<'a> Run<'a> {
 }
 
 enum Work {
+    Combined,
     Merge(Batch),
     Condense,
     Recap(usize),

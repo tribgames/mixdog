@@ -285,6 +285,10 @@ fn is_terminal(status: &str) -> bool {
     matches!(status, "completed" | "failed" | "cancelled")
 }
 
+fn is_expired(task: &Record, now: i64) -> bool {
+    task.finished_ms.is_some_and(|finished| finished > 0 && now - finished > TASK_TTL_MS)
+}
+
 fn normalize_status(status: &str) -> String {
     let value = js_trim(status).to_lowercase();
     match value.as_str() {
@@ -848,8 +852,7 @@ impl JobBoard {
         let now = self.now();
         let State { tasks, lost, evicted_delivered, .. } = state;
         tasks.retain(|t| {
-            let expired = force || t.finished_ms.is_some_and(|f| f > 0 && now - f > TASK_TTL_MS);
-            let evict = expired && matches_scope(t, scope, true);
+            let evict = (force || is_expired(t, now)) && matches_scope(t, scope, true);
             if evict {
                 note_evicted(lost, evicted_delivered, t);
             }
@@ -874,6 +877,21 @@ impl JobBoard {
                 !evict
             });
         }
+    }
+
+    /// Drops the rows finished more than the TTL ago, for a board nobody calls any more; one whose run or report is still
+    /// under way waits for the next call.
+    pub fn drop_expired(&self) {
+        let now = self.now();
+        let mut state = self.lock();
+        let State { tasks, lost, evicted_delivered, .. } = &mut *state;
+        tasks.retain(|t| {
+            let evict = is_expired(t, now) && !t.run_active && t.delivering_count == 0 && !report_pending(t);
+            if evict {
+                note_evicted(lost, evicted_delivered, t);
+            }
+            !evict
+        });
     }
 
     fn allocate_id(&self, state: &mut State, requested: Option<&str>) -> Result<String, String> {

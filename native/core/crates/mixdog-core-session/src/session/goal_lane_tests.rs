@@ -687,7 +687,7 @@ async fn a_queued_closeout_runs_only_while_its_goal_is_at_its_duration() {
         turn(&handle, "work", "op-1").await;
         eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
         changed(&spy, &handle, goal("g1", "duration_reached", 0, 0)).await;
-        eventually_on!(&[&handle.cell.stepped], || handle.cell.view.load_full().state.queued.as_ref().filter(|queued| !queued.is_empty()).map(|_| ())).await;
+        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queue.load().is_empty()).then_some(())).await;
         if !still_due {
             // The runtime's Goal moved on without the lane hearing it yet.
             *lock(&spy.pinned) = Some(goal("g1", "active", 0, 60_000));

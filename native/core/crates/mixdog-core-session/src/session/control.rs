@@ -985,7 +985,8 @@ pub(super) fn is_prioritizable_entry(entry: &Value) -> bool {
 /// Queued user prompts waiting to be inserted into the running turn (`now`/`next`, not slash commands,
 /// held entries, or `later`): only these turn a user Stop into an interrupt.
 pub(super) fn is_steering_entry(entry: &Value) -> bool {
-    is_editable_entry(entry)
+    !is_delivery_uncertain(entry)
+        && super::pending::is_persons_entry(entry)
         && !super::pending::is_slash_entry(entry)
         && !is_held_by_stop(entry)
         && super::run::within_priority(entry, super::run::Priority::Next)

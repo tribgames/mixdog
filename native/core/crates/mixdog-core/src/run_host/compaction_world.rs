@@ -9,6 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_agent::boundary::CompactSettings;
 use mixdog_agent::compact::compactor::{Handoff, HandoffSource, PlannedHandoff, Work};
+use mixdog_agent::compact::summary_run::SummaryMode;
 use mixdog_agent::env::{Clock, CompactError, SeatedRoute};
 use mixdog_ai::service::model_proxy_inline::AttachmentReader;
 use mixdog_core_api::domain::ext::DocumentText;
@@ -28,7 +29,7 @@ use super::recipient_media::RouteMedia;
 use super::run_seams::CacheLapse;
 use super::side_question_store::{NoSavedRequest, SideQuestionStore};
 use super::summary_host::SummaryServices;
-use super::summary_routes::{ForkSender, SavedRequest, SessionFork, SummaryRoutes};
+use super::summary_routes::{ForkSender, SavedRequest, SessionFork, SummaryHost, SummaryRoutes};
 use mixdog_core_config::config::Config;
 use mixdog_core_ports::ports::route_facts::RouteFacts;
 
@@ -772,6 +773,67 @@ pub(crate) mod tests {
         assert_eq!((calls(&latest), calls(&old), calls(&other)), (1, 0, 0));
     }
 
+    /// The merge a compaction left waits for the next note only where that is a fork of the session's own request which writes its
+    /// addition: another summary model, a Maintainer of the same model, another mode or a session that has sent none leaves it to be
+    /// written at once.
+    #[tokio::test]
+    async fn the_merge_waits_for_the_next_note_only_where_the_session_can_be_forked() {
+        use mixdog_agent::compact::kept::{Held, Kept};
+        use mixdog_agent::compact::recap::Recap;
+        use mixdog_agent::compact::running::RunningSummary;
+
+        let held = |n: usize| Held { recap: Recap { text: format!("{n} {}", "was done ".repeat(800)), ..Recap::default() }, ..Held::default() };
+        let running = RunningSummary { rules: Vec::new(), history: "- it began".into() };
+        let kept = Kept { running, recaps: (0..14).map(held).collect(), ..Kept::default() };
+        let messages = [kept.message(mixdog_agent::compact::fresh::SUMMARY_PREFIX)];
+        for (name, mode, maintainer, summary_model, sent, leaves) in [
+            ("its own model", "smart", "mini", None, true, true),
+            ("its own model, named", "smart", "mini", Some("m"), true, true),
+            ("another model", "smart", "mini", Some("another"), true, false),
+            ("the Maintainer's model", "smart", "m", None, true, false),
+            ("another mode", "self", "mini", None, true, false),
+            ("nothing sent", "smart", "mini", None, false, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let config = json!({
+                "compaction": { "summaryMode": mode },
+                "enabledAgents": ["maintainer"],
+                "agents": { "maintainer": { "provider": "openai", "model": maintainer } },
+            });
+            let snapshot = config.as_object().unwrap().clone();
+            let services = services_over(dir.path(), config, Arc::default(), Arc::default(), registry().await, snapshot).await;
+            let store = services.requests.saved.clone();
+            if sent {
+                let request = SavedRequest {
+                    provider_name: "openai".into(),
+                    model: "m".into(),
+                    cache_strategy: None,
+                    catalog_supports_prompt_caching: true,
+                    sent_at: 1,
+                    settled: true,
+                    compacted: false,
+                    prompt_tokens: 1,
+                    shared_prefix_messages: 1,
+                };
+                let sent = ModelRequest { model: "m".into(), messages: Vec::new(), tools: Vec::new(), options: Default::default() };
+                let side = crate::run_host::side_question_store::SideMaterial { request: Arc::new(sent), provider: Arc::new(MockProvider::new(None)) };
+                let capture = store.capture(&thread(), request, Arc::new(NoSavedRequest), side, false);
+                store.settle(&capture, Some(Default::default()));
+                store.retire_compaction_fork(&thread());
+            }
+            let mut header = header("openai");
+            if let Some(model) = summary_model {
+                header.insert("compaction".into(), json!({ "summaryModel": model }));
+            }
+            let settings = CompactSettings { context_window: Some(200_000), ..CompactSettings::default() };
+            let input = CompactorInput { settings, rows: Arc::new(StoredRows::new()), archive: Arc::new(Archive), blobs: Arc::new(NoBlobs) };
+            let compactors = SessionCompactors::new(Arc::new(ProcessCompactionWorld::new(services)), Arc::new(Fixed));
+            let compactor = compactors.compactor(&thread(), &header, &[], input).await.unwrap();
+            assert!(compactor.merge_due(&messages), "{name}");
+            assert_eq!(compactor.leaves_merge(&messages), leaves, "{name}");
+        }
+    }
+
     #[tokio::test]
     async fn smart_compaction_keeps_the_first_failure_when_the_maintenance_chain_also_fails() {
         use mixdog_agent::boundary::CompactPolicy;
@@ -1241,6 +1303,16 @@ struct FoldHandoff {
     seated: (String, String),
 }
 
+/// `planned` for the session of `host`. Its note is forked alone where another model is configured for the session's own summaries,
+/// which could fork no request of it, and where the Maintainer is the same model, which mistakes what leaves less often where it is
+/// given that alone.
+fn plan_on(host: &dyn SummaryHost, mut planned: PlannedHandoff) -> PlannedHandoff {
+    let session = host.session();
+    let maintains = host.maintainer_routes().first().is_some_and(|route| route.model == session.model);
+    planned.config.note_alone = maintains || SummaryRoutes::session_model(&session) != session.model;
+    planned
+}
+
 /// The provider and model a session header seats it on.
 fn seated_identity(header: &Header) -> (String, String) {
     let model = header.get("model").and_then(Value::as_str).map_or("", mixdog_js::js_trim);
@@ -1282,7 +1354,9 @@ impl HandoffSource for FoldHandoff {
         if next_seated != self.seated {
             self.store.clear_acp_handoff_overflow(&self.thread);
         }
-        let resolver = Arc::new(SummaryRoutes::new(self.summaries.host(&self.thread, &seated.header)));
+        let host = self.summaries.host(&self.thread, &seated.header);
+        let planned = plan_on(&*host, planned);
+        let resolver = Arc::new(SummaryRoutes::new(host));
         Some(Arc::new(FoldHandoff {
             planned: PlannedHandoff { resolver, ..planned },
             thread: self.thread.clone(),
@@ -1303,6 +1377,20 @@ impl HandoffSource for FoldHandoff {
 
     fn can_prepare(&self) -> Result<(), &'static str> {
         self.forking(true).can_prepare()
+    }
+
+    fn combines(&self) -> bool {
+        self.forking(true).combines()
+    }
+
+    fn will_combine(&self) -> bool {
+        use mixdog_ai::service::routes::{CacheLifetime, request_cache_lifetime};
+        let caches = |saved: &SavedRequest| {
+            (&saved.provider_name, &saved.model) == (&self.seated.0, &self.seated.1)
+                && request_cache_lifetime(&saved.provider_name, saved.cache_strategy.as_ref(), saved.catalog_supports_prompt_caching) != CacheLifetime::Ms(0)
+        };
+        let config = &self.planned.config;
+        !config.note_alone && config.mode == SummaryMode::Smart && self.store.saved_request(&self.thread).as_ref().is_some_and(caches)
     }
 
     fn pinned(&self) -> Option<Arc<dyn HandoffSource>> {
@@ -1368,7 +1456,7 @@ impl CompactionWorld for ProcessCompactionWorld {
 
     fn handoff(&self, thread: &ThreadId, header: &Header, clock: &Arc<dyn Clock>, planned: PlannedHandoff) -> Arc<dyn HandoffSource> {
         Arc::new(FoldHandoff {
-            planned,
+            planned: plan_on(&*self.services.summaries.host(thread, header), planned),
             thread: thread.clone(),
             clock: clock.clone(),
             store: self.services.requests.saved.clone(),

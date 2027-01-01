@@ -1071,13 +1071,14 @@ impl SessionState {
         }
     }
 
-    /// The queued prompts the composer shows; a queued completion is runtime input, not one, nor is a kickoff put back by a stop
-    /// (`isMeta`, `isQueuedEntryVisible`, queue-helpers.mjs).
+    /// The queued prompts the composer shows; a queued completion is runtime input, not one, nor is a kickoff put back by a stop,
+    /// a meta entry (`isMeta`, `isQueuedEntryVisible`, queue-helpers.mjs) or a runtime prompt.
     pub fn queued_rows(&self) -> Vec<Value> {
         self.queue
             .iter()
             .filter(|q| !super::completions::is_notification(&q.entry))
             .filter(|q| q.entry.pointer("/options/kickoff") != Some(&Value::Bool(true)))
+            .filter(|q| q.entry.get("isMeta") != Some(&Value::Bool(true)) && !super::pending::is_runtime_entry(&q.entry))
             .map(|q| q.display.clone())
             .collect()
     }

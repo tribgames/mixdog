@@ -41,9 +41,13 @@ const REPLY_FORM: &str = r#"Reply in exactly this form, one line per change and 
 /// Where nothing is merged and the messages are only read for rules.
 const NO_HISTORY: &str = "There is no history to merge this time: leave the addition out of the reply.\n\n";
 
+/// Where the session's own model writes the addition, and the messages are read for rules beside what leaves.
+const HISTORY_APART: &str = "The addition to the running history is written separately this time. Leave the addition out of the reply. Read HISTORY TO MERGE only as evidence of work completed, where a permission was for that work alone. Read USER MESSAGES for changes to the rules in force. Return only the changes to the rules.\n\n";
+
 const HISTORY_FORM: &str = "HISTORY:\n<the addition>\n";
 
-const ADDITION_SIZE: &str = "\n\nThe addition takes at most {tokens} tokens, and needs most of them: first write every decision with its reason and who made it, every approval, correction, open task, contact and date, each itself, however old and in whatever language it was told. Only a long list of routine settings is told in one line: what it covers, how many, who decided.";
+/// The size of an addition and what comes first in it, whoever writes it.
+pub(super) const ADDITION_SIZE: &str = "The addition takes at most {tokens} tokens, and needs most of them: first write every decision with its reason and who made it, every approval, correction, open task, contact and date, each itself, however old and in whatever language it was told. Only a long list of routine settings is told in one line: what it covers, how many, who decided.";
 
 const RULES_FORM: &str = r#"RULES:
 ADD: {"quote":"...","scope":"...","kind":"standing"}
@@ -80,6 +84,11 @@ impl RuleEntry {
         };
         Some(Self { quote: field(&value, "quote")?.to_owned(), scope: field(&value, "scope")?.to_owned(), source, once: once(&value) })
     }
+
+    /// The same words in a later message about something else ("yes") are another rule.
+    fn is(&self, quote: &str, scope: &str, source: Option<&str>) -> bool {
+        bare(&self.quote) == bare(quote) && (normalised(&self.scope) == normalised(scope) || self.source.as_deref() == source)
+    }
 }
 
 fn once(entry: &Value) -> bool {
@@ -93,6 +102,26 @@ pub struct RunningSummary {
 }
 
 impl RunningSummary {
+    pub(super) fn holds(&self, rule: &RuleEntry) -> bool {
+        self.rules.iter().any(|held| held.is(&rule.quote, &rule.scope, rule.source.as_deref()))
+    }
+
+    /// Takes those of `rules` it does not hold.
+    pub(super) fn hold(&mut self, rules: &[RuleEntry]) {
+        for rule in rules {
+            if !self.holds(rule) {
+                self.rules.push(rule.clone());
+            }
+        }
+    }
+
+    pub(super) fn add(&mut self, addition: &str) {
+        if !self.history.is_empty() {
+            self.history.push_str("\n\n");
+        }
+        self.history.push_str(addition);
+    }
+
     /// The history stands last and unescaped, so the text must be kept apart from whatever follows it.
     pub fn render(&self) -> String {
         let mut out = RULES_HEADING.to_owned();
@@ -132,13 +161,17 @@ fn or_none(text: String) -> String {
 }
 
 /// The request of one merge of the `leaving` recaps, oldest first, into `previous`, whose addition takes at most `most`
-/// tokens; without `adds`, of reading `user_messages` for rules alone.
+/// tokens; without `adds`, of reading `user_messages` for rules alone, beside the `leaving` whose addition is written elsewhere.
 pub fn merge_request(previous: &RunningSummary, leaving: &[Recap], user_messages: &[RecapRow], adds: bool, most: u64) -> String {
     let rules = previous.rules.iter().map(RuleEntry::line).collect::<Vec<_>>().join("\n");
     let recaps = leaving.iter().map(|r| format!("[{}|{}]\n{}", r.element, r.category, r.text)).collect::<Vec<_>>().join("\n\n");
     let messages = user_messages.iter().filter(|row| row.user).map(|row| json(&row.text)).collect::<Vec<_>>().join("\n");
-    let (first, form) = if adds { ("", HISTORY_FORM) } else { (NO_HISTORY, "") };
-    let size = if adds { ADDITION_SIZE.replace("{tokens}", &most.to_string()) } else { String::new() };
+    let (first, form) = match (adds, leaving) {
+        (true, _) => ("", HISTORY_FORM),
+        (false, []) => (NO_HISTORY, ""),
+        (false, _) => (HISTORY_APART, ""),
+    };
+    let size = if adds { format!("\n\n{}", ADDITION_SIZE.replace("{tokens}", &most.to_string())) } else { String::new() };
     format!(
         "{MERGE_TEXT}\n\n{first}{REPLY_FORM}{form}{RULES_FORM}\n\nRULES IN FORCE:\n{}\n\nRUNNING HISTORY:\n{}\n\nHISTORY TO MERGE:\n{}\n\nUSER MESSAGES:\n{}{size}",
         or_none(rules),
@@ -445,11 +478,7 @@ pub fn apply(previous: &RunningSummary, reply: &str, leaving: &[Recap], user_mes
             }
             return Err(format!("an added rule quotes no message of the user: {line}"));
         };
-        // The same words in a later message about something else ("yes") are another rule.
-        let held = rules
-            .iter_mut()
-            .find(|rule| bare(&rule.quote) == bare(quote) && (normalised(&rule.scope) == normalised(scope) || rule.source.as_deref() == Some(*source)));
-        match held {
+        match rules.iter_mut().find(|rule| rule.is(quote, scope, Some(*source))) {
             // Given again, it stands from there on.
             Some(rule) => rule.source = Some((*source).to_owned()),
             None => rules.push(RuleEntry { quote: quote.to_owned(), scope: scope.to_owned(), source: Some((*source).to_owned()), once: once(&entry) }),
@@ -457,15 +486,14 @@ pub fn apply(previous: &RunningSummary, reply: &str, leaving: &[Recap], user_mes
     }
 
     // One reply cannot tell whether nothing was new or the model wrote nothing.
-    if adds && addition.is_none() && rules == previous.rules {
+    if adds && addition.is_none() {
         return Err(ADDS_NOTHING.to_owned());
     }
-    let history = match addition.filter(|_| adds) {
-        Some(addition) if previous.history.is_empty() => addition,
-        Some(addition) => format!("{}\n\n{addition}", previous.history),
-        None => previous.history.clone(),
-    };
-    Ok(RunningSummary { rules, history })
+    let mut running = RunningSummary { rules, history: previous.history.clone() };
+    if let Some(addition) = addition.filter(|_| adds) {
+        running.add(&addition);
+    }
+    Ok(running)
 }
 
 /// A summary of 1.5.10 as the first running summary: all of it is history, so nothing it quotes becomes a rule.
@@ -515,6 +543,9 @@ mod tests {
         let rules_alone = merge_request(&previous(), &[], &[said("1", "go")], false, 1_000);
         assert!(rules_alone.starts_with(MERGE_TEXT) && rules_alone.contains(NO_HISTORY) && !rules_alone.contains(HISTORY_FORM));
         assert!(!rules_alone.contains("The addition takes at most"));
+        let apart = merge_request(&previous(), &leaving, &[said("1", "go")], false, 1_000);
+        assert!(apart.contains(&format!("{MERGE_TEXT}\n\n{HISTORY_APART}{REPLY_FORM}{RULES_FORM}")) && apart.contains("[key|fact]\nnote line"));
+        assert!(!apart.contains(NO_HISTORY) && !apart.contains("The addition takes at most"));
     }
 
     #[test]
@@ -553,12 +584,14 @@ mod tests {
     }
 
     #[test]
-    fn a_change_of_the_rules_alone_is_taken_and_a_reply_that_does_nothing_is_not() {
+    fn a_reply_without_an_addition_is_not_taken_whether_or_not_it_changes_the_rules() {
         let users = [said("1", "never deploy")];
         let add = r#"ADD: {"quote":"never deploy","scope":"deploy"}"#;
-        let merged = apply(&previous(), &reply("(none)", &[add]), &[], &users, true).unwrap();
+        for changes in [&[add][..], &[]] {
+            assert_eq!(apply(&previous(), &reply("(none)", changes), &[], &users, true).unwrap_err(), ADDS_NOTHING, "{changes:?}");
+        }
+        let merged = apply(&previous(), &reply("(none)", &[add]), &[], &users, false).unwrap();
         assert_eq!((merged.rules.len(), merged.history.as_str()), (4, "old"));
-        assert_eq!(apply(&merged, &reply("(none)", &[]), &[], &users, true).unwrap_err(), ADDS_NOTHING);
     }
 
     #[test]

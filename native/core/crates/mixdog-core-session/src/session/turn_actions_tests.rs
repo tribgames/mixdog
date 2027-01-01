@@ -379,7 +379,7 @@ async fn a_queued_message_taken_back_gives_each_image_its_sent_place_though_two_
             "options": { "pastedImages": { "1": entry(1, "a.png"), "2": entry(2, "b.png"), "3": entry(3, "b.png") } },
         },
     });
-    let Reply::Value(queued) = handle.request(request("turn/start", params, Some(2))).await.unwrap() else { panic!("a value") };
+    let Reply::Value(queued) = handle.request(super::tests::request("turn/start", params, "op-look")).await.unwrap() else { panic!("a value") };
     assert_eq!(queued["kind"], "queued");
     let take_back = json!({ "threadId": handle.id, "opId": "op-take-back", "queuedId": queued["queuedId"], "restore": true });
     let Reply::Value(restored) = handle.request(request("thread/queue/delete", take_back, Some(3))).await.unwrap() else { panic!("a value") };
@@ -441,7 +441,8 @@ async fn a_message_taken_back_gives_its_image_without_the_caption_sent_for_the_m
     };
     // What the person wrote, and whether it goes beside the parts as the shown text.
     for (op, written, shown) in [(2, "", false), (4, "look", true), (6, "look", false), (8, own, true), (10, pasted, true)] {
-        let Reply::Value(queued) = handle.request(request("turn/start", sent(op, written, shown), Some(op))).await.unwrap() else { panic!("a value") };
+        let send = super::tests::request("turn/start", sent(op, written, shown), &format!("op-{op}"));
+        let Reply::Value(queued) = handle.request(send).await.unwrap() else { panic!("a value") };
         assert_eq!(queued["kind"], "queued", "{op}: {queued}");
         let take_back = json!({ "threadId": handle.id, "opId": format!("op-take-back-{op}"), "queuedId": queued["queuedId"], "restore": true });
         let Reply::Value(restored) = handle.request(request("thread/queue/delete", take_back, Some(op + 1))).await.unwrap() else { panic!("a value") };

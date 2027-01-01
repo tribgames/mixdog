@@ -407,9 +407,17 @@ pub fn node_args(method: &str, params: &Value) -> Option<Result<NodeArgs, ScmFai
         "github/pr/view" => call("ghPrView", (|| Ok(vec![cwd()?, arg("value").cloned().unwrap_or(Value::Null)]))()),
         "github/pr/diff" => call("ghPrDiff", (|| Ok(vec![cwd()?, arg("value").cloned().unwrap_or(Value::Null)]))()),
         "github/pr/checkout" => call("ghPrCheckout", (|| Ok(vec![cwd()?, arg("value").cloned().unwrap_or(Value::Null)]))()),
-        "github/pr/merge" => {
-            call("ghPrMerge", (|| Ok(vec![cwd()?, arg("value").cloned().unwrap_or(Value::Null), arg("method").cloned().unwrap_or(Value::Null)]))())
-        }
+        "github/pr/merge" => call(
+            "ghPrMerge",
+            (|| {
+                Ok(vec![
+                    cwd()?,
+                    arg("value").cloned().unwrap_or(Value::Null),
+                    arg("method").cloned().unwrap_or(Value::Null),
+                    json!(optional_commit_hash(arg("expectedHead"))?),
+                ])
+            })(),
+        ),
         "github/login/status" => call("githubCliLoginStatus", required_string(arg("flowId"), "flowId", 200).map(|id| vec![json!(id)])),
         "github/login/cancel" => call("cancelGithubCliLogin", required_string(arg("flowId"), "flowId", 200).map(|id| vec![json!(id)])),
         "github/login/openBrowser" => call("githubCliLoginOpenBrowser", required_string(arg("flowId"), "flowId", 200).map(|id| vec![json!(id)])),

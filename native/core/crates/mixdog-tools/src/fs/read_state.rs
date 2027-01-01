@@ -845,6 +845,11 @@ impl ReadState {
         &self.views
     }
 
+    /// Lets go of the file texts behind the line views of sessions not `live`, unused for `idle`.
+    pub fn retire_unused_views(&self, live: &dyn Fn(&str) -> bool, idle: std::time::Duration) {
+        self.views.retire_unused(live, idle);
+    }
+
     /// A result answering a call of model response `response` reached session `scope` cut short, as an offload preview:
     /// the rows that response's results showed are not rows `edit` takes line numbers from.
     pub fn withhold_results(&self, scope: &str, response: u64, calls: &[String]) {
@@ -1001,7 +1006,7 @@ impl ReadState {
     /// `releaseReadSnapshotScope(scope)` of a closing session (`session-close.mjs:releaseSessionReadCaches`):
     /// its snapshots leave memory and their last content is written, so a resumed session reads
     /// them back. (`forget_session` is the deleted session's: the stored copy goes too.) Its line views stay, for the
-    /// session's next turn: the store's own budget bounds them.
+    /// session's next turn, until [`Self::retire_unused_views`].
     pub fn release_session(&self, scope: &str) {
         {
             let mut inner = self.shared.lock();

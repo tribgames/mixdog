@@ -1003,6 +1003,19 @@ pub trait Compactor: Send + Sync {
         false
     }
 
+    /// Whether a history of `messages` written ahead, going on from `ahead`, is expected to merge what the fork that writes the
+    /// note is shown, which then can write the addition.
+    fn merges_ahead(&self, messages: &[AgentMessage], ahead: Option<&crate::compact::history::HeldHistory>) -> bool {
+        let _ = (messages, ahead);
+        false
+    }
+
+    /// Whether the merge that is due in `messages` right after their compaction is left to the fork that writes the next note.
+    fn leaves_merge(&self, messages: &[AgentMessage]) -> bool {
+        let _ = messages;
+        false
+    }
+
     /// What `messages` say as a compaction would read them now: an edit, a mark that makes a value sensitive, or the memory
     /// switched on or off changes it. `None` where a message cannot be read, which so equals nothing.
     fn said_digest(&self, messages: &[AgentMessage]) -> Option<u64> {

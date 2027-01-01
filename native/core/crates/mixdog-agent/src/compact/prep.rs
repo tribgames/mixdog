@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use mixdog_core_api::domain::provider::{Role, Usage};
 
+use super::combined::Joint;
 use super::compactor::Handoff;
 use super::dropped::Redactor;
 use super::history::HeldHistory;
@@ -120,11 +121,13 @@ pub struct SwapPoint<'a> {
     pub by: &'a dyn Compactor,
 }
 
-/// What a preparation writes by: where its requests are entered as they are answered, and the lanes they take.
+/// What a preparation writes by: where its requests are entered as they are answered, the lanes they take, and what joins it to
+/// the other part started with it.
 #[derive(Default)]
 pub struct Preparation {
     pub spent: SummarySpendLog,
     pub lanes: Lanes,
+    pub joint: Joint,
 }
 
 /// What a part covers: the conversation before the anchor (the leading system messages are rebuilt each turn and take no
@@ -216,6 +219,8 @@ struct Job {
     idle: bool,
     /// It stands for the idle session's summary: written as one, or held for the trigger when that one was due.
     resting: bool,
+    /// Of a history: started with a note whose fork may be writing for it.
+    joined: bool,
     /// Its session unloaded while at rest: the summary waits for the session's next load ([`SummaryPrep::unload`]).
     kept: bool,
     outcome: Outcome,
@@ -367,6 +372,13 @@ struct Start {
     unwritten: u64,
     reprepared: bool,
     idle: bool,
+    joint: Option<Joint>,
+}
+
+impl Start {
+    fn of(part: Part) -> Self {
+        Self { part, ahead: None, unwritten: 0, reprepared: false, idle: false, joint: None }
+    }
 }
 
 impl State {
@@ -448,7 +460,8 @@ impl State {
     /// Starts a part by `point.by`, pinned to the request settled now, whatever the session sends before the job runs. `false`
     /// where it writes nothing ahead.
     fn start(&mut self, point: &SwapPoint<'_>, (bills, lanes): (&Bills, &Lanes), start: Start) -> bool {
-        let Start { part, ahead, unwritten, reprepared, idle } = start;
+        let Start { part, ahead, unwritten, reprepared, idle, joint } = start;
+        let joined = part == Part::History && joint.is_some();
         let (Some(writer), Some(key)) = (point.by.pin_summary(), PrepKey::of(point)) else {
             trace(point.session, part, "skipped", "swap_unsupported");
             return false;
@@ -456,7 +469,7 @@ impl State {
         bills.reopen();
         let messages = point.messages.to_vec();
         let (waited, is_waited) = tokio::sync::watch::channel(false);
-        let by = Arc::new(Preparation { spent: SummarySpendLog::default(), lanes: lanes.preparing(is_waited) });
+        let by = Arc::new(Preparation { spent: SummarySpendLog::default(), lanes: lanes.preparing(is_waited), joint: joint.unwrap_or_default() });
         let outcome: Outcome = Arc::default();
         let (done_tx, done) = tokio::sync::watch::channel(false);
         let held = outcome.clone();
@@ -470,7 +483,7 @@ impl State {
             *held.lock().unwrap_or_else(PoisonError::into_inner) = Some(written);
         })
         .abort_handle();
-        self.slot(part).job = Some(Job { key, unwritten, reprepared, idle, resting: idle, kept: false, outcome, done, waited, task, ready: None });
+        self.slot(part).job = Some(Job { key, unwritten, reprepared, idle, resting: idle, joined, kept: false, outcome, done, waited, task, ready: None });
         let why = match (idle, reprepared) {
             (true, _) => "idle_before_expiry",
             (_, true) => "results_outgrown",
@@ -480,13 +493,26 @@ impl State {
         true
     }
 
+    /// Starts the parts that are due together: the fork that writes the note can then write the addition of the history's merge.
+    fn start_all(&mut self, point: &SwapPoint<'_>, with: (&Bills, &Lanes), (mut history, mut note): (Option<Start>, Option<Start>)) -> bool {
+        if let (Some(history), Some(note)) = (&mut history, &mut note) {
+            let (offers, offered) = Joint::halves();
+            (history.joint, note.joint) = (Some(offers), Some(offered));
+        }
+        let mut started = false;
+        for start in [history, note].into_iter().flatten() {
+            started |= self.start(point, with, start);
+        }
+        started
+    }
+
     /// The history is started once the room left to the trigger is within its lead, and brought up to what has to leave since,
     /// not before that is due either; a conversation whose rows all stay needs none, unless recaps it holds have to be merged.
-    fn settle_history(&mut self, point: &SwapPoint<'_>, room: u64, growth: u64, with: (&Bills, &Lanes)) -> bool {
+    fn history_due(&mut self, point: &SwapPoint<'_>, room: u64, growth: u64) -> Option<Start> {
         let part = Part::History;
         let held = self.fitting(part, point).is_some();
         if room > PREP_MAX_LEAD_TOKENS.max(growth) || self.history.failures >= PREP_MAX_FAILURES {
-            return false;
+            return None;
         }
         let unwritten = point.by.unwritten_tokens(point.messages);
         let mut ahead = None;
@@ -494,17 +520,17 @@ impl State {
             let behind = |job: &mut Job| {
                 job.ready.is_some() && unwritten >= job.unwritten + HISTORY_BEHIND_TOKENS && room <= point.limits.lead_tokens(growth, unwritten - job.unwritten)
             };
-            let Some(job) = self.history.job.take_if(behind) else { return false };
-            ahead = job.ready.and_then(held_history);
+            ahead = self.history.job.take_if(behind)?.ready.and_then(held_history);
         } else if (unwritten == 0 && !point.by.merge_due(point.messages)) || room == 0 || room > point.limits.lead_tokens(growth, unwritten) {
-            return false;
+            return None;
         }
-        self.start(point, with, Start { part, ahead, unwritten, reprepared: false, idle: false })
+        Some(Start { ahead, unwritten, ..Start::of(part) })
     }
 
-    /// The note is started once the room left to the trigger is within its lead. One held for the trigger that more results
-    /// followed than go beside it is written once more from this newer anchor; one written for a rest is only let go.
-    fn settle_note(&mut self, point: &SwapPoint<'_>, room: u64, growth: u64, with: (&Bills, &Lanes)) -> bool {
+    /// The note is started once the room left to the trigger is within its lead, or with the `history` whose merge its fork can
+    /// write. One held for the trigger that more results followed than go beside it is written once more from this newer anchor;
+    /// one written for a rest is only let go.
+    fn note_due(&mut self, point: &SwapPoint<'_>, room: u64, growth: u64, history: Option<&Start>) -> Option<Start> {
         let part = Part::Note;
         let mut reprepared = false;
         if let Some(job) = &self.note.job {
@@ -513,21 +539,23 @@ impl State {
                 Ok(anchor) => {
                     let outgrown = job.ready.is_some() && point.by.results_in(&point.messages[anchor..]) > RESULTS_IN_TURN;
                     if !outgrown || job.reprepared {
-                        return false;
+                        return None;
                     }
                     reprepared = !job.idle;
                     self.discard(point.session, part, "results_outgrown");
                 }
             }
         }
-        if self.note.failures >= PREP_MAX_FAILURES || (!reprepared && (room == 0 || room > point.limits.lead_tokens(growth, 0))) {
-            return false;
+        let combines = || history.is_some_and(|history| point.by.merges_ahead(point.messages, history.ahead.as_ref()));
+        let early = || room == 0 || (room > point.limits.lead_tokens(growth, 0) && !combines());
+        if self.note.failures >= PREP_MAX_FAILURES || (!reprepared && early()) {
+            return None;
         }
         if let Err(reason) = point.by.can_prepare_summary() {
             trace(point.session, part, "skipped", reason);
-            return false;
+            return None;
         }
-        self.start(point, with, Start { part, ahead: None, unwritten: 0, reprepared, idle: false })
+        Some(Start { reprepared, ..Start::of(part) })
     }
 
     fn growth_tokens(&self, agent_owner: bool) -> u64 {
@@ -567,21 +595,23 @@ impl SummaryPrep {
         state.observe(prompt_tokens);
         let growth = state.growth_tokens(agent_owner);
         let room = point.limits.trigger_tokens.saturating_sub(prompt_tokens);
-        let with = (&self.bills, &self.lanes);
-        let history = state.settle_history(point, room, growth, with);
-        state.settle_note(point, room, growth, with) || history
+        let history = state.history_due(point, room, growth);
+        let note = state.note_due(point, room, growth, history.as_ref());
+        state.start_all(point, (&self.bills, &self.lanes), (history, note))
     }
 
     /// A compaction was stored, and the session goes on with the conversation of `point`: the merge it left is started, however
-    /// far the trigger is. Only here, so once for a compaction: one that is stopped or lost waits for the lead. `true` when it was.
+    /// far the trigger is. Only here, so once for a compaction: one that is stopped or lost waits for the lead, as does one whose
+    /// addition the next note's fork can write, as long as nothing else merges what that is shown. `true` when it was.
     pub fn stored(&self, point: &SwapPoint<'_>) -> bool {
         let mut state = self.state();
         let part = Part::History;
-        if state.fitting(part, point).is_some() || state.history.failures >= PREP_MAX_FAILURES || !point.by.merge_due(point.messages) {
+        let due = || point.by.merge_due(point.messages) && !point.by.leaves_merge(point.messages);
+        if state.fitting(part, point).is_some() || state.history.failures >= PREP_MAX_FAILURES || !due() {
             return false;
         }
         let unwritten = point.by.unwritten_tokens(point.messages);
-        state.start(point, (&self.bills, &self.lanes), Start { part, ahead: None, unwritten, reprepared: false, idle: false })
+        state.start(point, (&self.bills, &self.lanes), Start { unwritten, ..Start::of(part) })
     }
 
     /// The session sits idle and its cache is about to expire: its whole conversation is written for the idle auto-clear to
@@ -596,6 +626,7 @@ impl SummaryPrep {
         }
         let unwritten = point.by.unwritten_tokens(point.messages);
         let mut started = false;
+        let mut due = (None, None);
         for part in PARTS {
             if state.fitting(part, point).is_some() {
                 let going = state.slot(part).failures < PREP_MAX_FAILURES;
@@ -603,7 +634,7 @@ impl SummaryPrep {
                     |job: &mut Job| going && part == Part::History && !job.idle && job.ready.is_some() && unwritten >= job.unwritten + HISTORY_BEHIND_TOKENS;
                 if let Some(ahead) = state.slot(part).job.take_if(behind) {
                     let ahead = ahead.ready.and_then(held_history);
-                    started |= state.start(point, (&self.bills, &self.lanes), Start { part, ahead, unwritten, reprepared: false, idle: false });
+                    started |= state.start(point, (&self.bills, &self.lanes), Start { ahead, unwritten, ..Start::of(part) });
                 }
                 if let Some(job) = state.slot(part).job.as_mut() {
                     job.resting = true;
@@ -619,9 +650,13 @@ impl SummaryPrep {
                 trace(point.session, part, "skipped", reason);
                 continue;
             }
-            started |= state.start(point, (&self.bills, &self.lanes), Start { part, ahead: None, unwritten, reprepared: false, idle: true });
+            let start = Some(Start { unwritten, idle: true, ..Start::of(part) });
+            match part {
+                Part::History => due.0 = start,
+                Part::Note => due.1 = start,
+            }
         }
-        started
+        state.start_all(point, (&self.bills, &self.lanes), due) || started
     }
 
     /// The rest is over, or no summary is to be held for it any more: what was written for the idle auto-clear is let go, as is
@@ -652,8 +687,17 @@ impl SummaryPrep {
         self.take_parts(&PARTS, point).await
     }
 
-    /// [`Self::take`] of the history alone, for a compaction that has its note written anew.
+    /// [`Self::take`] of the history alone, for a compaction that has its note written anew: one still being written does not wait
+    /// for the note it was started with, which is let go.
     pub async fn take_history(&self, point: &SwapPoint<'_>) -> Option<PreparedSummary> {
+        {
+            let mut state = self.state();
+            state.poll(point.session);
+            let unready = |job: &Option<Job>| job.as_ref().is_some_and(|job| job.ready.is_none());
+            if unready(&state.history.job) && unready(&state.note.job) && state.history.job.as_ref().is_some_and(|job| job.joined) {
+                state.discard(point.session, Part::Note, "not_waited_for");
+            }
+        }
         self.take_parts(&[Part::History], point).await
     }
 

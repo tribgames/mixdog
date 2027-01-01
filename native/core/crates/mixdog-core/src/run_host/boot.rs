@@ -38,6 +38,8 @@ pub struct HostParts {
     pub connectors: Arc<dyn ConnectorPermissions>,
     pub resolver: Arc<dyn ToolResolver>,
     pub gate_env: Arc<dyn GateEnv>,
+    /// Where a run restored from a queued routine marks itself.
+    pub unattended: Arc<super::unattended::UnattendedRunRegistry>,
     pub approvals: Arc<dyn super::run_approvals::RunApprovals>,
     pub blobs: Arc<dyn BlobReads>,
     /// The one table the react tool (`SessionReactions`) records into.
@@ -87,6 +89,7 @@ pub fn build_directory(
             connectors,
             resolver,
             gate_env,
+            unattended,
             approvals,
             blobs,
             reaction_targets,
@@ -118,6 +121,7 @@ pub fn build_directory(
             connectors,
             resolver,
             gate_env,
+            unattended,
             approvals,
             blobs,
             reaction_targets,

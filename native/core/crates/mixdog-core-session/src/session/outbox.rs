@@ -208,6 +208,8 @@ pub(crate) enum Effect {
     },
     /// Deferred routine settlement and rollback state for an atomic native steering unit.
     SteerCommit(Box<SteerCommitEffect>),
+    /// The removal of a queued host submission (its client id): its start is told it will not run.
+    SettleStart(String, Box<super::control::RoutineStart>),
 }
 
 pub(crate) struct Entry {

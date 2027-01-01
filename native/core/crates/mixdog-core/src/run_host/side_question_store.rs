@@ -76,18 +76,31 @@ struct StoredFork {
     reply: Option<ModelResponse>,
 }
 
-#[async_trait]
-impl ForkSender for StoredFork {
-    async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
-        let request = stored_request(&self.thread, &self.identity, &self.store).await.ok_or(SummaryFailure::NotSent)?;
-        let fork = RequestFork {
+impl StoredFork {
+    async fn read_back(&self) -> Option<RequestFork> {
+        let request = stored_request(&self.thread, &self.identity, &self.store).await?;
+        Some(RequestFork {
             thread: self.thread.clone(),
             provider_name: self.provider_name.clone(),
             provider: self.provider.clone(),
             request: Arc::new(request),
             reply: Arc::new(Mutex::new(self.reply.clone())),
-        };
-        fork.send(route, shorter).await
+        })
+    }
+}
+
+#[async_trait]
+impl ForkSender for StoredFork {
+    async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
+        self.read_back().await.ok_or(SummaryFailure::NotSent)?.send(route, shorter).await
+    }
+
+    async fn saved(&self) -> Option<Arc<ModelRequest>> {
+        self.read_back().await?.saved().await
+    }
+
+    async fn send_prompt(&self, route: &SummaryRoute, prompt: &str) -> Result<SummaryResponse, SummaryFailure> {
+        self.read_back().await.ok_or(SummaryFailure::NotSent)?.send_prompt(route, prompt).await
     }
 }
 
@@ -197,28 +210,60 @@ struct CompactionFork {
     current_only: bool,
 }
 
-#[async_trait]
-impl ForkSender for CompactionFork {
-    async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
-        let (sender, provider_name, model, account) = {
-            let requests = self.store.requests();
-            let entry = lock(&self.slot);
-            let superseded = requests.get(self.thread.as_str()).is_none_or(|current| !Arc::ptr_eq(current, &self.slot));
-            if (self.current_only && superseded) || !entry.request.settled || entry.request.compacted {
-                return Err(SummaryFailure::NotSent);
-            }
-            let account = entry.reply.as_ref().and_then(|reply| reply.account_routing.as_ref()).map(|routing| routing.account_id.clone());
-            (entry.sender(&self.thread), entry.request.provider_name.clone(), entry.request.model.clone(), account.unwrap_or_default())
-        };
-        let sent_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-        let response = sender.send(route, shorter).await?;
+/// What a compaction's fork is sent through, and the route its request went out on.
+struct ForkedOn {
+    sender: Arc<dyn ForkSender>,
+    provider_name: String,
+    model: String,
+    account: String,
+}
+
+impl CompactionFork {
+    fn forkable(&self) -> Result<ForkedOn, SummaryFailure> {
+        let requests = self.store.requests();
+        let entry = lock(&self.slot);
+        let superseded = requests.get(self.thread.as_str()).is_none_or(|current| !Arc::ptr_eq(current, &self.slot));
+        if (self.current_only && superseded) || !entry.request.settled || entry.request.compacted {
+            return Err(SummaryFailure::NotSent);
+        }
+        let account = entry.reply.as_ref().and_then(|reply| reply.account_routing.as_ref()).map(|routing| routing.account_id.clone());
+        let (provider_name, model) = (entry.request.provider_name.clone(), entry.request.model.clone());
+        Ok(ForkedOn { sender: entry.sender(&self.thread), provider_name, model, account: account.unwrap_or_default() })
+    }
+
+    /// The answer of a fork sent at `sent_at`.
+    fn answered(&self, on: &ForkedOn, sent_at: u64, response: SummaryResponse) -> SummaryResponse {
         // The fork read the session's cached prefix: the entry lives from this read, so the warm chain plans from it.
         if response.usage.as_ref().is_some_and(|usage| usage.cache_read_tokens > 0)
             && let Some(warm) = self.store.warm.get()
         {
-            warm.forked_read(&self.thread, &provider_name, &model, &account, sent_at);
+            warm.forked_read(&self.thread, &on.provider_name, &on.model, &on.account, sent_at);
         }
-        Ok(response)
+        response
+    }
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
+}
+
+#[async_trait]
+impl ForkSender for CompactionFork {
+    async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
+        let (on, sent_at) = (self.forkable()?, epoch_ms());
+        let response = on.sender.send(route, shorter).await?;
+        Ok(self.answered(&on, sent_at, response))
+    }
+
+    async fn saved(&self) -> Option<Arc<ModelRequest>> {
+        let on = self.forkable().ok()?;
+        on.sender.saved().await
+    }
+
+    async fn send_prompt(&self, route: &SummaryRoute, prompt: &str) -> Result<SummaryResponse, SummaryFailure> {
+        let (on, sent_at) = (self.forkable()?, epoch_ms());
+        let response = on.sender.send_prompt(route, prompt).await?;
+        Ok(self.answered(&on, sent_at, response))
     }
 }
 

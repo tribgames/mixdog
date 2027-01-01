@@ -5786,12 +5786,17 @@ has_op_id!(GithubPrCheckoutParams);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
 pub struct GithubPrMergeParams {
     pub op_id: OpId,
     #[cfg_attr(feature = "codegen", schemars(with = "String"), ts(as = "String"))]
     pub cwd: Option<JsonValue>,
     pub value: JsonValue,
     pub method: JsonValue,
+    /// The head commit the caller saw: GitHub refuses the merge once the pull request has another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", schemars(with = "Option<String>"), ts(as = "Option<String>"))]
+    pub expected_head: Option<JsonValue>,
 }
 
 has_op_id!(GithubPrMergeParams);

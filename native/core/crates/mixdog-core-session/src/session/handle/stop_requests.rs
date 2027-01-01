@@ -7,7 +7,14 @@ impl SessionHandle {
         if !self.cell.gated.load(std::sync::atomic::Ordering::SeqCst) || restore_prompt == Some(false) {
             return None;
         }
-        let queued = self.cell.queue.load().iter().rev().find(|queued| super::super::control::is_editable_entry(&queued.entry)).cloned()?;
+        let queued = self
+            .cell
+            .queue
+            .load()
+            .iter()
+            .rev()
+            .find(|queued| super::super::control::is_editable_entry(&queued.entry) && super::super::pending::is_persons_entry(&queued.entry))
+            .cloned()?;
         let raw = super::super::actor::restored_reply(&[super::super::actor::Taken::of(&queued)], None);
         let store = self.deps.attachments.clone();
         // Refused on a full lane: the Stop goes on by the ungated path, never behind a read.
@@ -205,8 +212,8 @@ impl SessionHandle {
     }
 
     pub(super) async fn read_handback(&self, facts: &stop::Facts) -> (Option<Value>, Option<String>) {
-        let queued = Queued { qid: String::new(), entry: facts.entry.clone(), display: Value::Null };
-        let raw = super::super::actor::restored_reply(&[super::super::actor::Taken::of(&queued)], None);
+        // Only a restorable prompt is read back: a person's.
+        let raw = super::super::actor::restored_reply(&[super::super::actor::Taken::of_prompt(String::new(), &facts.entry)], None);
         let store = self.deps.attachments.clone();
         // Refused on a full lane: the turn is stopped at once and the reply says its attachments were not read back.
         let read = on_lane(self.deps.lanes.io, &mixdog_rt::CancellationToken::new(), move |lane| {

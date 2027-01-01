@@ -236,7 +236,7 @@ impl Tight {
             let note = note.clone();
             move |piece, prompt| match piece {
                 _ if *note.lock().unwrap() == "FAILS" => Err(SummaryFailure::Failed("transient failure".into())),
-                Piece::Condense => usual(piece, prompt),
+                Piece::Condense | Piece::Both => usual(piece, prompt),
                 Piece::Recap => Ok("k|fact\nr".to_owned()),
                 Piece::Merge => Ok(merged("m", &[])),
                 Piece::Note => Ok((*note.lock().unwrap()).to_owned()),

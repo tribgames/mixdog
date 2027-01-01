@@ -1379,6 +1379,15 @@ impl PrefixGuardSlot {
     }
 }
 
+/// A routine fire run from its stored queue entry: its host, which marks a live fire as unattended, no longer waits on it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RestoredRoutine {
+    pub kind: mixdog_services::bots::RoutineKind,
+    /// The bot whose chat runs it; empty in any other thread.
+    pub agent_id: String,
+    pub name: String,
+}
+
 /// What the actor hands a new run.
 pub struct RunStart {
     /// The actor incarnation's prefix guard.
@@ -1403,6 +1412,8 @@ pub struct RunStart {
     /// No person is attached to the turn: a worker's turn, a routine fire (schedule, webhook,
     /// room) or an automatic Goal turn. The progress watchdog stops only such a turn.
     pub unattended: bool,
+    /// The run marks itself as this routine's for its own length.
+    pub restored_routine: Option<RestoredRoutine>,
     /// `pickDoneVerb(stats.turns)` for the turn (`beginTurn`): the one count of closed turns the session keeps.
     pub verb: &'static str,
     pub thread: ThreadId,

@@ -39,7 +39,7 @@ pub fn entry(surface: &str, task_id: &str, status: &str, text: &str, now: i64, h
     if !status.is_empty() {
         execution.insert("status".into(), Value::String(status.to_owned()));
     }
-    let mut entry = json!({ "message": message, "notificationKind": KIND, "mode": MODE });
+    let mut entry = json!({ "message": message, "notificationKind": KIND, "mode": MODE, (mixdog_agent::message_row::TYPED): false });
     if !execution_id.is_empty() {
         entry["executionId"] = Value::String(execution_id.to_owned());
     }

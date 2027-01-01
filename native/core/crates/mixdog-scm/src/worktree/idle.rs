@@ -158,105 +158,55 @@ fn process_inside(_: &Path) -> Option<u32> {
     None
 }
 
-/// Whether the system tells no more of a process or of something it held because that is gone.
+/// Whether the process is seen to work in `folder`, a real path, or to have something of it open or mapped; what the system does not
+/// tell is not seen. In this order: what it lets go of in one way while it is asked it has in the next by then.
 #[cfg(target_os = "linux")]
-fn is_over(error: &std::io::Error) -> bool {
-    error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
-}
-
-/// Whether the process works in `folder`, a real path, or has something of it open or mapped. In this order: what it lets go of in one
-/// way while it is asked it has in the next by then.
-#[cfg(target_os = "linux")]
-fn uses(pid: u32, folder: &Path) -> std::io::Result<bool> {
+fn uses(pid: u32, folder: &Path) -> bool {
     let process = PathBuf::from(format!("/proc/{pid}"));
-    if std::fs::read_link(process.join("cwd"))?.starts_with(folder) {
-        return Ok(true);
+    let names = |link: PathBuf| std::fs::read_link(link).is_ok_and(|path| path.starts_with(folder));
+    if names(process.join("cwd")) || std::fs::read_dir(process.join("fd")).is_ok_and(|files| files.flatten().any(|file| names(file.path()))) {
+        return true;
     }
-    for file in std::fs::read_dir(process.join("fd"))? {
-        match std::fs::read_link(file?.path()) {
-            Ok(path) if path.starts_with(folder) => return Ok(true),
-            Err(error) if !is_over(&error) => return Err(error),
-            _ => {}
-        }
-    }
-    let (maps, mut name) = (std::fs::read(process.join("maps"))?, std::os::unix::ffi::OsStrExt::as_bytes(folder.as_os_str()).to_vec());
+    let mut name = std::os::unix::ffi::OsStrExt::as_bytes(folder.as_os_str()).to_vec();
     name.push(b'/');
-    Ok(maps.windows(name.len()).any(|part| part == name))
+    std::fs::read(process.join("maps")).is_ok_and(|maps| maps.windows(name.len()).any(|part| part == name))
 }
 
-/// Who may still write into `folder`, by what the system tells of every process: it works there, has something of it open or mapped, or
-/// could not be looked into. Of root's only what can be read counts, as it always has some nobody else may look into. Another user's
-/// that cannot be looked into counts unless nothing in the folder lets others write.
+/// A process that is seen to use `folder`. One that cannot be looked into does not count: nearly every desktop runs some, and what is
+/// written meanwhile shows when the folder is compared with its copy after it was moved.
 #[cfg(target_os = "linux")]
 pub(crate) fn writer_inside(folder: &Path) -> Option<String> {
-    let Ok(folder) = std::fs::canonicalize(folder) else { return Some("the folder cannot be looked at".into()) };
-    let user = |process: &Path| {
-        let status = std::fs::read_to_string(process.join("status")).ok()?;
-        status.lines().find_map(|line| line.strip_prefix("Uid:"))?.split_whitespace().nth(1)?.parse::<u32>().ok()
-    };
-    // Mounted so that it hides other users' processes, it tells nothing of them.
-    let (Ok(processes), true) = (std::fs::read_dir("/proc"), Path::new("/proc/1").exists()) else { return Some("processes cannot be listed".into()) };
-    // SAFETY: geteuid has no preconditions.
-    let (own, mut unknown) = (unsafe { libc::geteuid() }, None);
-    for process in processes {
-        let Ok(process) = process else { return Some("processes cannot be listed".into()) };
-        let Ok(pid) = process.file_name().to_string_lossy().parse::<u32>() else { continue };
-        let path = process.path();
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|process| {
+        let pid = process.file_name().to_str()?.parse().ok()?;
         mixdog_rt::job_progress();
-        match uses(pid, &folder) {
-            Ok(true) => return Some(format!("process {pid}")),
-            Ok(false) => {}
-            Err(error) if is_over(&error) || !path.exists() => {}
-            Err(_) => match user(&path) {
-                Some(0) => {}
-                Some(user) if user != own => unknown = Some(pid),
-                _ => return Some(format!("process {pid}, which cannot be looked into")),
-            },
-        }
-    }
-    unknown.filter(|_| lets_others_write(&folder)).map(|pid| format!("process {pid} of another user"))
-}
-
-/// What the system answers a question about a process: how many bytes it filled. None without an error is an answer too, and only what
-/// this call set is its error.
-#[cfg(target_os = "macos")]
-fn asked(call: impl FnOnce() -> libc::c_int) -> std::io::Result<libc::c_int> {
-    // SAFETY: the address of this thread's own errno.
-    unsafe { *libc::__error() = 0 };
-    let filled = call();
-    let error = std::io::Error::last_os_error();
-    if filled <= 0 && error.raw_os_error() != Some(0) { Err(error) } else { Ok(filled) }
+        uses(pid, &folder).then(|| format!("process {pid}"))
+    })
 }
 
 /// Has the system fill what it tells by.
 #[cfg(target_os = "macos")]
-fn told<T>(call: impl FnOnce(*mut libc::c_void, libc::c_int) -> libc::c_int) -> std::io::Result<T> {
+fn told<T>(call: impl FnOnce(*mut libc::c_void, libc::c_int) -> libc::c_int) -> Option<T> {
     // SAFETY: every `T` asked for is plain data the call fills.
     let mut info: T = unsafe { std::mem::zeroed() };
-    let size = libc::c_int::try_from(std::mem::size_of::<T>()).map_err(std::io::Error::other)?;
-    let filled = asked(|| call((&raw mut info).cast(), size))?;
-    if filled == size { Ok(info) } else { Err(std::io::Error::other("an answer of another size")) }
+    let size = libc::c_int::try_from(std::mem::size_of::<T>()).ok()?;
+    (call((&raw mut info).cast(), size) == size).then_some(info)
 }
 
-/// Whether `node` lies in `folder`, a real path. One that stands but whose path the system does not tell may.
+/// Whether `node` is told to lie in `folder`, a real path. One without a path does not.
 #[cfg(target_os = "macos")]
 fn lies_in(node: &libc::vnode_info_path, folder: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt;
     // SAFETY: the path is a C string in a buffer of the struct.
     let bytes = unsafe { std::slice::from_raw_parts(node.vip_path.as_ptr().cast::<u8>(), std::mem::size_of_val(&node.vip_path)) };
     let path = bytes.split(|byte| *byte == 0).next().unwrap_or_default();
-    if path.is_empty() { node.vip_vi.vi_stat.vst_nlink > 0 } else { Path::new(std::ffi::OsStr::from_bytes(path)).starts_with(folder) }
+    Path::new(std::ffi::OsStr::from_bytes(path)).starts_with(folder)
 }
 
+/// Whether the process is seen to work in `folder`, a real path, or to have something of it open or mapped; what the system does not
+/// tell is not seen. In this order: what it lets go of in one way while it is asked it has in the next by then.
 #[cfg(target_os = "macos")]
-fn is_over(error: &std::io::Error) -> bool {
-    error.raw_os_error() == Some(libc::ESRCH)
-}
-
-/// Whether the process works in `folder`, a real path, or has something of it open or mapped. In this order: what it lets go of in one
-/// way while it is asked it has in the next by then.
-#[cfg(target_os = "macos")]
-fn uses(pid: libc::pid_t, folder: &Path) -> std::io::Result<bool> {
+fn uses(pid: libc::pid_t, folder: &Path) -> bool {
     /// `struct vnode_fdinfowithpath`: a `proc_fileinfo` of 24 bytes, then what the working folder is told by.
     #[repr(C)]
     struct OpenFile {
@@ -274,141 +224,63 @@ fn uses(pid: libc::pid_t, folder: &Path) -> std::io::Result<bool> {
     const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
     const PROC_PIDREGIONPATHINFO: libc::c_int = 8;
     // SAFETY: `into` is `size` bytes long.
-    let cwd = told::<libc::proc_vnodepathinfo>(|into, size| unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, into, size) })?;
-    if lies_in(&cwd.pvi_cdir, folder) {
-        return Ok(true);
+    let cwd = told::<libc::proc_vnodepathinfo>(|into, size| unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, into, size) });
+    if cwd.is_some_and(|cwd| lies_in(&cwd.pvi_cdir, folder)) {
+        return true;
     }
     // SAFETY: a null buffer only asks for the size.
-    let size = asked(|| unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) })?;
+    let size = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     let empty = libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 };
     let mut files = vec![empty; usize::try_from(size).unwrap_or(0) / std::mem::size_of::<libc::proc_fdinfo>() + 64];
-    let room = libc::c_int::try_from(std::mem::size_of_val(files.as_slice())).map_err(std::io::Error::other)?;
+    let room = libc::c_int::try_from(std::mem::size_of_val(files.as_slice())).unwrap_or(0);
     // SAFETY: the buffer is `room` bytes long.
-    let filled = asked(|| unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, files.as_mut_ptr().cast(), room) })?;
-    if filled == room {
-        return Err(std::io::Error::other("more files than were counted"));
-    }
+    let filled = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, files.as_mut_ptr().cast(), room) };
     files.truncate(usize::try_from(filled).unwrap_or(0) / std::mem::size_of::<libc::proc_fdinfo>());
-    for file in files.iter().filter(|file| file.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32) {
+    let open = files.iter().filter(|file| file.proc_fdtype == libc::PROX_FDTYPE_VNODE as u32).any(|file| {
         // SAFETY: `into` is `size` bytes long.
-        match told::<OpenFile>(|into, size| unsafe { libc::proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDVNODEPATHINFO, into, size) }) {
-            Ok(open) if lies_in(&open.node, folder) => return Ok(true),
-            Ok(_) => {}
-            // Closed since, or a file that has no name any more.
-            Err(error) if matches!(error.raw_os_error(), Some(libc::EBADF | libc::ENOENT)) => {}
-            Err(error) => return Err(error),
-        }
+        let open = told::<OpenFile>(|into, size| unsafe { libc::proc_pidfdinfo(pid, file.proc_fd, PROC_PIDFDVNODEPATHINFO, into, size) });
+        open.is_some_and(|open| lies_in(&open.node, folder))
+    });
+    if open {
+        return true;
     }
     // Each answer is of the first region at the address or after it, and past the last one there is none.
     let mut at = 0;
-    loop {
+    // SAFETY: `into` is `size` bytes long.
+    while let Some(region) = told::<Region>(|into, size| unsafe { libc::proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, at, into, size) }) {
         mixdog_rt::job_progress();
-        // SAFETY: `into` is `size` bytes long.
-        let answer = told::<Region>(|into, size| unsafe { libc::proc_pidinfo(pid, PROC_PIDREGIONPATHINFO, at, into, size) });
-        let region = match answer {
-            Err(error) if at > 0 && error.raw_os_error() == Some(libc::EINVAL) => return Ok(false),
-            region => region?,
-        };
         if lies_in(&region.node, folder) {
-            return Ok(true);
+            return true;
         }
-        let next = region.address.checked_add(region.size).filter(|next| *next > at);
-        at = next.ok_or_else(|| std::io::Error::other("the regions of its memory cannot be told"))?;
+        let Some(next) = region.address.checked_add(region.size).filter(|next| *next > at) else { break };
+        at = next;
     }
+    false
 }
 
+/// A process that is seen to use `folder`. One that cannot be looked into does not count: nearly every desktop runs some, and what is
+/// written meanwhile shows when the folder is compared with its copy after it was moved.
 #[cfg(target_os = "macos")]
 pub(crate) fn writer_inside(folder: &Path) -> Option<String> {
-    let Ok(folder) = std::fs::canonicalize(folder) else { return Some("the folder cannot be looked at".into()) };
+    let folder = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
     // SAFETY: a null buffer only asks for the number of processes.
     let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
     let mut pids = vec![0 as libc::pid_t; usize::try_from(count).unwrap_or(0) + 64];
     let size = libc::c_int::try_from(std::mem::size_of_val(pids.as_slice())).unwrap_or(0);
     // SAFETY: the buffer is `size` bytes long.
-    let filled = usize::try_from(unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) }).unwrap_or(0);
-    if count <= 0 || filled == 0 || filled >= pids.len() {
-        return Some("processes cannot be listed".into());
-    }
-    pids.truncate(filled);
-    // SAFETY: geteuid has no preconditions.
-    let (own, mut unknown) = (unsafe { libc::geteuid() }, None);
-    for pid in pids.into_iter().filter(|pid| *pid > 0) {
+    let filled = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(usize::try_from(filled).unwrap_or(0));
+    // The kernel stands as process 0.
+    pids.into_iter().filter(|pid| *pid > 0).find_map(|pid| {
         mixdog_rt::job_progress();
-        match uses(pid, &folder) {
-            Ok(true) => return Some(format!("process {pid}")),
-            Ok(false) => {}
-            Err(error) if is_over(&error) => {}
-            // SAFETY: `into` is `size` bytes long.
-            Err(_) => match told::<libc::proc_bsdshortinfo>(|into, size| unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, into, size) }) {
-                Err(error) if is_over(&error) => {}
-                Ok(info) if info.pbsi_uid == 0 => {}
-                Ok(info) if info.pbsi_uid != own => unknown = Some(pid),
-                _ => return Some(format!("process {pid}, which cannot be looked into")),
-            },
-        }
-    }
-    unknown.filter(|_| lets_others_write(&folder)).map(|pid| format!("process {pid} of another user"))
+        uses(pid, &folder).then(|| format!("process {pid}"))
+    })
 }
 
 /// Windows refuses to rename a folder any process has something of open.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn writer_inside(_: &Path) -> Option<String> {
     None
-}
-
-/// Whether the system keeps an access list for `path`; whom that lets write is not looked into, and what cannot be read counts.
-#[cfg(target_os = "macos")]
-fn has_access_list(path: &Path) -> bool {
-    unsafe extern "C" {
-        fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
-        fn acl_free(list: *mut libc::c_void) -> libc::c_int;
-    }
-    const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
-    let Ok(path) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str())) else { return true };
-    // SAFETY: the path is a C string; a list that is given is freed once.
-    unsafe {
-        let list = acl_get_link_np(path.as_ptr(), ACL_TYPE_EXTENDED);
-        if list.is_null() {
-            return std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT);
-        }
-        acl_free(list);
-    }
-    true
-}
-
-/// A list that lets anybody else write shows in the mode there: the group's bits are then the most it grants.
-#[cfg(target_os = "linux")]
-fn has_access_list(_: &Path) -> bool {
-    false
-}
-
-/// Whether another user may write something in `folder`: it is theirs, or its mode or access list lets them; what cannot be read counts.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-fn lets_others_write(folder: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    // SAFETY: geteuid has no preconditions.
-    let (own, mut due) = (unsafe { libc::geteuid() }, vec![folder.to_path_buf()]);
-    while let Some(path) = due.pop() {
-        mixdog_rt::job_progress();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else { return true };
-        if meta.uid() != own {
-            return true;
-        }
-        if meta.file_type().is_symlink() {
-            continue;
-        }
-        if meta.mode() & 0o022 != 0 || has_access_list(&path) {
-            return true;
-        }
-        if meta.is_dir() {
-            let Ok(rows) = std::fs::read_dir(&path) else { return true };
-            for row in rows {
-                let Ok(row) = row else { return true };
-                due.push(row.path());
-            }
-        }
-    }
-    false
 }
 
 impl Worktrees {
@@ -480,61 +352,58 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
-    fn a_file_mapped_into_memory_is_in_use_without_an_open_descriptor() {
+    fn a_process_seen_to_work_in_a_folder_or_to_have_a_file_of_it_open_or_mapped_keeps_it() {
         use std::os::fd::AsRawFd;
         let dir = real_tempdir();
         let folder = std::fs::canonicalize(dir.path()).unwrap();
-        let own = std::process::id().try_into().unwrap();
+        let (own, seen) = (std::process::id(), || writer_inside(&folder));
         std::fs::write(folder.join("mapped"), [0; 4096]).unwrap();
-        assert!(!uses(own, &folder).unwrap());
+        assert_eq!(seen(), None);
         let file = std::fs::File::options().read(true).write(true).open(folder.join("mapped")).unwrap();
+        assert_eq!(seen(), Some(format!("process {own}")), "open");
         // SAFETY: a new shared mapping of a file of that size, unmapped once below.
         let at = unsafe { libc::mmap(std::ptr::null_mut(), 4096, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), 0) };
         assert_ne!(at, libc::MAP_FAILED);
         drop(file);
-        assert!(uses(own, &folder).unwrap());
-        assert!(writer_inside(&folder).is_some());
+        assert_eq!(seen(), Some(format!("process {own}")), "mapped");
         // SAFETY: the mapping made above.
         unsafe { libc::munmap(at, 4096) };
-        assert!(!uses(own, &folder).unwrap());
+        assert_eq!(seen(), None);
+        let mut child = std::process::Command::new("sleep").arg("60").current_dir(&folder).spawn().unwrap();
+        let worked_in = seen();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(worked_in, Some(format!("process {}", child.id())), "worked in");
+        assert_eq!(seen(), None);
+    }
+
+    /// The system tells nobody but root of a program its user may run and not read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_that_cannot_be_looked_into_keeps_no_folder_even_one_others_may_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        let dir = real_tempdir();
+        let (program, folder) = (dir.path().join("sleep"), dir.path().join("co"));
+        std::fs::copy("/bin/sleep", &program).unwrap();
+        mode(&program, 0o111);
+        std::fs::create_dir(&folder).unwrap();
+        mode(&folder, 0o777);
+        let mut child = std::process::Command::new(&program).arg("60").current_dir("/").spawn().unwrap();
+        let (told, seen) = (std::fs::read_link(format!("/proc/{}/cwd", child.id())), writer_inside(&folder));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // SAFETY: geteuid has no preconditions.
+        assert!(told.is_err() || unsafe { libc::geteuid() } == 0);
+        assert_eq!(seen, None);
     }
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn nothing_filled_is_no_error_of_an_earlier_call() {
-        let gone = || {
-            // SAFETY: the address of this thread's own errno.
-            unsafe { *libc::__error() = libc::ESRCH };
-            0
-        };
-        assert!(is_over(&asked(gone).unwrap_err()));
-        gone();
-        assert_eq!(asked(|| 0).unwrap(), 0);
-        gone();
-        assert!(!is_over(&told::<u64>(|_, _| 0).unwrap_err()));
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    #[test]
-    fn others_write_what_is_theirs_or_what_its_mode_or_access_list_lets_them() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = real_tempdir();
-        let file = dir.path().join("file");
-        std::fs::write(&file, "mine").unwrap();
-        let mode = |mode: u32| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o644);
-        assert!(!lets_others_write(dir.path()));
-        mode(0o664);
-        assert!(lets_others_write(dir.path()));
-        mode(0o644);
-        #[cfg(target_os = "macos")]
-        {
-            assert!(std::process::Command::new("chmod").args(["+a", "everyone allow write"]).arg(&file).status().unwrap().success());
-            assert!(lets_others_write(dir.path()));
-        }
-        // SAFETY: geteuid has no preconditions.
-        if unsafe { libc::geteuid() } != 0 {
-            assert!(lets_others_write(Path::new("/bin/sh")), "root's");
-        }
+    fn a_vnode_that_stands_but_has_no_path_lies_in_no_folder() {
+        // SAFETY: the struct is plain data.
+        let mut node: libc::vnode_info_path = unsafe { std::mem::zeroed() };
+        node.vip_vi.vi_stat.vst_nlink = 1;
+        assert!(!lies_in(&node, Path::new("/")));
     }
 }

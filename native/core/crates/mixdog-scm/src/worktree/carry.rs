@@ -298,7 +298,7 @@ impl Worktrees {
         let options = RunOptions { input: Some((paths.join("\0") + "\0").into_bytes()), ..RunOptions::read() };
         let out = self.gtext(top, &["check-attr", "-z", "--stdin", "filter"], &options, cancel).await?;
         let fields: Vec<&str> = out.split('\0').collect();
-        Ok(fields.chunks_exact(3).filter(|row| !matches!(row[2], "unspecified" | "unset")).map(|row| row[0].to_owned()).collect())
+        Ok(fields.as_chunks::<3>().0.iter().filter(|row| !matches!(row[2], "unspecified" | "unset")).map(|row| row[0].to_owned()).collect())
     }
 
     /// Index entries git does not look at (their edits are invisible to status, so a carry

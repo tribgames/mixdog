@@ -64,7 +64,16 @@ fn shell_state(state: &Value, items: &[Value]) -> ShellState {
         queued: state
             .get("queued")
             .and_then(Value::as_array)
-            .map(|queued| queued.iter().map(|entry| QueuedCommand { display_text: text(entry, "displayText"), text: text(entry, "text") }).collect())
+            // Measured as painted.
+            .map(|queued| {
+                queued
+                    .iter()
+                    .map(|entry| {
+                        let shown = mixdog_tui_widgets::transcript::queued_text(entry);
+                        QueuedCommand { display_text: shown.clone(), text: shown }
+                    })
+                    .collect()
+            })
             .unwrap_or_default(),
         spinner_active: active(state, "spinner"),
         command_status_active: active(state, "commandStatus"),

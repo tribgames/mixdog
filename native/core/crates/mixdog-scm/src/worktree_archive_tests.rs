@@ -115,8 +115,13 @@ async fn all_of_a_checkout_comes_back_to_the_byte() {
     write(&path, "notes/\u{d55c}\u{ae00} \u{e9}.txt", "untracked");
     write(&path, "empty.txt", "");
     link("link");
+    // As `chmod +x` and git do it: who may read may run.
     #[cfg(unix)]
-    std::fs::set_permissions(path.join("new.txt"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(path.join("new.txt")).unwrap().permissions().mode();
+        std::fs::set_permissions(path.join("new.txt"), std::fs::Permissions::from_mode(mode | (mode & 0o444) >> 2)).unwrap();
+    }
     let before = state(&path);
 
     let options = world.at(25 * HOUR);
@@ -387,6 +392,113 @@ async fn a_stop_at_any_step_is_ended_by_the_next_turn() {
 #[tokio::test]
 async fn a_stop_at_any_step_is_ended_by_the_next_pass() {
     a_stop_at_any_step_loses_nothing(false).await;
+}
+
+/// Every folder that was set apart.
+fn apart(path: &Path) -> Vec<PathBuf> {
+    let rows = std::fs::read_dir(path.with_file_name(".trash")).into_iter().flatten().flatten().map(|row| row.path());
+    rows.filter(|row| row.file_name().unwrap().to_string_lossy().starts_with("kept-")).collect()
+}
+
+/// What is written into the folder of a retired worktree whose process ended before it was deleted is set apart with the folder, once,
+/// whoever comes next, and told; what was saved comes back. What cannot be compared counts as written.
+#[tokio::test]
+async fn a_write_between_the_retirement_and_a_later_deletion_is_never_lost() {
+    for by_turn in [true, false] {
+        for what in ["edit", "new", "ignored", "a second name"] {
+            let (world, first, path, _) = with_work().await;
+            world.ignore("node_modules/\n");
+            for name in ["package.json", "package-lock.json"] {
+                std::fs::write(path.join(name), "{}").unwrap();
+            }
+            git(&path, &["add", "package.json", "package-lock.json"]);
+            git(&path, &["commit", "-q", "-m", "packages", "--only", "package.json", "package-lock.json"]);
+            let before = state(&path);
+            std::fs::create_dir(path.join("node_modules")).unwrap();
+            std::fs::write(path.join("node_modules/pkg.js"), "installed").unwrap();
+            let world = world.ends_at("retired").await;
+            let left = aside(&path).remove(0);
+            let name = match what {
+                "edit" => "draft.txt",
+                "new" => "late.txt",
+                "ignored" => "node_modules/late.js",
+                _ => "a.txt",
+            };
+            if what == "a second name" {
+                std::fs::hard_link(left.join(name), world.data.path().join("other-name.txt")).unwrap();
+            } else {
+                std::fs::write(left.join(name), "late").unwrap();
+            }
+            let wanted = std::fs::read(left.join(name)).unwrap();
+            if !by_turn {
+                world.pass(HOUR).await;
+                assert_eq!((path.exists(), world.registered(), world.refs(ARCHIVE_REFS).len()), (false, 1, 1), "{what}: the archive is as ever");
+            }
+            let kept = apart(&path);
+            restored(world.turn(&path, "s1").await.unwrap());
+            assert_eq!(state(&path), before, "{what}, {by_turn}");
+            assert_eq!(world.record(&first.id).await.unwrap().state, "ready", "{what}, {by_turn}");
+            assert_eq!((aside(&path), world.archived().await, world.registered()), (Vec::new(), 0, 2), "{what}, {by_turn}");
+            let found = apart(&path);
+            assert!(found.len() == 1 && (by_turn || found == kept), "{what}, {by_turn}: {found:?}");
+            assert_eq!(std::fs::read(found[0].join(name)).unwrap(), wanted, "{what}, {by_turn}");
+            for _ in 0..2 {
+                let report = world.pass(HOUR).await;
+                let told: Vec<&Value> = report["kept"].as_array().unwrap().iter().filter(|left| left["reason"] == "incomplete").collect();
+                assert_eq!(told.len(), 1, "{what}, {by_turn}: {report}");
+                assert_eq!(told[0]["remaining"][0]["path"], json!(found[0].to_string_lossy()), "{what}, {by_turn}");
+                assert_eq!((apart(&path), world.trash()), (found.clone(), 1), "{what}, {by_turn}");
+            }
+        }
+    }
+}
+
+/// A folder that changed and cannot be set apart stays where it is and is told; what was saved can be had meanwhile, and the next pass
+/// sets it apart without looking into it again.
+#[tokio::test]
+async fn a_changed_folder_that_cannot_be_set_apart_is_tried_again() {
+    let (world, _, path, before) = with_work().await;
+    let world = world.ends_at("retired").await;
+    let left = aside(&path).remove(0);
+    let old = std::fs::read(left.join("draft.txt")).unwrap();
+    std::fs::write(left.join("draft.txt"), "late").unwrap();
+    // In the way of every move into the trash.
+    let trash = path.with_file_name(".trash");
+    let _ = std::fs::remove_dir(&trash);
+    std::fs::write(&trash, "").unwrap();
+    let report = world.pass(HOUR).await;
+    let told = report["kept"].as_array().unwrap().iter().any(|kept| kept["remaining"][0]["path"] == json!(left.to_string_lossy()));
+    assert!(told && left.join("draft.txt").exists(), "{report}");
+    // As it was saved, which only another comparison would tell.
+    std::fs::write(left.join("draft.txt"), old).unwrap();
+    std::fs::remove_file(&trash).unwrap();
+    world.pass(HOUR).await;
+    assert_eq!((aside(&path), apart(&path).len()), (Vec::new(), 1));
+    restored(world.turn(&path, "s1").await.unwrap());
+    assert_eq!(state(&path), before);
+}
+
+/// Only the files of the folder count: one that is as it was saved is deleted though its branch moved and git's registration is gone. A
+/// restore that fails tells where a folder that changed is.
+#[tokio::test]
+async fn a_branch_that_moved_meanwhile_keeps_no_folder() {
+    for changed in [false, true] {
+        let (world, first, path, _) = with_work().await;
+        let world = world.ends_at("retired").await;
+        if changed {
+            std::fs::write(aside(&path)[0].join("draft.txt"), "late").unwrap();
+        }
+        commit(&world.repo, "later");
+        git(&world.repo, &["update-ref", &format!("refs/heads/{}", first.branch.clone().unwrap()), "HEAD"]);
+        std::fs::remove_dir_all(world.repo.join(".git/worktrees")).unwrap();
+        world.pass(HOUR).await;
+        world.worktrees.deletions_end(&world.cancel).await.unwrap();
+        assert_eq!((aside(&path), world.trash(), path.exists()), (Vec::new(), usize::from(changed), false));
+        assert_eq!((world.refs(ARCHIVE_REFS).len(), world.archived().await), (1, 1));
+        let told = world.turn(&path, "s1").await.unwrap_err().message().unwrap().to_owned();
+        assert!(told.contains("moved to another commit"), "{told}");
+        assert_eq!(apart(&path).first().is_some_and(|folder| told.contains(&*folder.to_string_lossy())), changed, "{told}");
+    }
 }
 
 /// A stop while the folder stood beside its place, and then somebody: with the folder deleted what was saved is the work, and what came

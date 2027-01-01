@@ -227,6 +227,7 @@ impl TurnPath {
             connectors,
             resolver,
             gate_env,
+            unattended: unattended.clone(),
             approvals,
             blobs,
             reaction_targets: reaction_targets.clone(),

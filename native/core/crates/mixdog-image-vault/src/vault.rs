@@ -13,6 +13,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
+use std::sync::Weak;
+use std::time::Duration;
+use std::time::Instant;
 use std::time::SystemTime;
 
 use mixdog_image_egress::Choice;
@@ -113,7 +116,7 @@ impl BlobStamp {
 struct CachedBlob {
     stamp: BlobStamp,
     bytes: Arc<[u8]>,
-    last_used: u64,
+    used: Instant,
 }
 
 struct ByteCache {
@@ -121,12 +124,11 @@ struct ByteCache {
     total_bytes: usize,
     max_entries: usize,
     max_bytes: usize,
-    clock: u64,
 }
 
 impl ByteCache {
     fn new(max_entries: usize, max_bytes: usize) -> Self {
-        Self { entries: HashMap::new(), total_bytes: 0, max_entries, max_bytes, clock: 0 }
+        Self { entries: HashMap::new(), total_bytes: 0, max_entries, max_bytes }
     }
 
     fn get_if_matching(&mut self, key: &ByteCacheKey, stamp: Option<BlobStamp>) -> Option<Arc<[u8]>> {
@@ -134,11 +136,8 @@ impl ByteCache {
             self.remove(key);
             return None;
         };
-        if self.entries.get(key).is_some_and(|entry| entry.stamp == stamp) {
-            self.clock = self.clock.wrapping_add(1);
-            let tick = self.clock;
-            let entry = self.entries.get_mut(key)?;
-            entry.last_used = tick;
+        if let Some(entry) = self.entries.get_mut(key).filter(|entry| entry.stamp == stamp) {
+            entry.used = Instant::now();
             return Some(Arc::clone(&entry.bytes));
         }
         self.remove(key);
@@ -152,14 +151,13 @@ impl ByteCache {
             return;
         }
         while !self.entries.is_empty() && (self.entries.len() >= self.max_entries || self.total_bytes.saturating_add(incoming) > self.max_bytes) {
-            let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.last_used).map(|(k, _)| k.clone()) else {
+            let Some(oldest) = self.entries.iter().min_by_key(|(_, entry)| entry.used).map(|(k, _)| k.clone()) else {
                 break;
             };
             self.remove(&oldest);
         }
-        self.clock = self.clock.wrapping_add(1);
         self.total_bytes = self.total_bytes.saturating_add(incoming);
-        self.entries.insert(key, CachedBlob { stamp, bytes, last_used: self.clock });
+        self.entries.insert(key, CachedBlob { stamp, bytes, used: Instant::now() });
     }
 
     fn remove(&mut self, key: &ByteCacheKey) {
@@ -172,6 +170,27 @@ impl ByteCache {
         self.remove(&ByteCacheKey { reference: reference.to_owned(), variant: CachedVariant::Original });
         self.remove(&ByteCacheKey { reference: reference.to_owned(), variant: CachedVariant::Rendition });
     }
+}
+
+/// The byte caches that were given bytes, of whichever vault: one is made wherever a store is at hand.
+static FILLED: Mutex<Vec<Weak<Mutex<ByteCache>>>> = Mutex::new(Vec::new());
+
+fn note_filled(cache: &Arc<Mutex<ByteCache>>) {
+    let mut filled = FILLED.lock().unwrap_or_else(PoisonError::into_inner);
+    if !filled.iter().any(|held| std::ptr::eq(held.as_ptr(), Arc::as_ptr(cache))) {
+        filled.push(Arc::downgrade(cache));
+    }
+}
+
+/// Lets go of the image bytes every vault of the process keeps and nothing read for `idle`; the next read takes them from disk.
+pub fn drop_unused_bytes(idle: Duration) {
+    FILLED.lock().unwrap_or_else(PoisonError::into_inner).retain(|held| {
+        let Some(cache) = held.upgrade() else { return false };
+        let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+        cache.entries.retain(|_, entry| entry.used.elapsed() < idle);
+        cache.total_bytes = cache.entries.values().map(|entry| entry.bytes.len()).sum();
+        true
+    });
 }
 
 /// Why an import produced no verdict. A transient failure is never stored.
@@ -512,6 +531,7 @@ impl ImageVault {
             && bytes.len() as u64 == after.len
         {
             self.byte_cache().insert(key, after, Arc::clone(&bytes));
+            note_filled(&self.byte_cache);
         }
         Ok(bytes)
     }
@@ -820,6 +840,14 @@ mod tests {
         assert!(!Arc::ptr_eq(&orig_1, &orig_reloaded));
         assert!(!Arc::ptr_eq(&rend_1, &rend_reloaded));
         assert_eq!(vault.cache_stats().0, 2);
+
+        // Bytes nothing read for a while are let go of, and read from disk again.
+        drop_unused_bytes(Duration::from_secs(3600));
+        assert_eq!(vault.cache_stats().0, 2);
+        drop_unused_bytes(Duration::ZERO);
+        assert_eq!(vault.cache_stats(), (0, 0));
+        assert_eq!(read(vault.clone(), manifest.clone(), Choice::Original).await.unwrap(), orig_reloaded);
+        assert_eq!(read(vault.clone(), manifest.clone(), Choice::Rendition).await.unwrap(), rend_reloaded);
 
         // Truncating/corrupting the cached blob on disk is detected as Corrupt and evicts the cache entry.
         let orig_blob = BlobStore::new(world.dir.path()).path(&digest_of_reference(&manifest.original).unwrap());

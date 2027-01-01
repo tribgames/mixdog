@@ -1441,7 +1441,7 @@ impl ScmService {
             "github/pr/defaultBranch" => scm.gh_pr_default_branch(&a!().dir(), cancel).await?,
             "github/pr/create" => scm.gh_pr_create(&a!().dir(), cancel, &a!().args[1]).await?,
             "github/pr/checkout" => scm.gh_pr_checkout(&a!().dir(), cancel, &a!().args[1]).await?,
-            "github/pr/merge" => scm.gh_pr_merge(&a!().dir(), cancel, &a!().args[1], &a!().args[2]).await?,
+            "github/pr/merge" => scm.gh_pr_merge(&a!().dir(), cancel, &a!().args[1], &a!().args[2], a!().args[3].as_str()).await?,
             "review/diff/get" => match checked {
                 Some(checked) => self.review_get(checked, cancel).await?,
                 None => self.thread_review(decode(req)?).await?,

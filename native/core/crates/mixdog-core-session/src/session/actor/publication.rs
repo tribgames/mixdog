@@ -329,6 +329,9 @@ impl SessionActor {
             }
             Effect::Transcribe { row } => self.transcribe(row),
             Effect::SteerCommit(commit) => self.complete_steer_commit(*commit),
+            Effect::SettleStart(_, start) => {
+                let _ = start.done.send(crate::session::RunOutcome::Interrupted);
+            }
         }
     }
 

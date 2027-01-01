@@ -4573,6 +4573,7 @@
     "request github/logout /opId",
     "request github/pr/checkout /opId",
     "request github/pr/create /opId",
+    "request github/pr/merge /expectedHead",
     "request github/pr/merge /opId",
     "request github/request /opId",
     "request github/star /opId",

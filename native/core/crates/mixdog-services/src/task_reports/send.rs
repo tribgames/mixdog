@@ -101,6 +101,18 @@ fn wrap_text(text: &str, name: &str, agent_id: &str) -> String {
     format!("<agent-message from=\"{}\" agent_id=\"{}\">\n{AGENT_MESSAGE_NOTE}\n{}\n</agent-message>", attr(name), attr(agent_id), escape_tags(text))
 }
 
+/// The message inside an [`wrap_agent_message`] envelope, followed by what the shown text adds after it; any other
+/// text unchanged.
+pub fn strip_agent_message_envelope(text: &str) -> String {
+    let Some((body, after)) =
+        text.strip_prefix("<agent-message ").and_then(|rest| rest.split_once(">\n")).and_then(|(_, rest)| rest.split_once("\n</agent-message>"))
+    else {
+        return text.to_owned();
+    };
+    let body = body.strip_prefix(AGENT_MESSAGE_NOTE).and_then(|body| body.strip_prefix('\n')).unwrap_or(body);
+    format!("{}{}", body.replace("&lt;agent-message", "<agent-message").replace("&lt;/agent-message", "</agent-message"), after.trim_end())
+}
+
 /// `wrapAgentMessage(content, { name, agentId })`: a bot's message to another session as the
 /// receiving model reads it. `content` is a string, or parts whose first is the text; forwarded
 /// attachment parts after the text stay as they are.

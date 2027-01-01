@@ -2,6 +2,7 @@
 //! for the rows that leave (a running summary, recaps and a work note) and the execution-tail archive.
 
 pub mod blob_reads;
+pub mod combined;
 pub mod compactor;
 pub mod conversation;
 pub mod dropped;

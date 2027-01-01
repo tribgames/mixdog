@@ -468,6 +468,16 @@ impl Transcript for RecordTranscript {
                 }
             }
         };
+        // A waiting routine is named by its marker; the header opening its prompt is the model's.
+        let routine = entry.pointer("/transcriptMeta/routineTrigger").filter(|trigger| trigger.is_object());
+        let text = match routine {
+            Some(trigger) => {
+                let instructions = mixdog_services::bots::strip_routine_trigger_header(&text);
+                let shown = if js_trim(instructions).is_empty() { trigger["name"].as_str().unwrap_or_default() } else { instructions };
+                shown.to_owned()
+            }
+            None => text,
+        };
         // The fields a client projection reads of a queue entry: the text cut to 2000 UTF-16
         // units, the mode (`prompt` when the entry names none), the priority (`next` when none), the sender's
         // source fields and the image list when the prompt has images.
@@ -482,6 +492,9 @@ impl Transcript for RecordTranscript {
                 row[key] = json!(held);
             }
         }
+        if let Some(trigger) = routine {
+            row["routineTrigger"] = trigger.clone();
+        }
         let images = image_meta(entry);
         if !images.is_empty() {
             row["images"] = Value::Array(images);
@@ -492,9 +505,7 @@ impl Transcript for RecordTranscript {
         if let Some(submission) = entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty()) {
             row["clientSubmissionId"] = json!(submission);
         }
-        if super::pending::typed_entry(entry) {
-            row[mixdog_protocol::message_class::TYPED] = json!(true);
-        }
+        row[mixdog_protocol::message_class::TYPED] = json!(super::pending::is_persons_entry(entry));
         if super::control::is_delivery_uncertain(entry) {
             row["deliveryUncertain"] = json!(true);
         }

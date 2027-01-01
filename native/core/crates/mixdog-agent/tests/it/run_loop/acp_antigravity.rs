@@ -202,7 +202,7 @@ fn acp_real_compactor(sender: Arc<AcpCountingSummarySender>, archive: Arc<AcpMem
             context_window,
             token_calibration: 1.0,
             conversation_threshold_tokens: Some(1),
-            timeout_ms: None,
+            ..SummaryConfig::default()
         },
     };
     Arc::new(FreshCompactor {
@@ -752,13 +752,7 @@ async fn acp_antigravity_coding_mode_live_session_sends_valid_suffix_when_only_f
     let handoff = Arc::new(PlannedHandoff {
         fork: Arc::new(AcpColdFork),
         resolver: Arc::new(AcpOpenAiMaintainerResolver(sender.clone())),
-        config: SummaryConfig {
-            mode: SummaryMode::Maintainer,
-            context_window: WINDOW,
-            token_calibration: 1.0,
-            conversation_threshold_tokens: None,
-            timeout_ms: None,
-        },
+        config: SummaryConfig { mode: SummaryMode::Maintainer, context_window: WINDOW, token_calibration: 1.0, ..SummaryConfig::default() },
     });
     let compactor: Arc<dyn Compactor> = Arc::new(FreshCompactor {
         parts,

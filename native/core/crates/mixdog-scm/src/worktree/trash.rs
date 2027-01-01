@@ -37,6 +37,8 @@ use crate::worktree::registry::STORE_DIR;
 
 pub(crate) const TRASH_DIR: &str = ".trash";
 const RECORD: &str = ".json";
+/// Begins the name of a folder of the trash that is a person's to delete.
+const APART: &str = "kept-";
 pub(crate) const RETRIES: u32 = 6;
 pub(crate) const RETRY_DELAY: Duration = Duration::from_millis(150);
 
@@ -308,6 +310,11 @@ pub(crate) fn name_in_trash(store_root: &Path, label: &str) -> PathBuf {
     store_root.join(TRASH_DIR).join(format!("{label}-{}-{}-{}", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)))
 }
 
+/// The name in the trash of a folder no sweep may take; `token` ends in something else than the number a deletion's name ends in.
+pub(crate) fn name_apart(store_root: &Path, token: &str) -> PathBuf {
+    store_root.join(TRASH_DIR).join(format!("{APART}{token}"))
+}
+
 /// Renames `folder` to `target`, both below `root`, the root of the worktrees, and nothing at `target`; the text of the refusal
 /// when it stays.
 pub(crate) fn move_within(root: &Path, folder: &Path, target: &Path, last: Last) -> Result<(), String> {
@@ -363,9 +370,8 @@ fn moved_by_us(folder: &Path) -> bool {
     std::fs::read(record_of(folder)).map_or_else(is_gone, of_label)
 }
 
-/// Every folder an earlier deletion moved into the trash of any repository's store in `data`: what else lies there is not ours to
-/// delete. Nothing is listed through a link. With it why some could not be listed.
-fn leftovers(data: &Path) -> (std::collections::BTreeSet<PathBuf>, Option<std::io::Error>) {
+/// What lies in the trash of every repository's store in `data`. Nothing is listed through a link. With it why some could not be listed.
+fn listed(data: &Path) -> (Vec<PathBuf>, Option<std::io::Error>) {
     let store = data.join(STORE_DIR);
     let mut unread = None;
     let mut list = |dir: &Path| -> Vec<PathBuf> {
@@ -387,10 +393,25 @@ fn leftovers(data: &Path) -> (std::collections::BTreeSet<PathBuf>, Option<std::i
         }
         found
     };
+    let entries = list(&store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).collect();
+    (entries, unread)
+}
+
+/// Every folder an earlier deletion moved into the trash: what else lies there is not ours to delete.
+fn leftovers(data: &Path) -> (std::collections::BTreeSet<PathBuf>, Option<std::io::Error>) {
+    let (entries, unread) = listed(data);
     // A record whose folder is gone goes, too.
     let folder = |entry: PathBuf| entry.to_str().and_then(|name| name.strip_suffix(RECORD)).map_or(entry.clone(), PathBuf::from);
-    let entries: Vec<PathBuf> = list(&store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).collect();
     (entries.into_iter().map(folder).filter(|folder| moved_by_us(folder)).collect(), unread)
+}
+
+/// The folders that were set apart ([`name_apart`]), as long as nobody takes them away.
+fn set_apart(data: &Path) -> Vec<PathBuf> {
+    let apart = |name: &str| name.starts_with(APART) && label_of(name).is_none();
+    let mut found: Vec<PathBuf> =
+        listed(data).0.into_iter().filter(|folder| folder.file_name().and_then(|name| name.to_str()).is_some_and(apart) && folder.is_dir()).collect();
+    found.sort();
+    found
 }
 
 /// Deletes one folder of the trash of `store`, the root of the worktrees; what it freed counts even when something stays.
@@ -592,6 +613,11 @@ impl Worktrees {
         if let Some(why) = deleted {
             tracing::warn!("worktree removal: {shown} is not deleted yet: {why}");
         }
+    }
+
+    pub(crate) async fn folders_apart(&self, cancel: &CancellationToken) -> Result<Vec<PathBuf>, ScmFailure> {
+        let data = self.data_dir().to_path_buf();
+        on_lane(self.scm().lane, cancel, move || set_apart(&data)).await
     }
 
     /// Finishes what earlier deletions left in the trash, but for those under way: `(folder, what blocks it)` of each that stays.

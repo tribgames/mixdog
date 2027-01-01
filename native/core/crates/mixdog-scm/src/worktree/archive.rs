@@ -5,7 +5,9 @@
 //! The order is what makes a stop at any point harmless. The journal (`archived.json`) is written before the folder moves; the
 //! folder first moves beside its place, under a name no sweep knows, and is read again there, where nobody finds it by its path; once
 //! that holds the worktree is retired, and only what was retired is deleted. Until then a stop leaves the folder at its place or
-//! beside it, and whoever comes next puts it back ([`Worktrees::settle_archiving`]).
+//! beside it, and whoever comes next puts it back ([`Worktrees::settle_archiving`]). The files of a retired one
+//! that is not deleted at once are compared again before it is; where they differ it is set apart in the trash, under a name no sweep
+//! takes, and the archive ends as if it had been deleted.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
@@ -38,8 +40,10 @@ use crate::worktree::names;
 use crate::worktree::no_index_refresh;
 use crate::worktree::ownership::Lease;
 use crate::worktree::path_lock::PathLock;
+use crate::worktree::reconcile::describe;
 use crate::worktree::registry::ARCHIVING;
 use crate::worktree::registry::Archive;
+use crate::worktree::registry::Left;
 use crate::worktree::registry::Phase;
 use crate::worktree::registry::Retired;
 use crate::worktree::registry::STORE_DIR;
@@ -211,6 +215,15 @@ pub(crate) fn fingerprint(files: &Look) -> String {
     let mut hash = Sha256::new();
     for (rel, seen) in files {
         hash.update(format!("{rel}\0{}\0", seen.what));
+    }
+    hex(&hash.finalize())
+}
+
+/// [`fingerprint`] with the modes.
+fn exact_fingerprint(files: &Look) -> String {
+    let mut hash = Sha256::new();
+    for (rel, seen) in files {
+        hash.update(format!("{rel}\0{}\0{:o}\0", seen.what, seen.mode));
     }
     hex(&hash.finalize())
 }
@@ -558,7 +571,13 @@ impl Worktrees {
         let mut decided = record.clone();
         decided.extra.insert("deleting".into(), json!({ "retire": self.retirement(record, &fit.branch, &fit.head, artefacts, cancel).await? }));
         let entry = Self::retired_entry(&decided).ok_or_else(|| ScmFailure::git("The worktree cannot be retired."))?;
-        let archive = Archive { phase: Phase::Moving, entry, saved: copy.saved.clone() };
+        let left = Left {
+            skipped: fit.skipped.iter().cloned().collect(),
+            files: exact_fingerprint(&copy.files),
+            bytes: fit.rested.as_ref().map_or(0, |rested| rested.bytes),
+            before: idle.before,
+        };
+        let archive = Archive { phase: Phase::Moving, entry, saved: copy.saved.clone(), left: Some(left) };
         self.reached("decided");
         let (begun, checked) = (archive.clone(), record.clone());
         if !self.with_registry(cancel, move |registry| registry.begin_archive(begun, &checked)).await? {
@@ -674,6 +693,72 @@ impl Worktrees {
         self.with_registry(&whole, move |registry| registry.abort_archive(&archive)).await
     }
 
+    /// Whether the files an archive that was not deleted at once left beside its place are still what was saved, as [`Self::sound`]
+    /// compares them, or there are none. What cannot be compared is not.
+    async fn left_as_saved(&self, archive: &Archive) -> Result<bool, ScmFailure> {
+        let (whole, record) = (CancellationToken::new(), &archive.entry.record);
+        let (_, aside) = self.places(record, &archive.saved.token);
+        let (mark, folder) = (housekeeping::store_mark(self.data_dir()), aside.clone());
+        if !on_lane(self.scm().lane, &whole, move || stands(&mark, &folder)).await?? {
+            return Ok(true);
+        }
+        let Some(left) = &archive.left else { return Ok(false) };
+        let same = async {
+            let skipped: HashSet<String> = left.skipped.iter().cloned().collect();
+            let files = self.looked_at(&aside, &skipped, true, &whole).await?;
+            if exact_fingerprint(&files) != left.files {
+                return Ok(false);
+            }
+            let folder = aside.clone();
+            if let Some(user) = on_lane(self.scm().lane, &whole, move || writer_inside(&folder)).await? {
+                return Err(ScmFailure::git(format!("{user} uses it")));
+            }
+            let last = self.looked_at(&aside, &skipped, false, &whole).await?;
+            let found = self.survey_folder(aside.clone(), left.before, &whole).await?;
+            Ok(same_stamps(&last, &files) && found.newest <= left.before && found == Survey { newest: found.newest, bytes: left.bytes, ..Survey::default() })
+        };
+        match same.await {
+            Err(error) if !error.is_unanswered() => {
+                tracing::info!(id = %record.id, "worktree archive: the folder left aside cannot be compared: {error}");
+                Ok(false)
+            }
+            told => told,
+        }
+    }
+
+    /// Where the folder of the archive `saved` is set apart.
+    fn apart(&self, record: &WorktreeRecord, saved: &Saved) -> PathBuf {
+        trash::name_apart(&names::managed_root(self.data_dir(), Path::new(&record.repo_common_dir)), &format!("{}-{}", record.id, saved.token))
+    }
+
+    /// Takes away what an archive that was not deleted at once left beside its place: deleted where it is still what was saved, set apart
+    /// otherwise.
+    async fn clear_left(&self, archive: &Archive) -> Result<(), ScmFailure> {
+        if self.left_as_saved(archive).await? {
+            return self.trash_aside(archive).await;
+        }
+        let record = &archive.entry.record;
+        let ((_, aside), apart) = (self.places(record, &archive.saved.token), self.apart(record, &archive.saved));
+        let (store, from, to) = (self.data_dir().join(STORE_DIR), aside.clone(), apart.clone());
+        let moved = on_lane(self.scm().lane, &CancellationToken::new(), move || trash::move_within(&store, &from, &to, JUDGED)).await?;
+        let Err(blocker) = moved else {
+            tracing::warn!(id = %record.id, "worktree archive: the folder changed after it was saved and is kept at {}", apart.display());
+            return Ok(());
+        };
+        if archive.left.is_some() {
+            // Without it nobody compares it again: what differed once is only to be moved.
+            let token = archive.saved.token.clone();
+            self.with_registry(&CancellationToken::new(), move |registry| registry.change_archive(&token, |archive| archive.left = None)).await?;
+        }
+        Err(ScmFailure::git(format!("it changed after it was saved and could not be set apart: {blocker}")))
+    }
+
+    /// Where the folder of the archive `saved` still is, set apart or beside its place.
+    pub(crate) async fn left_at(&self, record: &WorktreeRecord, saved: &Saved) -> Result<Option<PathBuf>, ScmFailure> {
+        let (apart, (_, aside)) = (self.apart(record, saved), self.places(record, &saved.token));
+        on_lane(self.scm().lane, &CancellationToken::new(), move || [apart, aside].into_iter().find(|folder| std::fs::symlink_metadata(folder).is_ok())).await
+    }
+
     /// Has the folder a retired archive left beside its place deleted.
     async fn trash_aside(&self, archive: &Archive) -> Result<(), ScmFailure> {
         let record = &archive.entry.record;
@@ -688,27 +773,44 @@ impl Worktrees {
         Ok(())
     }
 
-    /// What follows the retirement: the folder goes, and with it git's registration and the lease. The caller holds the repository's lock.
+    /// What follows the retirement at once: the folder goes, and with it git's registration and the lease. The caller holds the
+    /// repository's lock.
     async fn finish_archive(&self, archive: &Archive) -> Result<(), ScmFailure> {
-        let (whole, record) = (CancellationToken::new(), &archive.entry.record);
         self.trash_aside(archive).await?;
+        self.end_entry(archive).await
+    }
+
+    /// [`Self::finish_archive`] for one that was not finished at once: its folder may have changed since.
+    async fn finish_left(&self, archive: &Archive) -> Result<(), ScmFailure> {
+        self.clear_left(archive).await?;
+        self.end_entry(archive).await
+    }
+
+    async fn end_entry(&self, archive: &Archive) -> Result<(), ScmFailure> {
+        let (whole, record) = (CancellationToken::new(), &archive.entry.record);
         self.reached("trashed");
         self.prune_registration(record, true, &whole).await?;
         self.remove_owner_lease(record, &whole).await?;
         self.sizes().forget(Path::new(&record.path));
         let token = archive.saved.token.clone();
-        self.with_registry(&whole, move |registry| registry.change_archive(&token, |archive| archive.phase = Phase::Done)).await?;
+        self.with_registry(&whole, move |registry| {
+            registry.change_archive(&token, |archive| {
+                archive.phase = Phase::Done;
+                archive.left = None;
+            })
+        })
+        .await?;
         self.prune_empty_repo_root(&record.repo_common_dir, &whole).await
     }
 
-    /// [`Self::finish_archive`] for a restore of `saved`, whose caller holds the locks. A folder that cannot go yet keeps nothing from
-    /// it: it is no longer at the place.
+    /// [`Self::finish_left`] for a restore of `saved`, whose caller holds the locks. A folder that cannot go yet keeps nothing from it: it is
+    /// no longer at the place.
     pub(crate) async fn end_retired(&self, saved: &Saved) -> Result<(), ScmFailure> {
         let (whole, token) = (CancellationToken::new(), saved.token.clone());
         let retired = move |archive: &Archive| archive.saved.token == token && archive.phase == Phase::Retired;
         let Some(archive) = self.with_registry(&whole, move |registry| Ok(registry.archives()?.into_iter().find(retired))).await? else { return Ok(()) };
-        if let Err(error) = self.finish_archive(&archive).await {
-            tracing::warn!(id = %archive.entry.record.id, "worktree archive: the folder is deleted later: {error}");
+        if let Err(error) = self.finish_left(&archive).await {
+            tracing::warn!(id = %archive.entry.record.id, "worktree archive: the folder goes later: {error}");
             self.prune_registration(&archive.entry.record, true, &whole).await?;
         }
         Ok(())
@@ -744,7 +846,7 @@ impl Worktrees {
                     saved: None,
                 };
                 let saved = Saved { token, reference: String::new(), commit: String::new(), fingerprint: String::new(), dirty: 0, unmerged: 0 };
-                Archive { phase: Phase::Moving, entry, saved }
+                Archive { phase: Phase::Moving, entry, saved, left: None }
             }
             _ => return Ok(record),
         };
@@ -776,8 +878,10 @@ impl Worktrees {
         self.record(cancel, id).await
     }
 
-    /// Ends what earlier runs left of their archives; what cannot be ended stays for later.
-    pub(crate) async fn settle_archives(&self, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+    /// Ends what earlier runs left of their archives; what cannot be ended stays for later. The folders of those that were to go and did
+    /// not, with why.
+    pub(crate) async fn settle_archives(&self, cancel: &CancellationToken) -> Result<Vec<(PathBuf, String)>, ScmFailure> {
+        let mut left = Vec::new();
         for archive in self.with_registry(cancel, |registry| registry.archives()).await? {
             if archive.phase == Phase::Done {
                 continue;
@@ -791,23 +895,30 @@ impl Worktrees {
                 let now = self.with_registry(cancel, move |registry| Ok(registry.archives()?.into_iter().find(|known| known.saved.token == token))).await?;
                 match now {
                     Some(now) if now.phase == Phase::Moving => self.settle_archiving(id, None, cancel).await.map(|_| ()),
-                    Some(now) if now.phase == Phase::Retired => self.finish_archive(&now).await,
+                    Some(now) if now.phase == Phase::Retired => self.finish_left(&now).await,
                     Some(now) if now.phase == Phase::Restored => self.end_restored(&now).await,
                     _ => Ok(()),
                 }
             };
             match settled.await {
                 Err(error) if error.is_unanswered() => return Err(error),
-                Err(error) => tracing::warn!(%id, "a worktree archive was not ended: {error}"),
+                Err(error) => {
+                    tracing::warn!(%id, "a worktree archive was not ended: {error}");
+                    if archive.phase != Phase::Moving
+                        && let Some(folder) = self.left_at(&archive.entry.record, &archive.saved).await?
+                    {
+                        left.push((folder, describe(&error)));
+                    }
+                }
                 Ok(()) => {}
             }
         }
-        Ok(())
+        Ok(left)
     }
 
     /// The checkout stands again, compared with what was saved and in the registry: what was saved goes.
     async fn end_restored(&self, archive: &Archive) -> Result<(), ScmFailure> {
-        self.trash_aside(archive).await?;
+        self.clear_left(archive).await?;
         self.drop_reference(&archive.entry.record, &archive.saved.reference, &archive.saved.commit).await?;
         let token = archive.saved.token.clone();
         self.with_registry(&CancellationToken::new(), move |registry| registry.drop_archive(&token)).await
@@ -833,7 +944,7 @@ impl Worktrees {
         let archive = self.with_registry(cancel, move |registry| Ok(registry.archives()?.into_iter().find(|known| known.saved.token == token))).await?;
         let Some(archive) = archive.filter(|archive| matches!(archive.phase, Phase::Retired | Phase::Done)) else { return Ok(false) };
         if archive.phase == Phase::Retired {
-            self.finish_archive(&archive).await?;
+            self.finish_left(&archive).await?;
         }
         let kept = self.keep_commit(&entry.record, &saved.commit, cancel).await?;
         tracing::info!(id = %entry.record.id, "worktree cleanup: the uncommitted work of a worktree that is given up is kept at {kept}");

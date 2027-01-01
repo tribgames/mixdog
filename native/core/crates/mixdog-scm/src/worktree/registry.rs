@@ -19,6 +19,7 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
 use indexmap::IndexMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -135,6 +136,22 @@ pub struct Archive {
     pub phase: Phase,
     pub entry: Retired,
     pub saved: Saved,
+    /// Until the folder is gone, or was found to differ.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
+}
+
+/// What the folder of an archive was compared with, for who deletes it in another run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Left {
+    /// What was not saved.
+    pub skipped: BTreeSet<String>,
+    /// Stands for the names, kinds, bytes and modes of all other files.
+    pub files: String,
+    /// The bytes of all files, those not saved included, none of which was written after `before`.
+    pub bytes: u64,
+    pub before: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -259,6 +259,63 @@ async fn agent_declined_handoff_with_no_retry_is_undeliverable() {
     assert!(board.session_undeliverable("s_decline", Some("t_decline")));
 }
 
+/// The results of finished jobs leave a board nobody calls any more, but for a report still on its way to its owner.
+#[tokio::test]
+async fn expired_results_go_without_a_call_of_the_board_and_a_report_on_its_way_stays() {
+    backend();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+    let (changes, notify, listener) = change_counter();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let board = JobBoard::new(clock.clone(), Some(Arc::new(ControlledNotices(tx))), Some(listener));
+    let finish = |id: &str| {
+        lead_job(&board, id, id, Some(id));
+        board.complete(id, Completion { result: Some(TaskResult::Content("done".into())), ..Completion::new("completed") });
+    };
+    // `held_by` looks at the rows without pruning them.
+    let held = || board.held_by("lead");
+
+    finish("told");
+    let (_, taken) = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv()).await.unwrap().unwrap();
+    let before = changes.load(Ordering::SeqCst);
+    taken.send(true).unwrap();
+    wait_change_past(&changes, &notify, before).await;
+    finish("on-its-way");
+    let _on_its_way = mixdog_rt::time::timeout(mixdog_testkit::HANG_LIMIT, rx.recv()).await.unwrap().unwrap();
+    lead_job(&board, "running", "running", None);
+
+    clock.0.fetch_add(30 * 60_000, Ordering::SeqCst);
+    board.drop_expired();
+    assert_eq!(held(), ["told", "on-its-way", "running", "on-its-way"], "read for 30 minutes still");
+    clock.0.fetch_add(1, Ordering::SeqCst);
+    board.drop_expired();
+    assert_eq!(held(), ["on-its-way", "running", "on-its-way"]);
+    assert!(board.session_delivered("told", None), "what went was delivered");
+}
+
+/// The machine slept right after a queued job was cancelled: its row is past its time before its report is out.
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_jobs_report_still_to_come_outlives_its_rows_time() {
+    backend();
+    let clock = Arc::new(TestClock(AtomicI64::new(1_000)));
+    let notices = Arc::new(Notices::default());
+    let board = JobBoard::new(clock.clone(), Some(notices.clone()), None);
+    board
+        .register(NewJob {
+            task_id: Some("t1".into()),
+            operation: "spawn".into(),
+            owner: JobOwner { caller_session_id: Some("lead".into()), ..JobOwner::default() },
+            notify_on_cancel: true,
+            ..NewJob::default()
+        })
+        .unwrap();
+    board.cancel("t1", "stopped", CancelNotice::Default);
+    expire(&clock);
+    board.drop_expired();
+    board.settle_cancelled("t1", None);
+    settle(&notices, 1).await;
+    assert_eq!(notices.sent.lock().unwrap().len(), 1);
+}
+
 #[tokio::test(start_paused = true)]
 async fn agent_declined_cancel_report_while_delivering_is_undeliverable() {
     backend();

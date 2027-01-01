@@ -97,6 +97,10 @@ impl SessionActor {
                 // The row was withdrawn with its unit: it is written when it is delivered again.
                 Effect::Transcribe { .. } => {}
                 Effect::SteerCommit(undo) => self.undo_steer_commit(*undo),
+                // The entry is back in the queue, with the start it runs with.
+                Effect::SettleStart(submission, start) => {
+                    self.cell.routine_starts.lock().unwrap_or_else(|p| p.into_inner()).insert(submission, *start);
+                }
             }
         }
     }

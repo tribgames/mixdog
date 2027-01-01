@@ -13,7 +13,7 @@ use crate::engine::Scm;
 use crate::error::ScmFailure;
 
 const LIST_FIELDS: &str = "number,title,author,headRefName,baseRefName,isDraft,state,url,updatedAt,reviewDecision,statusCheckRollup";
-const DETAIL_FIELDS: &str = "number,title,author,headRefName,baseRefName,isDraft,state,url,updatedAt,reviewDecision,statusCheckRollup,body,additions,deletions,changedFiles,files,mergeable,mergeStateStatus,createdAt,labels,comments,reviews,reviewRequests";
+const DETAIL_FIELDS: &str = "number,title,author,headRefName,baseRefName,isDraft,state,url,updatedAt,reviewDecision,statusCheckRollup,body,additions,deletions,changedFiles,files,mergeable,mergeStateStatus,createdAt,labels,comments,reviews,reviewRequests,headRefOid";
 
 /// The default PR tree categories; "Local Pull Request Branches" is assembled renderer-side
 /// from "All Open".
@@ -86,8 +86,9 @@ pub(crate) fn required_number(value: &Value) -> Result<u64, ScmFailure> {
 }
 
 /// The arguments of `gh pr merge` (`ghPrMerge`, gh-cli.ts): the method is `String(method ?? 'merge')`, checked before the number
-/// and used as that string, so a list holding one method's name is that method.
-pub(crate) fn merge_args(value: &Value, method: &Value) -> Result<Vec<String>, ScmFailure> {
+/// and used as that string, so a list holding one method's name is that method. With an expected head GitHub refuses the merge of
+/// any other.
+pub(crate) fn merge_args(value: &Value, method: &Value, expected_head: Option<&str>) -> Result<Vec<String>, ScmFailure> {
     let chosen = match method {
         Value::Null => "merge".to_owned(),
         other => mixdog_js::value_to_string(other),
@@ -95,7 +96,11 @@ pub(crate) fn merge_args(value: &Value, method: &Value) -> Result<Vec<String>, S
     if !["merge", "squash", "rebase"].contains(&chosen.as_str()) {
         return Err(ScmFailure::git("A valid merge method is required."));
     }
-    Ok(vec!["pr".into(), "merge".into(), required_number(value)?.to_string(), format!("--{chosen}")])
+    let mut args = vec!["pr".into(), "merge".into(), required_number(value)?.to_string(), format!("--{chosen}")];
+    if let Some(head) = expected_head {
+        args.extend(["--match-head-commit".into(), head.to_owned()]);
+    }
+    Ok(args)
 }
 
 /// `requiredCreateText`: the same words as Node's `TypeError`s.
@@ -212,6 +217,13 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_carries_the_head_it_was_asked_for() {
+        let head = "a".repeat(40);
+        assert_eq!(merge_args(&json!(7), &json!("squash"), Some(&head)).unwrap(), ["pr", "merge", "7", "--squash", "--match-head-commit", &head]);
+        assert_eq!(merge_args(&json!(7), &Value::Null, None).unwrap(), ["pr", "merge", "7", "--merge"]);
+    }
+
+    #[test]
     fn a_later_review_supersedes_an_earlier_one() {
         let record = json!({"reviews": [
             {"author": {"login": "a"}, "state": "CHANGES_REQUESTED"},
@@ -296,6 +308,7 @@ impl Scm {
             ("files", Value::Array(files)),
             ("mergeable", json!(text(&record, "mergeable"))),
             ("mergeStateStatus", json!(text(&record, "mergeStateStatus"))),
+            ("headRefOid", json!(text(&record, "headRefOid"))),
             ("createdAt", json!(text(&record, "createdAt"))),
             ("labels", Value::Array(labels)),
             ("timeline", Value::Array(timeline(&record))),
@@ -314,8 +327,15 @@ impl Scm {
         Ok(Value::String(self.gh_pane(cwd, cancel, &["pr", "checkout", &number]).await?))
     }
 
-    pub async fn gh_pr_merge(&self, cwd: &Path, cancel: &CancellationToken, value: &Value, method: &Value) -> Result<Value, ScmFailure> {
-        let args = merge_args(value, method)?;
+    pub async fn gh_pr_merge(
+        &self,
+        cwd: &Path,
+        cancel: &CancellationToken,
+        value: &Value,
+        method: &Value,
+        expected_head: Option<&str>,
+    ) -> Result<Value, ScmFailure> {
+        let args = merge_args(value, method, expected_head)?;
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         Ok(Value::String(self.gh_pane(cwd, cancel, &args).await?))
     }

@@ -13,11 +13,17 @@ use std::sync::PoisonError;
 use async_trait::async_trait;
 use mixdog_ai::registry::accounting::Errand;
 use mixdog_ai::registry::accounting::wall_ms;
+use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::StopReason;
 use mixdog_core_api::domain::provider::Usage;
 use mixdog_js::token_estimate::estimate_tokens;
 
+use super::combined::Addition;
+use super::combined::Combined;
+use super::combined::Departing;
+use super::combined::Visible;
 use super::fresh::antigravity_fresh_replay_limit;
+use super::summary::NOTE_REQUEST;
 use crate::env::CompactError;
 use crate::env::CompactRoute;
 use crate::env::SummaryRouteUsed;
@@ -232,6 +238,14 @@ pub trait ForkSource: Send + Sync {
     async fn send_shorter(&self, _route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
         Err(SummaryFailure::NotSent)
     }
+    /// The saved request itself, for what it shows of the conversation; `None` where it cannot be read.
+    async fn saved(&self) -> Option<Arc<ModelRequest>> {
+        None
+    }
+    /// The same fork with `prompt` in place of the note's instruction. Cancel-safe.
+    async fn send_prompt(&self, _route: &SummaryRoute, _prompt: &str) -> Result<SummaryResponse, SummaryFailure> {
+        Err(SummaryFailure::NotSent)
+    }
 }
 
 /// What `spends` come to, in the convention of the first, and that convention.
@@ -350,6 +364,11 @@ fn window_of(route: &SummaryRoute, session_window: u64) -> Option<(u64, f64, u64
     };
     let calibration = if route.calibration > 0.0 && route.calibration.is_finite() { route.calibration } else { 1.0 };
     (window > 0).then(|| (window, calibration, MAX_OUTPUT_TOKENS.min(256.max((window as f64 * 0.15) as u64))))
+}
+
+/// What a fork on `route` may fill, in estimated tokens.
+fn fork_window(route: &SummaryRoute) -> u64 {
+    (route.model_window as f64 / route.calibration).floor() as u64
 }
 
 fn room_on(route: &SummaryRoute, session_window: u64) -> Room {
@@ -616,11 +635,78 @@ impl<'a> Writer<'a> {
         self.ask_after(steps, isolated, &mut failures, &mut tried).await?.ok_or_else(|| failures.into_error())
     }
 
+    /// The note by the plan's `steps` alone, the fork of the session's request having failed.
+    pub async fn note_without_fork(&self, steps: &[RouteStep], isolated: &Ask<'_, String>) -> Result<(String, SummaryRouteUsed), CompactError> {
+        let mut failures = Failures::default();
+        self.ask_after(steps, isolated, &mut failures, &mut HashSet::new()).await?.ok_or_else(|| failures.into_error())
+    }
+
+    /// What the saved request shows of the last compaction.
+    pub async fn visible(&self) -> Option<Visible> {
+        Visible::of(&*self.fork.saved().await?)
+    }
+
+    /// The route on which one fork can write the note and the addition of `departing`, and what it is sent; `None` where the session's
+    /// own is another one or has no room.
+    async fn combined_on(&self, departing: &Departing) -> Option<(SummaryRoute, ForkRequest, String)> {
+        let route = self.resolver.resolve(RouteStep::Session).await.ok()??;
+        let (request, prompt) = (self.forked_on(&route)?, departing.request());
+        // The saved request was measured with the note's own instruction behind it.
+        let tokens = (request.prompt_tokens + estimate_tokens(&prompt)).saturating_sub(estimate_tokens(NOTE_REQUEST));
+        (tokens + NOTE_OUTPUT_TOKENS + departing.most <= fork_window(&route)).then_some((route, ForkRequest { prompt_tokens: tokens, ..request }, prompt))
+    }
+
+    /// Whether one fork can write the note and the addition of `departing`.
+    pub async fn combines(&self, departing: &Departing) -> bool {
+        self.combined_on(departing).await.is_some()
+    }
+
+    /// The note by one fork of the session's request that writes the addition of `combined` beside it, which goes to who waits for
+    /// it. An answer without a note, or a fork that was not sent, is no failure of the route: the note is asked for by itself.
+    pub async fn combined(&self, combined: Combined) -> Result<Option<(String, SummaryRouteUsed)>, CompactError> {
+        let Combined { departing, answer } = combined;
+        let Some((route, request, prompt)) = self.combined_on(&departing).await else { return Ok(None) };
+        self.trace("note", &route, &format!("request=fork combined={} prompt_tokens={}", departing.recaps.len(), request.prompt_tokens));
+        let started = tokio::time::Instant::now();
+        let response = match self.timely(self.fork.send_prompt(&route, &prompt)).await {
+            Ok(response) => response,
+            Err(SummaryFailure::Aborted) => return Err(CompactError::Aborted),
+            Err(SummaryFailure::NotSent) => return Ok(None),
+            Err(failure) => {
+                self.trace("note", &route, "request=fork fallback");
+                self.refused(&route, &failure);
+                return Err(on_route(failure, &route));
+            }
+        };
+        self.book(&route, &response, true, None, request.cache_strategy, elapsed_ms(started));
+        let whole = natural_stop(response.stop.as_ref()) || is_output_limit(response.stop.as_ref());
+        if response.tool_call || !whole {
+            self.trace("note", &route, "combined=refused the answer is none");
+            return Ok(None);
+        }
+        let (note, addition) = departing.read(&response.text);
+        match addition {
+            Ok(addition) => {
+                self.trace("note", &route, if addition == Addition::Nothing { "combined=nothing_new" } else { "combined=taken" });
+                // A history let go meanwhile has no use for it.
+                let _ = answer.send(addition);
+            }
+            Err(why) => self.trace("note", &route, &format!("combined=refused {why}")),
+        }
+        if note.is_none() {
+            self.trace("note", &route, "combined=without_note");
+        }
+        Ok(note.map(|note| (note, used(&route, &response, true))))
+    }
+
+    /// The session's saved request where `route` can fork it.
+    fn forked_on(&self, route: &SummaryRoute) -> Option<ForkRequest> {
+        self.fork.request().filter(|request| (&request.provider_name, &request.model) == (&route.provider_name, &route.model))
+    }
+
     async fn fork_on(&self, route: &SummaryRoute) -> Result<(String, SummaryRouteUsed), SummaryFailure> {
-        let request = self.fork.request().filter(|request| (&request.provider_name, &request.model) == (&route.provider_name, &route.model));
-        let Some(request) = request else { return Err(SummaryFailure::NotSent) };
-        let window = (route.model_window as f64 / route.calibration).floor() as u64;
-        if request.prompt_tokens + NOTE_OUTPUT_TOKENS > window {
+        let Some(request) = self.forked_on(route) else { return Err(SummaryFailure::NotSent) };
+        if request.prompt_tokens + NOTE_OUTPUT_TOKENS > fork_window(route) {
             self.trace("note", route, "request=fork skipped=window");
             return Err(SummaryFailure::NotSent);
         }

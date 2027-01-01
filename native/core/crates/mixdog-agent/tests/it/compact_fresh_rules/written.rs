@@ -31,7 +31,7 @@ fn position(all: &[String], part: &str) -> usize {
 
 /// A plan for a window of 200,000 tokens that writes whatever leaves.
 pub(super) fn planned(fork: Arc<dyn summary_run::ForkSource>, resolver: Arc<dyn summary_run::RouteResolver>, mode: summary_run::SummaryMode) -> PlannedHandoff {
-    let config = SummaryConfig { mode, context_window: 200_000, token_calibration: 1.0, conversation_threshold_tokens: Some(1), timeout_ms: None };
+    let config = SummaryConfig { mode, context_window: 200_000, token_calibration: 1.0, conversation_threshold_tokens: Some(1), ..SummaryConfig::default() };
     PlannedHandoff { fork, resolver, config }
 }
 
@@ -699,7 +699,7 @@ async fn full_parts_are_merged_down_in_a_smaller_window() {
             Ok(merged(&"- merged history and more of it\n".repeat(500), if prompt.contains("RULES IN FORCE:\n{") { &[] } else { &rule }))
         }
         Piece::Note => Ok("found out ".repeat(600)),
-        Piece::Condense => usual(piece, prompt),
+        Piece::Condense | Piece::Both => usual(piece, prompt),
     });
     let mut messages = vec![AgentMessage::user("never push without asking"), AgentMessage::assistant("understood", Vec::new())];
     messages.extend(talk(0, 60, 1_600));
@@ -711,8 +711,12 @@ async fn full_parts_are_merged_down_in_a_smaller_window() {
     };
     let (recaps, history, rules) = sizes(&large);
     assert!(recaps > 13_000 && history > 3_000 && rules == 1, "{:?}", sizes(&large));
-    let added = |most: &str| model.asked(Piece::Merge).iter().filter(|prompt| prompt.contains(&format!("The addition takes at most {most} tokens,"))).count();
-    assert!(added("1500") > 0 && added("1500") == additions(&model), "each states its size");
+    // Of more recaps than one merge tells, each part states its share.
+    let of_sizes = |sizes: &[u64]| {
+        let states = |prompt: &String| sizes.iter().any(|most| prompt.contains(&format!("The addition takes at most {most} tokens,")));
+        model.asked(Piece::Merge).iter().filter(|prompt| states(prompt)).count()
+    };
+    assert!(of_sizes(&[1_500, 750]) > 0 && of_sizes(&[1_500, 750]) == additions(&model), "each states its size");
 
     let small = writing(&model, "openai", 32_000, false);
     let mut messages = stored(&large);
@@ -728,7 +732,7 @@ async fn full_parts_are_merged_down_in_a_smaller_window() {
         assert!(small.estimate_tokens(&out) < 26_000, "{}", small.estimate_tokens(&out));
         assert_eq!(out.last().map(AgentMessage::text).as_deref(), Some(asked.as_str()));
     }
-    assert!(added("1000") > 0 && added("1500") + added("1000") == additions(&model));
+    assert!(of_sizes(&[1_000, 500]) > 0 && of_sizes(&[1_500, 750, 1_000, 500]) == additions(&model));
 
     let before = sent();
     messages.push(AgentMessage::user("word ".repeat(31_000)));
@@ -807,7 +811,7 @@ async fn ahead(compactor: &FreshCompactor, messages: &[AgentMessage]) -> Summary
     prep
 }
 
-async fn swap(compactor: &FreshCompactor, messages: &[AgentMessage], prepared: &PreparedSummary) -> Vec<AgentMessage> {
+pub(super) async fn swap(compactor: &FreshCompactor, messages: &[AgentMessage], prepared: &PreparedSummary) -> Vec<AgentMessage> {
     compactor.compact_prepared(CompactRequest { active_turn: true, ..request(messages, false) }, prepared).await.expect("swapped in").messages
 }
 
@@ -905,7 +909,7 @@ async fn an_answer_last_before_the_newest_turns_is_covered_by_what_was_written_a
 }
 
 /// A session's compactor whose preparations stand in `SummaryPrep`, as the host's.
-struct Prepares(PlannedHandoff, Arc<SummaryPrep>);
+pub(super) struct Prepares(pub(super) PlannedHandoff, pub(super) Arc<SummaryPrep>);
 
 #[async_trait]
 impl HandoffSource for Prepares {
@@ -920,6 +924,12 @@ impl HandoffSource for Prepares {
     }
     fn can_prepare(&self) -> Result<(), &'static str> {
         self.0.can_prepare()
+    }
+    fn combines(&self) -> bool {
+        self.0.combines()
+    }
+    fn will_combine(&self) -> bool {
+        self.0.config.mode == summary_run::SummaryMode::Smart
     }
     fn pinned(&self) -> Option<Arc<dyn HandoffSource>> {
         self.0.pinned()

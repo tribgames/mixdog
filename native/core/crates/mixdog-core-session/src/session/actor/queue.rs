@@ -26,8 +26,11 @@ impl SessionActor {
         let display = Display::Queued(self.deps.transcript.queued(qid.as_str(), &entry));
         let record =
             Record::Queue(QueueRecord { qid: id(qid.as_str()), action: QueueAction::Prioritize, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
+        let persons = pending::is_persons_entry(&queued.entry);
         self.accept_record(record, Class::Control, display, Vec::new(), Vec::new());
-        if let Some(run) = self.run.as_ref()
+        // The signal is a take-over, which never applies to an app's item: it only moves up the queue.
+        if persons
+            && let Some(run) = self.run.as_ref()
             && expected.is_none_or(|exp| &run.turn == exp)
             && let Some(active) = self.cell.run.load_full()
             && active.turn == run.turn
@@ -178,7 +181,7 @@ impl SessionActor {
             pending::record_typed(&mut body);
         }
         if let Some(meta) = pending::steered_meta(&next.entry) {
-            for key in ["sender", "fromAgent", "fromSession", "fromName", "hop", "botChain", "roomRow", "goalEntry"] {
+            for key in ["sender", "fromAgent", "fromSession", "fromName", "hop", "botChain", "roomRow", "goalEntry", "routineTrigger"] {
                 if let Some(value) = meta.get(key) {
                     body["meta"]["transcript"][key] = value.clone();
                 }

@@ -351,7 +351,9 @@ impl Worktrees {
         match (self.restore_entry(entry, owner, cancel).await, saved) {
             (Err(error), Some(saved)) if !error.is_unanswered() => {
                 let why = crate::worktree::reconcile::describe(&error);
-                Err(gone(&record, format!("{why} Its uncommitted changes are kept in git, branch {branch}: {}", saved.reference)))
+                let folder = self.left_at(&record, &saved).await.ok().flatten();
+                let folder = folder.map_or_else(String::new, |folder| format!(" Its folder as it was last is at {}.", folder.display()));
+                Err(gone(&record, format!("{why}{folder} Its uncommitted changes are kept in git, branch {branch}: {}", saved.reference)))
             }
             (made, _) => made,
         }

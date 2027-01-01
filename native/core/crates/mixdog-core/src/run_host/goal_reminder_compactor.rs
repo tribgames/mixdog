@@ -88,6 +88,14 @@ impl Compactor for GoalReminderCompactor {
         self.inner.merge_due(messages)
     }
 
+    fn merges_ahead(&self, messages: &[AgentMessage], ahead: Option<&mixdog_agent::compact::history::HeldHistory>) -> bool {
+        self.inner.merges_ahead(messages, ahead)
+    }
+
+    fn leaves_merge(&self, messages: &[AgentMessage]) -> bool {
+        self.inner.leaves_merge(messages)
+    }
+
     fn said_digest(&self, messages: &[AgentMessage]) -> Option<u64> {
         self.inner.said_digest(messages)
     }

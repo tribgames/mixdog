@@ -217,6 +217,41 @@ pub(crate) fn typed_entry(entry: &Value) -> bool {
     entry.get(mixdog_agent::message_row::TYPED) == Some(&Value::Bool(true))
 }
 
+/// The member of a queued routine fire that keeps its trusted skill-selection text.
+pub(crate) const SKILL_SELECTION: &str = "skillSelection";
+
+/// The text a queued entry's prompt opens with.
+fn opening(entry: &Value) -> &str {
+    let message = &entry["message"];
+    message.as_str().or_else(|| message.pointer("/0/text").and_then(Value::as_str)).unwrap_or_default()
+}
+
+/// A waiting routine fire: its own turn, never steered into another's. An entry stored before it held the marker is
+/// known by the header its prompt opens with.
+pub(crate) fn is_routine_entry(entry: &Value) -> bool {
+    entry.pointer("/transcriptMeta/routineTrigger").is_some_and(Value::is_object)
+        || (!typed_entry(entry) && mixdog_services::bots::strip_routine_trigger_header(opening(entry)) != opening(entry))
+}
+
+/// A prompt the runtime wrote for the model (a group room's turn), which the chat never shows.
+pub(crate) fn is_runtime_entry(entry: &Value) -> bool {
+    !typed_entry(entry) && opening(entry).starts_with("[mixdog-runtime]")
+}
+
+/// Whether a queued prompt is a person's; any other is the app's: never restored, edited or taken over with. An entry
+/// with no mark that was stored with `queuedAtOrdinal` comes from a core that already marked a person's, so it is the
+/// app's; one older than both is told apart by what it holds.
+pub(crate) fn is_persons_entry(entry: &Value) -> bool {
+    entry.get(mixdog_agent::message_row::TYPED).and_then(Value::as_bool).unwrap_or_else(|| {
+        entry.get("queuedAtOrdinal").is_none()
+            && super::control::is_user_prompt_entry(entry)
+            && entry.pointer("/options/kickoff") != Some(&Value::Bool(true))
+            && !is_routine_entry(entry)
+            && !is_runtime_entry(entry)
+            && entry.pointer("/transcriptMeta/sender").and_then(Value::as_str) != Some("lead")
+    })
+}
+
 /// Records on a prompt's row that a person typed it (`meta.transcript.typed`): the model projection reads that, never the
 /// row's text, to tell the user's words from the runtime's.
 pub(crate) fn record_typed(body: &mut Value) {
@@ -406,6 +441,14 @@ mod tests {
 
     fn id(text: &str) -> QueuedId {
         QueuedId::from(text)
+    }
+
+    /// 1.5.10 marked a person's entry `typed: true` and no other, so its unmarked ones are the app's.
+    #[test]
+    fn an_unmarked_entry_is_a_persons_only_from_before_the_mark() {
+        assert!(is_persons_entry(&json!({ "message": "hi" })));
+        assert!(!is_persons_entry(&json!({ "message": "a bot's note", "queuedAtOrdinal": 4 })));
+        assert!(is_persons_entry(&json!({ "message": "hi", "queuedAtOrdinal": 4, "typed": true })));
     }
 
     /// `pending-task-notification-mode.test.mjs` "a drain batch groups by mode: prompts merge

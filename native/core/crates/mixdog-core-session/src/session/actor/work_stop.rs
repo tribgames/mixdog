@@ -623,6 +623,7 @@ impl SessionActor {
             Some(run) if named_runs && (run.stop.is_some() || run.interrupt_end.is_some() || run.cancel.is_aborted()) => Some(TakeoverRefusal::StopClaimed),
             Some(_) => match sendable {
                 None => Some(TakeoverRefusal::TooLate),
+                Some(queued) if !super::super::pending::is_persons_entry(&queued.entry) => Some(TakeoverRefusal::TooLate),
                 Some(_) if !named_runs => Some(TakeoverRefusal::TurnMismatch),
                 Some(queued) if self.deliverable_entry(&queued.entry).is_err() => Some(TakeoverRefusal::MessageUndeliverable),
                 Some(_) => None,

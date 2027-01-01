@@ -30,6 +30,19 @@ fn text_of(value: Option<&Value>) -> Option<String> {
         .map(value_to_string)
 }
 
+/// What a waiting entry is shown as. A routine is named, with its event, as its marker row is; one from a core that
+/// publishes no marker shows its instructions without the header line.
+pub fn queued_text(entry: &Value) -> String {
+    if let Some(name) = text_of(entry.pointer("/routineTrigger/name")) {
+        return text_of(entry.pointer("/routineTrigger/event")).map_or_else(|| name.clone(), |event| format!("{name} \u{b7} {event}"));
+    }
+    let source = text_of(entry.get("displayText")).or_else(|| text_of(entry.get("text"))).unwrap_or_default();
+    if entry.get("typed") != Some(&Value::Bool(true)) && source.starts_with("[Routine trigger]") {
+        return source.split_once('\n').map_or_else(String::new, |(_, rest)| rest.trim_start_matches('\n').to_owned());
+    }
+    source
+}
+
 /// The compact form of an entry: its line breaks are spaces, and it is cut with an ellipsis when it is longer than
 /// `content_width` UTF-16 units.
 fn compact_text(source: &str, content_width: usize) -> String {
@@ -61,7 +74,7 @@ impl QueuedCommands {
         let entries = queued
             .iter()
             .map(|item| {
-                let source = text_of(item.get("displayText")).or_else(|| text_of(item.get("text"))).unwrap_or_default();
+                let source = queued_text(item);
                 let shown = if compact { compact_text(&source, compact_width) } else { source };
                 TextBox::new(shown, text_style, TextWrap::Wrap, content)
             })

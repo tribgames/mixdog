@@ -70,7 +70,8 @@ impl SessionActor {
     }
 
     /// A Goal entry joins the queue (`enqueue` of the Goal lane).
-    fn enqueue_goal_entry(&mut self, entry: Value) {
+    fn enqueue_goal_entry(&mut self, mut entry: Value) {
+        entry[mixdog_agent::message_row::TYPED] = Value::Bool(false);
         let record = Record::Queue(QueueRecord { qid: id(&new_id()), action: QueueAction::Enqueue, reason: None, op: None, entry: Some(Slot::Inline(entry)) });
         self.accept_record(record, Class::Normal, Display::None, Vec::new(), Vec::new());
     }

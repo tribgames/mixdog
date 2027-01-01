@@ -168,6 +168,7 @@ fn conversation() -> Vec<AgentMessage> {
 mod acp_antigravity;
 mod attachments;
 mod chain;
+mod combined;
 mod commit;
 mod compactor;
 mod images;
@@ -384,6 +385,8 @@ enum Piece {
     Merge,
     Note,
     Condense,
+    /// The note and the addition in one.
+    Both,
 }
 
 type Answer = Result<String, SummaryFailure>;
@@ -425,6 +428,7 @@ fn usual(piece: Piece, prompt: &str) -> Answer {
         Piece::Merge => merged("what was merged", &[]),
         Piece::Note => "what was found out".to_owned(),
         Piece::Condense => format!("DROP: 1-{}\nEND", to_condense(prompt).1),
+        Piece::Both => "I would rather not".to_owned(),
     })
 }
 
