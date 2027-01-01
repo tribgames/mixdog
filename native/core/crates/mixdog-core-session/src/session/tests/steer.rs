@@ -1700,7 +1700,10 @@ async fn a_message_typed_into_a_running_turn_reaches_the_watched_transcript() {
             handle.request(request("turn/start", params, "op-2")).await.expect("queued");
         }
         directory.finished(&handle.id, "shell", "job-9", "completed", "job-9 finished.".into()).await;
-        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 2).then_some(())).await;
+        // `finished` answers before its entry is stored, and a boundary takes only stored entries: one left behind starts a second run.
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 2 && handle.cell.unacked.load(std::sync::atomic::Ordering::SeqCst) == 0)
+            .then_some(()))
+        .await;
         rig.clock.0.fetch_add(600_000, std::sync::atomic::Ordering::SeqCst);
         ready.notify_one();
         eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.unacked.load(std::sync::atomic::Ordering::SeqCst) == 0).then_some(())).await;
