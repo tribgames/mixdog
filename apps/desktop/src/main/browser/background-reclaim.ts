@@ -19,6 +19,8 @@ interface BackgroundReclaimHost {
   holdsUnfinishedWork(sessionId: string, guest: WebContents): boolean;
   /** A window shows the page, though another one has the session's selected page. */
   isShown?(guest: WebContents): boolean;
+  /** When the page was last displayed, driven, held, in a call or heard; `now` while it still is (page-power). */
+  lastActiveAt?(guest: WebContents, now: number): number;
   close(sessionId: string, name: string, entry: BackgroundPage): void;
   now?: () => number;
 }
@@ -28,17 +30,18 @@ export function createBackgroundReclaimer(host: BackgroundReclaimHost) {
   const clock = host.now ?? Date.now;
 
   /** Why a page may not be taken for any automatic reclaim; '' when it may. */
-  function pinned(sessionId: string, name: string, entry: BackgroundPage): string {
-    if (entry.kind !== 'agent') return 'opened by the user';
+  function pinned(sessionId: string, name: string, entry: BackgroundPage, now: number): string {
+    if (entry.kind !== 'agent' && !entry.byAgent) return 'opened by the user';
     if (entry.keepAlive) return 'kept for the user';
     if (sessions.currentGuest(sessionId) === entry.guest || host.isShown?.(entry.guest)) return 'shown to the user';
+    if (host.lastActiveAt?.(entry.guest, now) === now) return 'in a call or in use';
     if (host.isBackgroundBusy(sessionId, name)) return 'command running';
     if (host.holdsUnfinishedWork(sessionId, entry.guest)) return 'sign-in or input in progress';
     return '';
   }
 
-  function evictionBlocker(sessionId: string, name: string, entry: BackgroundPage): string {
-    const pin = pinned(sessionId, name, entry);
+  function evictionBlocker(sessionId: string, name: string, entry: BackgroundPage, now: number): string {
+    const pin = pinned(sessionId, name, entry, now);
     if (pin) return pin;
     return sessions.turnLive(sessionId) ? 'turn in progress' : '';
   }
@@ -50,7 +53,10 @@ export function createBackgroundReclaimer(host: BackgroundReclaimHost) {
         host.close(sessionId, name, entry);
         continue;
       }
-      if (pinned(sessionId, name, entry)) continue;
+      if (pinned(sessionId, name, entry, now)) continue;
+      // Idle counts from the end of a call or a sound too, as when a whole session is unloaded.
+      const idleMs = sessions.turnLive(sessionId) ? BACKGROUND_PAGE_IDLE_MS : FINISHED_TURN_PAGE_IDLE_MS;
+      if (host.lastActiveAt && !backgroundPageIdle(host.lastActiveAt(entry.guest, now), now, idleMs)) continue;
       const finishedAt = sessions.turnFinishedAt(sessionId);
       const due =
         (finishedAt !== undefined && backgroundPageIdle(finishedAt, now, FINISHED_TURN_PAGE_IDLE_MS)) ||
@@ -71,7 +77,7 @@ export function createBackgroundReclaimer(host: BackgroundReclaimHost) {
         sessionId: owner,
         name,
         lastUsedAt: entry.lastUsedAt,
-        blocker: evictionBlocker(owner, name, entry),
+        blocker: evictionBlocker(owner, name, entry, now),
       });
       entries.set(`${owner}\0${name}`, item);
     }

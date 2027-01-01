@@ -44,6 +44,7 @@ import { useSessionWork } from './session-work';
 import { atWork, useSessionCost } from './session-ledger-cost';
 import { useSessionEntryTrace } from './use-session-entry-trace';
 import { requestSessionRead } from './session-read-request';
+import { useSurfaceActive } from './surface-activity';
 export { requestSessionRead } from './session-read-request';
 import { t } from './i18n';
 import {
@@ -396,6 +397,15 @@ function PaneContextPrefetch({
   );
 }
 
+/** Counts the times the conversation came out from behind another: what it caught up with in that commit stands at once,
+ *  as a restore's does (`restoreRevision`). */
+function useCatchUps(): number {
+  const active = useSurfaceActive();
+  const [state, setState] = useState({ active, count: 0 });
+  if (state.active !== active) setState({ active, count: active ? state.count + 1 : state.count });
+  return state.count;
+}
+
 /** Keeps the current visit's shown lane outside PaneConversation's closure context so long-lived callbacks
  *  (onEntryRevealed, presentation effects) cannot pin an outgoing snapshot after a cold handoff. */
 function useShownPaneLane(
@@ -448,6 +458,7 @@ export const PaneConversation = memo(function PaneConversation({
   // The transcript's rows keep what the page left until its return is ready (conversation-return-hold.ts); the store,
   // the composer and every control read the live lane.
   const returnHold = useReturnHold(heldSnapshot ? '' : sessionId, liveLane);
+  const catchUps = useCatchUps();
   const presentation = usePanePresentation();
   // The visit this conversation took its pane in by a switch (below): presented over the session's current state.
   const [coveredVisit, setCoveredVisit] = useState(-1);
@@ -738,7 +749,7 @@ export const PaneConversation = memo(function PaneConversation({
         transcriptListHeld={listHeld && showingIncoming}
         transcriptSnapshot={transcriptSnapshot}
         sessionWork={sessionWork}
-        restoreRevision={returnHold.restoreRevision}
+        restoreRevision={returnHold.restoreRevision + catchUps}
       />
       {/* Until the session's lane is in hand its composer can only be drawn for no session, or for the one the pane
           leaves: the conversation is covered whole, composer included, and its own composer shows with its lane. */}

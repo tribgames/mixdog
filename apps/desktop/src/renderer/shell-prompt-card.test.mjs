@@ -6,6 +6,7 @@ import test from 'node:test';
 import { act, dom, mount, React, settle } from './test-support/approval-card-env.mjs';
 
 const { useConversationApprovals } = await import('./use-conversation-approvals.tsx');
+const { ConversationReleaseContext, createConversationReleaseGate } = await import('./conversation-release.ts');
 
 const HOME = 'sess_home';
 const doc = dom.window.document;
@@ -288,6 +289,23 @@ test('the lock hides an ordinary answer, sends it privately and leaves nothing o
     const leaving = ui.field();
     await ui.end(second.promptId, 'withdrawn');
     assert.equal(leaving.value, '');
+  } finally {
+    await ui.done();
+  }
+});
+
+test('a plain answer begun keeps the conversation mounted, a private one does not', async () => {
+  const ui = await open();
+  try {
+    const gate = createConversationReleaseGate();
+    await ui.show(React.createElement(ConversationReleaseContext.Provider, { value: gate }, React.createElement(Dock)));
+    await ui.core.publish([prompt()]);
+    assert.equal(gate.mustStay(), false);
+    await ui.type(ui.field(), 'my-app');
+    assert.equal(gate.mustStay(), true);
+    await settle();
+    await ui.click(ui.lock());
+    assert.equal(gate.mustStay(), false);
   } finally {
     await ui.done();
   }

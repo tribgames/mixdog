@@ -496,7 +496,14 @@ export function useFlowReaderPlace({
       // A reader scope's list keeps no place of its own: only a place opened in it (a find's match) is held.
       // A place the list still owes is the reader's until it is reached or let go (`settleOwedPlace`).
       const entry = kept(pane, sessionKey);
-      if (scopes.has(pane) || entry?.pending || entry?.owed) return;
+      if (scopes.has(pane) || entry?.pending) return;
+      // Its pane went out of the layout (a carousel's): the view reads its top, and the reader is where it last was, or
+      // where it is still owed to be.
+      if (element.clientHeight === 0 && hostRef.current.getViewportHeight() > 0) {
+        if (entry && pending) keep(pane, sessionKey, { place: entry.place, pending });
+        return;
+      }
+      if (entry?.owed) return;
       const place = capture();
       if (place === undefined) return;
       keep(pane, sessionKey, place ? { place, pending } : null);

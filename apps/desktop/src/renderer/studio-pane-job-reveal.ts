@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
 import type { StudioGridSection } from './studio-pane-layout';
+import { scrollStudioGallery } from './studio-row-window';
 import type { MediaKind } from './studio-support';
 
 export function useStudioJobReveal({
@@ -64,7 +65,7 @@ export function useStudioJobReveal({
     const place = tile.getBoundingClientRect();
     if (place.top >= box.top && place.bottom <= box.bottom) return;
     // Its day heading comes into view with it.
-    results.scrollTop = Math.max(0, results.scrollTop + place.top - box.top - 40);
+    scrollStudioGallery(results, Math.max(0, results.scrollTop + place.top - box.top - 40));
   }, [revealId, layoutSections, kind, boardId]);
 
   return { retryJob };

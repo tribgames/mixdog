@@ -51,6 +51,7 @@ const {
   sessionTerminalId,
   useSessionTerminalSurfaces,
 } = await import('./session-terminal-surfaces.tsx');
+const { UNSEEN_PAGE_MS } = await import('../shared/unseen-time.ts');
 const renderFixture = (props) =>
   React.createElement(
     'div',
@@ -229,6 +230,49 @@ test("a closing sheet's terminal keeps its pixels but is inert, aria-hidden, unf
     assert.ok(reopened);
     assert.equal(reopened.hasAttribute('inert'), false);
     assert.equal(reopened.hasAttribute('aria-hidden'), false);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+test('a terminal prepared at its icon and never opened ends by itself; one that is opened stays', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const host = document.createElement('main');
+  document.body.append(host);
+  const root = createRoot(host);
+  let controller = null;
+  const render = (active) =>
+    act(async () =>
+      root.render(
+        React.createElement(Harness, {
+          sessionId: 'warm',
+          active,
+          cwd: 'C:/warm',
+          onController: (value) => {
+            controller = value;
+          },
+        })
+      )
+    );
+  const pass = (ms) => act(async () => t.mock.timers.tick(ms));
+  const prepared = () => document.querySelectorAll('.session-terminal-surface-container').length;
+  try {
+    await render(false);
+    await act(async () => controller.prewarm('warm'));
+    assert.equal(prepared(), 1);
+    await pass(UNSEEN_PAGE_MS - 1);
+    await act(async () => controller.prewarm('warm'));
+    await pass(UNSEEN_PAGE_MS - 1);
+    assert.equal(prepared(), 1, 'the pointer came back to the icon meanwhile');
+    await pass(1);
+    assert.equal(prepared(), 0);
+
+    await act(async () => controller.prewarm('warm'));
+    await render(true);
+    await pass(UNSEEN_PAGE_MS);
+    assert.equal(prepared(), 1);
+    assert.equal(document.querySelector('.terminal-surface-fixture').dataset.active, 'true');
   } finally {
     await act(async () => root.unmount());
     host.remove();

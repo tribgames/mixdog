@@ -14,7 +14,7 @@ import {
   dismissedJobsRevision,
   dismissedShellJobs,
   dismissShellJobs,
-  useDismissedJobsRevision,
+  subscribeDismissedJobs,
 } from './background-jobs-dismissed-store';
 import { timeMs } from './transcript-primitives';
 
@@ -73,14 +73,6 @@ function isDismissedAgentRow(agent: DesktopAgentPoolRow): boolean {
   return clearableAgentRow(agent) && dismissedShellJobs(agentDismissOwner(agent)).has(agentDismissKey(agent));
 }
 
-/** The pool without the rows the user cleared; `null` (not loaded) stays null. */
-export function withoutDismissedAgentRows(
-  rows: readonly DesktopAgentPoolRow[] | null | undefined
-): DesktopAgentPoolRow[] | null {
-  if (!rows) return null;
-  return rows.filter((agent) => !isDismissedAgentRow(agent));
-}
-
 /** The dismiss keys of the settled outcomes `listing` (the runtime's current,
  *  unfiltered listing) holds for `owner`; `null` without a listing. A row with
  *  no settle identity yet (its turn still runs) names no outcome. */
@@ -135,12 +127,9 @@ export function dismissFinishedAgentRows(
   return cleared;
 }
 
-const VISIBLE_POOLS = new WeakMap<
-  readonly DesktopAgentPoolRow[],
-  { revision: number; rows: DesktopAgentPoolRow[] | null }
->();
+const VISIBLE_POOLS = new WeakMap<readonly DesktopAgentPoolRow[], { revision: number; rows: DesktopAgentPoolRow[] }>();
 
-/** `rows` without the cleared ones, built once per pool list and dismissal
+/** `rows` without the cleared ones (`null`, not loaded, stays null), built once per pool list and dismissal
  *  and shared by every surface that shows it. */
 export function visibleAgentPool(
   rows: readonly DesktopAgentPoolRow[] | null | undefined
@@ -149,16 +138,24 @@ export function visibleAgentPool(
   const revision = dismissedJobsRevision();
   const cached = VISIBLE_POOLS.get(rows);
   if (cached?.revision === revision) return cached.rows;
-  const visible = withoutDismissedAgentRows(rows);
+  let visible = rows.filter((agent) => !isDismissedAgentRow(agent));
+  // A dismissal that hides none of these rows leaves the list as it is.
+  if (cached?.rows.length === visible.length && cached.rows.every((row, at) => row === visible[at])) {
+    visible = cached.rows;
+  }
   VISIBLE_POOLS.set(rows, { revision, rows: visible });
   return visible;
 }
 
-/** The pool as the agent surfaces show it: cleared rows removed, recomputed
- *  whenever any session's dismissed set changes. */
-export function useVisibleAgentPool(
-  rows: readonly DesktopAgentPoolRow[] | null | undefined
-): DesktopAgentPoolRow[] | null {
-  useDismissedJobsRevision();
-  return visibleAgentPool(rows);
+/** Hears what can change `visibleAgentPool` of the store's view: the agents shown, and a dismissal in any session. */
+export function subscribeVisibleAgentPool(
+  poolStore: ReturnType<typeof agentPoolStore>,
+  listener: () => void
+): () => void {
+  const stopPool = poolStore.subscribeView(listener);
+  const stopDismissals = subscribeDismissedJobs(listener);
+  return () => {
+    stopPool();
+    stopDismissals();
+  };
 }

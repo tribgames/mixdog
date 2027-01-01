@@ -67,5 +67,5 @@ test('a read-only pane keeps its held messages in the tray, offering no action i
   // No prompt card under it: nothing covers its foot.
   const box = document.defaultView.getComputedStyle(tray);
   assert.equal(box.marginBottom, '0px');
-  assert.equal(box.paddingBottom, '0px');
+  assert.equal(box.paddingBottom, 'var(--composer-queue-end)');
 });

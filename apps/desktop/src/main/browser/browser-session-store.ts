@@ -171,6 +171,9 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
   let restoreBlocked = false;
   // What the file last received, so an autosave of the same cookies writes nothing.
   let lastWritten: { fingerprint: string; at: number } | null = null;
+  // Reading the jar costs a hidden page, so the autosave reads it only once a session cookie has changed.
+  let changes = 0;
+  let savedChanges: number | null = null;
 
   const digest = (sealed: Buffer) => createHash('sha256').update(sealed).digest('hex');
   async function exclusionsFor(sealed: Buffer): Promise<string[]> {
@@ -199,6 +202,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
     saving = (async () => {
       await restoring;
       if (restoreBlocked) return 0;
+      const seen = changes;
       const jar = await host.cookies.get({});
       let records = serializeSessionCookies(jar, retainedLayers.length ? Infinity : MAX_COOKIES);
       let removed = new Set<string>();
@@ -225,6 +229,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
       const hasUpdates = records.length > 0 || removed.size > 0;
       const fingerprint = JSON.stringify([records, [...removed], retainedLayers]);
       if (lastWritten?.fingerprint === fingerprint && now() - lastWritten.at < UNCHANGED_REFRESH_MS) {
+        savedChanges = seen;
         return records.length;
       }
       const sealed = hasUpdates
@@ -234,7 +239,10 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
         : null;
       if (hasUpdates && !sealed) return 0;
       if (retainedLayers.length) {
-        if (!sealed && !hasReadableTail) return 0;
+        if (!sealed && !hasReadableTail) {
+          savedChanges = seen;
+          return 0;
+        }
         const layers = sealed
           ? [...retainedLayers, { sealed: sealed.toString('base64'), excludedSites: [] }]
           : retainedLayers;
@@ -248,6 +256,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
       hasReadableTail = sealed !== null;
       tailKeys = new Set([...writtenKeys, ...removed]);
       lastWritten = { fingerprint, at: now() };
+      savedChanges = seen;
       await rm(exclusionsFile, { force: true }).catch(() => undefined);
       return records.length;
     })().finally(() => {
@@ -269,6 +278,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
   async function restoreFromFile(): Promise<number> {
     restoreBlocked = false;
     lastWritten = null;
+    savedChanges = null;
     retainedLayers = [];
     inherited.clear();
     tailKeys.clear();
@@ -342,8 +352,15 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
     return restored;
   }
 
+  /** A session cookie was set or removed. */
+  function noteChange(): void {
+    changes += 1;
+  }
+
   function startAutosave(): () => void {
     const timer = setInterval(() => {
+      const refreshDue = lastWritten !== null && now() - lastWritten.at >= UNCHANGED_REFRESH_MS;
+      if (savedChanges === changes && !refreshDue) return;
       void save().catch(() => undefined);
     }, host.autosaveMs ?? DEFAULT_AUTOSAVE_MS);
     timer.unref?.();
@@ -355,6 +372,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
   async function withSnapshotInvalidated<T>(work: () => Promise<T>, site?: string): Promise<T> {
     invalidating = true;
     lastWritten = null;
+    savedChanges = null;
     try {
       await restoring;
       await saving?.catch(() => undefined);
@@ -393,7 +411,7 @@ export function createBrowserSessionStore(host: BrowserSessionStoreHost) {
     }
   }
 
-  return { save, restore, withSnapshotInvalidated, startAutosave, file };
+  return { save, restore, withSnapshotInvalidated, noteChange, startAutosave, file };
 }
 
 type CookieChangeListener = (event: unknown, cookie: { session?: boolean }, cause: string, removed: boolean) => void;
@@ -408,7 +426,7 @@ export function watchBrowserSessionCookies(
     on(event: 'changed', listener: CookieChangeListener): unknown;
     removeListener(event: 'changed', listener: CookieChangeListener): unknown;
   },
-  store: { save(): Promise<number> },
+  store: { save(): Promise<number>; noteChange(): void },
   jar: Pick<BrowserCookieJar, 'flushStore'>,
   delayMs = 1_000
 ): () => void {
@@ -422,7 +440,10 @@ export function watchBrowserSessionCookies(
     void jar.flushStore().catch(() => undefined);
   };
   const listener: CookieChangeListener = (_event, cookie) => {
-    if (cookie?.session === true) sessionChanged = true;
+    if (cookie?.session === true) {
+      sessionChanged = true;
+      store.noteChange();
+    }
     timer ??= setTimeout(write, delayMs);
     timer.unref?.();
   };

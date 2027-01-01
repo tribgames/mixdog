@@ -1,3 +1,4 @@
+import type { App } from 'electron';
 import * as os from 'node:os';
 
 interface PriorityWindow {
@@ -38,12 +39,35 @@ export function raiseVisibleWindows(windows: readonly PriorityWindow[], prioriti
 }
 
 /** Windows only: raising needs a privilege elsewhere. */
-export function raiseForegroundPriority(windows: () => readonly PriorityWindow[]): void {
+export function raiseForegroundPriority(
+  windows: () => readonly PriorityWindow[],
+  app: Pick<App, 'on'>,
+  priorities: Priorities = os
+): void {
   try {
-    os.setPriority(0, PRIORITY_ABOVE_NORMAL);
+    priorities.setPriority(0, PRIORITY_ABOVE_NORMAL);
   } catch (error) {
     console.warn('Mixdog desktop main could not raise its process priority:', error);
   }
+  let timer: ReturnType<typeof setInterval> | null = null;
   // Chromium sets a renderer's class on show, reload and replacement without telling anyone.
-  setInterval(() => raiseVisibleWindows(windows()), 1_000).unref();
+  const pass = (): void => {
+    const all = windows();
+    raiseVisibleWindows(all, priorities);
+    if (all.some((window) => !window.isDestroyed() && window.isVisible() && !window.isMinimized())) {
+      timer ??= setInterval(pass, 1_000).unref();
+    } else if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+  };
+  // A window can come on screen with none of the events below.
+  setInterval(pass, 5_000).unref();
+  app.on('browser-window-created', (_event, window) => {
+    window.on('show', pass);
+    window.on('restore', pass);
+    window.on('maximize', pass);
+    window.on('focus', pass);
+  });
+  pass();
 }

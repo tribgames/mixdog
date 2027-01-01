@@ -85,9 +85,8 @@ export const Conversation = memo(function Conversation(props: ConversationProps)
   // session THIS surface renders, never the globally active route.
   const routeSessionIdRef = useRef('');
   routeSessionIdRef.current = routeSessionId;
-  // A read-only view renders no composer dock and a parked one is off
-  // screen: their browser approvals float instead.
-  const approvals = useConversationApprovals(snapshot, routeSessionIdRef, { docked: !readOnly && surfaceVisible });
+  // A read-only view renders no composer dock. A conversation off screen keeps its cards, and what is typed into them.
+  const approvals = useConversationApprovals(snapshot, routeSessionIdRef, { docked: !readOnly });
   const { suppressDraftSubmitPaintHandoff, visibleWarmPaintHandoff } = useConversationPaintHandoff(
     draftMode,
     warmPaintHandoff

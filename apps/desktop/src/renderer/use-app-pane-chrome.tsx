@@ -59,7 +59,7 @@ export function useAppPaneChrome({
   openFileTab(project: string, rel: string, line?: number, accessToken?: string): void;
   startProject(path: string): void;
   navigateTab(tab: WorkspaceTab, leafId?: string): void;
-  closeTab(leafId: string, tab: WorkspaceTab): void;
+  closeTab(leafId: string, ...tabs: WorkspaceTab[]): void;
   pinPaneTab(leafId: string, key: string): void;
   renameSession(sessionId: string, title: string): Promise<void>;
   /** The name the user gave a New task draft before its first prompt ('' for none). */
@@ -203,7 +203,7 @@ export function useAppPaneChrome({
           paneWorkspace.activateTab(leaf.id, tab.key);
           navigateTab(tab, leaf.id);
         }}
-        onCloseTab={(tab) => closeTab(leaf.id, tab)}
+        onCloseTab={(...tabs) => closeTab(leaf.id, ...tabs)}
         onReorderTab={(sourceKey, targetKey) => paneWorkspace.reorderTab(leaf.id, sourceKey, targetKey)}
         onPinTab={(tab) => pinPaneTab(leaf.id, tab.key)}
         onRenameSession={renameSession}

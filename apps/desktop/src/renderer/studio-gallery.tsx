@@ -29,6 +29,7 @@ import {
   type RefObject,
   type UIEvent,
   useCallback,
+  useEffect,
   useMemo,
   useState,
 } from 'react';
@@ -64,6 +65,7 @@ import {
   type MediaAsset,
   type MediaKind,
 } from './studio-support';
+import { emptyRowStyle, useStudioRowWindow } from './studio-row-window';
 import type { StudioSharpPicture } from './studio-sharp-pictures';
 import { StudioThumbnail } from './studio-thumbnail';
 import { byFinger } from './touch-gestures';
@@ -423,6 +425,7 @@ function StudioAssetTile({
   assetUrl,
   thumb,
   thumbFailed,
+  thumbSeen,
   duration,
   bundle,
   modelLabel,
@@ -461,6 +464,7 @@ function StudioAssetTile({
   assetUrl: (assetId: string, variant: 'thumb' | 'original') => string;
   thumb: string | undefined;
   thumbFailed: boolean;
+  thumbSeen: boolean;
   duration: number | undefined;
   /** Its place among the results of one run shown side by side in its row. */
   bundle: 'start' | 'mid' | 'end' | undefined;
@@ -469,7 +473,7 @@ function StudioAssetTile({
   /** Its menu is open. */
   menuOpen: boolean;
   onDelete: (asset: MediaAsset) => void;
-  onHoverEnd: () => void;
+  onHoverEnd: (assetId: string) => void;
   onHoverStart: (asset: MediaAsset) => void;
   onOpen: (asset: MediaAsset) => void;
   onOpenMenu: (asset: MediaAsset, point: { x: number; y: number }, alignEnd?: boolean) => void;
@@ -493,6 +497,8 @@ function StudioAssetTile({
   const hoverPreview = !narrowPane && asset.kind === 'video' && localTransport;
   const eagerLocalImage = localTransport && asset.kind === 'image' && assetIndex < eagerThumbnailCount;
   const seconds = asset.durationSeconds || duration;
+  // A tile taken out of the page under the pointer hears no leave.
+  useEffect(() => (hovering ? () => onHoverEnd(asset.id) : undefined), [hovering, onHoverEnd, asset.id]);
   return (
     <figure
       className={`studio-tile ${selected ? 'selected' : ''}${checked ? ' checked' : ''}`}
@@ -535,7 +541,7 @@ function StudioAssetTile({
               }
         }
         onMouseEnter={hoverPreview ? (event) => !byFinger(event) && onHoverStart(asset) : undefined}
-        onMouseLeave={hoverPreview ? onHoverEnd : undefined}
+        onMouseLeave={hoverPreview ? () => onHoverEnd(asset.id) : undefined}
       >
         {mediaForeground && hoverPreview && hovering && assetUrl(asset.id, 'original') ? (
           <video src={assetUrl(asset.id, 'original')} muted loop autoPlay playsInline preload="metadata" />
@@ -547,6 +553,7 @@ function StudioAssetTile({
           kind={asset.kind}
           eager={assetIndex < eagerThumbnailCount}
           pending={eagerLocalImage && !thumb && !thumbFailed}
+          seen={thumbSeen}
           width={tile.width}
           sharp={sharp}
           // A missing media route falls back tile-by-tile through RPC.
@@ -720,6 +727,7 @@ export function StudioGallery({
   durations,
   eagerThumbnailCount,
   failedThumbs,
+  wasThumbLoaded,
   gridMotionReady,
   gridRef,
   gridWidth,
@@ -790,6 +798,7 @@ export function StudioGallery({
   durations: Record<string, number>;
   eagerThumbnailCount: number;
   failedThumbs: Record<string, boolean>;
+  wasThumbLoaded?: (assetId: string) => boolean;
   gridMotionReady: boolean;
   gridRef: RefObject<HTMLDivElement | null>;
   gridWidth: number;
@@ -815,7 +824,7 @@ export function StudioGallery({
   onCancel: (id: string) => void;
   onDelete: (asset: MediaAsset) => void;
   onDismiss: (id: string) => void;
-  onHoverEnd: () => void;
+  onHoverEnd: (assetId: string) => void;
   onHoverStart: (asset: MediaAsset) => void;
   /** The model's name as its lane lists it. */
   modelLabel: (asset: MediaAsset) => string;
@@ -846,6 +855,10 @@ export function StudioGallery({
   onTileDragStart?: (event: DragEvent<HTMLElement>, asset: MediaAsset) => void;
 }) {
   useScrollProgress(resultsRef, ':scope > .transcript-scroll-fade');
+  const nearRow = useStudioRowWindow(resultsRef, layoutSections);
+  // The viewer gives the focus back to the tile of the work it showed last, once it has closed.
+  const [viewedId, setViewedId] = useState(selectedId);
+  if (selectedId && selectedId !== viewedId) setViewedId(selectedId);
   const pendingById = useMemo(() => new Map(pendingJobs.map((entry) => [entry.id, entry])), [pendingJobs]);
   const assetIndexById = useMemo(
     () => new Map(visibleAssets.map((asset, index) => [asset.id, index])),
@@ -947,6 +960,9 @@ export function StudioGallery({
     [onToggleChecked, visibleAssets]
   );
 
+  const holdsTiles = (index: number, row: readonly JustifiedTile[]) =>
+    nearRow(index, row) || row.some(({ asset: { id } }) => pendingById.has(id) || id === viewedId || id === draggingId);
+  let rowsBefore = 0;
   const noProviderNotice = !hasAvailableLane ? (
     <>
       <p>{studioNoProviderText(kind)}</p>
@@ -1023,84 +1039,96 @@ export function StudioGallery({
           </div>
         )}
         <div className="studio-grid" ref={gridRef} data-motion-ready={gridMotionReady ? 'true' : undefined}>
-          {layoutSections.map((section) => (
-            <Fragment key={section.id}>
-              {phone ? (
-                <h3 className="transcript-day-divider">
-                  <time>{section.label}</time>
-                </h3>
-              ) : (
-                <h3 className="studio-day-heading">{section.label}</h3>
-              )}
-              {section.rows.map((row, rowIndex) => (
-                <div className="studio-grid-row" key={row[0]?.asset.id || rowIndex}>
-                  {row.map((tile) => {
-                    const pending = pendingById.get(tile.asset.id);
-                    if (!pending) return null;
-                    return (
-                      <PendingTile
-                        key={pending.id}
-                        pending={pending}
-                        tile={tile}
-                        lastRow={rowIndex === section.rows.length - 1}
-                        gridWidth={gridWidth}
-                        rowHeight={rowHeight}
-                        onCancel={onCancel}
-                        onDismiss={onDismiss}
-                        onRetry={onRetry}
-                      />
-                    );
-                  })}
-                  {row.map((tile, tileIndex) => {
-                    const asset = tile.asset;
-                    if (pendingById.has(asset.id)) return null;
-                    return (
-                      <StudioAssetTile
-                        key={asset.id}
-                        asset={asset}
-                        bundle={bundlePlace(row, tileIndex)}
-                        modelLabel={modelLabel(asset)}
-                        referenceAction={resolveReferenceAction(asset)}
-                        menuOpen={openMenu?.asset.id === asset.id}
-                        onRegenerate={onRegenerate}
-                        onSave={onSave}
-                        onUseAsReference={onUseAsReference}
-                        tile={tile}
-                        lastRow={rowIndex === section.rows.length - 1}
-                        gridWidth={gridWidth}
-                        assetIndex={assetIndexById.get(asset.id) ?? 0}
-                        eagerThumbnailCount={eagerThumbnailCount}
-                        selected={selectedId === asset.id}
-                        selecting={selecting}
-                        checked={selecting && checkedIds.has(asset.id)}
-                        narrowPane={narrowPane}
-                        localTransport={localTransport}
-                        mediaForeground={mediaForeground}
-                        hovering={hoverId === asset.id}
-                        assetUrl={assetUrl}
-                        thumb={thumbs[asset.id]}
-                        thumbFailed={Boolean(failedThumbs[asset.id])}
-                        duration={durations[asset.id]}
-                        onDelete={onDelete}
-                        onHoverEnd={onHoverEnd}
-                        onHoverStart={onHoverStart}
-                        onOpen={onOpen}
-                        onOpenMenu={openAssetMenu}
-                        phone={phone}
-                        sharp={phone && asset.kind === 'image' ? sharpOf(asset) : undefined}
-                        onThumbnailError={onThumbnailError}
-                        onThumbnailLoad={onThumbnailLoad}
-                        onThumbnailStall={onThumbnailStall}
-                        onToggleChecked={toggleChecked}
-                        dragging={draggingId === asset.id}
-                        onDragStart={selecting ? undefined : onTileDragStart}
-                      />
-                    );
-                  })}
-                </div>
-              ))}
-            </Fragment>
-          ))}
+          {layoutSections.map((section) => {
+            const firstRow = rowsBefore;
+            rowsBefore += section.rows.length;
+            return (
+              <Fragment key={section.id}>
+                {phone ? (
+                  <h3 className="transcript-day-divider">
+                    <time>{section.label}</time>
+                  </h3>
+                ) : (
+                  <h3 className="studio-day-heading">{section.label}</h3>
+                )}
+                {section.rows.map((row, rowIndex) => {
+                  const lastRow = rowIndex === section.rows.length - 1;
+                  const key = row[0]?.asset.id || rowIndex;
+                  if (!holdsTiles(firstRow + rowIndex, row)) {
+                    return <div className="studio-grid-row" key={key} style={emptyRowStyle(row, lastRow, gridWidth)} />;
+                  }
+                  return (
+                    <div className="studio-grid-row" key={key}>
+                      {row.map((tile) => {
+                        const pending = pendingById.get(tile.asset.id);
+                        if (!pending) return null;
+                        return (
+                          <PendingTile
+                            key={pending.id}
+                            pending={pending}
+                            tile={tile}
+                            lastRow={lastRow}
+                            gridWidth={gridWidth}
+                            rowHeight={rowHeight}
+                            onCancel={onCancel}
+                            onDismiss={onDismiss}
+                            onRetry={onRetry}
+                          />
+                        );
+                      })}
+                      {row.map((tile, tileIndex) => {
+                        const asset = tile.asset;
+                        if (pendingById.has(asset.id)) return null;
+                        return (
+                          <StudioAssetTile
+                            key={asset.id}
+                            asset={asset}
+                            bundle={bundlePlace(row, tileIndex)}
+                            modelLabel={modelLabel(asset)}
+                            referenceAction={resolveReferenceAction(asset)}
+                            menuOpen={openMenu?.asset.id === asset.id}
+                            onRegenerate={onRegenerate}
+                            onSave={onSave}
+                            onUseAsReference={onUseAsReference}
+                            tile={tile}
+                            lastRow={lastRow}
+                            gridWidth={gridWidth}
+                            assetIndex={assetIndexById.get(asset.id) ?? 0}
+                            eagerThumbnailCount={eagerThumbnailCount}
+                            selected={selectedId === asset.id}
+                            selecting={selecting}
+                            checked={selecting && checkedIds.has(asset.id)}
+                            narrowPane={narrowPane}
+                            localTransport={localTransport}
+                            mediaForeground={mediaForeground}
+                            hovering={hoverId === asset.id}
+                            assetUrl={assetUrl}
+                            thumb={thumbs[asset.id]}
+                            thumbFailed={Boolean(failedThumbs[asset.id])}
+                            thumbSeen={wasThumbLoaded?.(asset.id) ?? false}
+                            duration={durations[asset.id]}
+                            onDelete={onDelete}
+                            onHoverEnd={onHoverEnd}
+                            onHoverStart={onHoverStart}
+                            onOpen={onOpen}
+                            onOpenMenu={openAssetMenu}
+                            phone={phone}
+                            sharp={phone && asset.kind === 'image' ? sharpOf(asset) : undefined}
+                            onThumbnailError={onThumbnailError}
+                            onThumbnailLoad={onThumbnailLoad}
+                            onThumbnailStall={onThumbnailStall}
+                            onToggleChecked={toggleChecked}
+                            dragging={draggingId === asset.id}
+                            onDragStart={selecting ? undefined : onTileDragStart}
+                          />
+                        );
+                      })}
+                    </div>
+                  );
+                })}
+              </Fragment>
+            );
+          })}
         </div>
       </div>
       <ScmContextMenu state={contextMenu} onClose={closeContextMenu} />

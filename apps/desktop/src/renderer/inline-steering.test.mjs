@@ -389,6 +389,42 @@ const refusedTakeover = (reason, message) => (_sessionId, sent) => ({
   message,
 });
 
+test('a waiting send of a bot or session offers Cancel and no Send now, by a core old or new', async (t) => {
+  const items = steerPromptItems(
+    [
+      { id: 'b1', text: 'a note', priority: 'next', typed: false },
+      { id: 'b2', text: 'a bot says', priority: 'next', fromAgent: 'scout' },
+    ],
+    []
+  );
+  const { view, flush } = await mountSteer(t, { steerItems: items, capability: () => null });
+  await act(async () => view.steer.context.actions.sendNow('b1'));
+  await flush();
+  assert.deepEqual(view.takeovers, []);
+
+  const [{ createRoot }, { SteerContext }, { SteerStatus }] = await Promise.all([
+    import('react-dom/client'),
+    import('./steer-actions.ts'),
+    import('./transcript-steer-status.tsx'),
+  ]);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  t.after(() => act(() => root.unmount()));
+  await act(async () =>
+    root.render(
+      React.createElement(
+        SteerContext.Provider,
+        { value: view.steer.context },
+        items.map((item) => React.createElement(SteerStatus, { key: item.id, item }))
+      )
+    )
+  );
+  assert.deepEqual(
+    [...host.querySelectorAll('button')].map((button) => button.getAttribute('aria-label') ?? button.textContent),
+    ['Cancel message', 'Cancel message']
+  );
+});
+
 test('Send now is one command: the takeover of the turn the user saw, naming the message, under the press’s own id', async (t) => {
   const { view, calls, flush } = await mountSteer(t, { steerItems: [queuedItem('q1')], capability: () => null });
   await act(async () => view.steer.context.actions.sendNow('q1'));

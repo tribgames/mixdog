@@ -257,6 +257,8 @@ export interface DesktopPullRequestDetail extends DesktopPullRequestEntry {
   files: DesktopPullRequestFile[];
   mergeable: string;
   mergeStateStatus: string;
+  /** The commit all of this is of; an older core names none. */
+  headRefOid?: string;
   createdAt: string;
   labels: string[];
   timeline: DesktopPullRequestTimelineItem[];

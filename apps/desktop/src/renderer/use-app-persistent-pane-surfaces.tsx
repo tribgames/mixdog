@@ -1,5 +1,6 @@
 import {
   lazy,
+  memo,
   Suspense,
   useEffect,
   useLayoutEffect,
@@ -9,6 +10,7 @@ import {
   type MutableRefObject,
   type ReactNode,
 } from 'react';
+import type { EditorFileHandle } from './editor-pane-model';
 import type { NavigationSelection, WorkspaceSelection } from './navigation';
 import { paneActiveSelection, type PaneLeaf } from './pane-layout';
 import {
@@ -128,6 +130,15 @@ function DeferredDeactivationGate({ active, children }: { active: boolean; child
   return <>{children(active)}</>;
 }
 
+/** What stands behind the shown tab is drawn from what it was last handed: every draw of the shell would otherwise draw it
+ *  again. It takes the current as it is shown. */
+const RestingSurface = memo(
+  function RestingSurface({ children }: { active: boolean; children: ReactNode }) {
+    return children;
+  },
+  (previous, next) => !previous.active && !next.active
+);
+
 export function useAppPersistentPaneSurfaces({
   paneWorkspace,
   workbenchWorkspace,
@@ -144,11 +155,7 @@ export function useAppPersistentPaneSurfaces({
   workbenchWorkspace: WorkbenchWorkspace;
   fileReveal: { key: string; line: number; nonce: number } | null;
   handleFileDirty(key: string, dirty: boolean): void;
-  registerEditorSaveHandle(
-    key: string,
-    save: { save(): Promise<boolean>; discard(): Promise<void> } | null,
-    released?: { save(): Promise<boolean>; discard(): Promise<void> }
-  ): void;
+  registerEditorSaveHandle(key: string, save: EditorFileHandle | null, released?: EditorFileHandle): void;
   openFileTab(project: string, rel: string, line?: number, accessToken?: string): void;
   latestEditorLocation: MutableRefObject<EditorNavigationLocation | null>;
 }) {
@@ -203,43 +210,45 @@ export function useAppPersistentPaneSurfaces({
               startupDelayMs={EDITOR_STARTUP_DELAY_MS + (focused ? 0 : BACKGROUND_PANE_STARTUP_DELAY_MS)}
               fallback={<DesktopLoadingSurface label={t('Loading editor…')} />}
             >
-              <ReadyEditorPane
-                surfaceKey={leaf.id}
-                projectPath={fileSelection.project}
-                relPath={fileSelection.rel}
-                accessToken={fileSelection.accessToken}
-                workspaceFile={workbenchWorkspace.workspace.workspaceFile}
-                active={fileActive}
-                focused={focused}
-                onDirty={(dirty) => handleFileDirty(key, dirty)}
-                onSaveHandle={(save, released) => registerEditorSaveHandle(key, save, released)}
-                reveal={fileReveal && fileReveal.key === key ? fileReveal : null}
-                codeGraph={
-                  fileSelection.accessToken
-                    ? undefined
-                    : (mode, symbol) =>
-                        window.mixdogDesktop?.codeGraphQuery?.(fileSelection.project, mode, symbol) ??
-                        Promise.resolve('')
-                }
-                onOpenAt={
-                  fileSelection.accessToken ? undefined : (rel, line) => openFileTab(fileSelection.project, rel, line)
-                }
-                onOpenFile={openFileTab}
-                onOpenPreviewToSide={
-                  openPreviewToSide
-                    ? (project, rel, accessToken) => openPreviewToSide(leaf.id, project, rel, accessToken)
-                    : undefined
-                }
-                onNavigationLocation={(rel, line) => {
-                  if (!fileActive || !focused) return;
-                  latestEditorLocation.current = {
-                    project: fileSelection.project,
-                    rel,
-                    line,
-                    ...(fileSelection.accessToken ? { accessToken: fileSelection.accessToken } : {}),
-                  };
-                }}
-              />
+              <RestingSurface active={fileActive}>
+                <ReadyEditorPane
+                  surfaceKey={leaf.id}
+                  projectPath={fileSelection.project}
+                  relPath={fileSelection.rel}
+                  accessToken={fileSelection.accessToken}
+                  workspaceFile={workbenchWorkspace.workspace.workspaceFile}
+                  active={fileActive}
+                  focused={focused}
+                  onDirty={(dirty) => handleFileDirty(key, dirty)}
+                  onSaveHandle={(save, released) => registerEditorSaveHandle(key, save, released)}
+                  reveal={fileReveal && fileReveal.key === key ? fileReveal : null}
+                  codeGraph={
+                    fileSelection.accessToken
+                      ? undefined
+                      : (mode, symbol) =>
+                          window.mixdogDesktop?.codeGraphQuery?.(fileSelection.project, mode, symbol) ??
+                          Promise.resolve('')
+                  }
+                  onOpenAt={
+                    fileSelection.accessToken ? undefined : (rel, line) => openFileTab(fileSelection.project, rel, line)
+                  }
+                  onOpenFile={openFileTab}
+                  onOpenPreviewToSide={
+                    openPreviewToSide
+                      ? (project, rel, accessToken) => openPreviewToSide(leaf.id, project, rel, accessToken)
+                      : undefined
+                  }
+                  onNavigationLocation={(rel, line) => {
+                    if (!fileActive || !focused) return;
+                    latestEditorLocation.current = {
+                      project: fileSelection.project,
+                      rel,
+                      line,
+                      ...(fileSelection.accessToken ? { accessToken: fileSelection.accessToken } : {}),
+                    };
+                  }}
+                />
+              </RestingSurface>
             </DeferredPersistentSurface>
           </div>
         );
@@ -384,17 +393,23 @@ export function useAppPersistentPaneSurfaces({
         </Suspense>
       );
     } else if (utilitySelection.kind === 'diff') {
-      surface = <ReadyGitDiffPane selection={utilitySelection} active={utilityActive} onOpenFile={openFileTab} />;
+      surface = (
+        <RestingSurface active={utilityActive}>
+          <ReadyGitDiffPane selection={utilitySelection} active={utilityActive} onOpenFile={openFileTab} />
+        </RestingSurface>
+      );
     } else {
       surface = (
-        <Suspense fallback={<DesktopLoadingSurface label={startupLabel} />}>
-          <PullRequestEditor
-            projectPath={utilitySelection.project}
-            number={utilitySelection.number}
-            mode={utilitySelection.mode}
-            active={utilityActive}
-          />
-        </Suspense>
+        <RestingSurface active={utilityActive}>
+          <Suspense fallback={<DesktopLoadingSurface label={startupLabel} />}>
+            <PullRequestEditor
+              projectPath={utilitySelection.project}
+              number={utilitySelection.number}
+              mode={utilitySelection.mode}
+              active={utilityActive}
+            />
+          </Suspense>
+        </RestingSurface>
       );
     }
     return (

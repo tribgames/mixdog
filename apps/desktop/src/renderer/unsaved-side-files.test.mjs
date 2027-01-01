@@ -64,7 +64,7 @@ async function launch() {
       pendingConversationHandoff: { current: null },
       setConversationHandoff() {},
       openSession: async (id) => app.show(session(id)),
-      navigateTab() {},
+      navigateTab: (tab) => app.show(tab.selection),
       selectionRef: { current: { kind: 'new' } },
       viewedSessionRef: { current: '' },
       unreadViewedSessionRef: { current: '' },
@@ -95,6 +95,15 @@ async function launch() {
       if (!dirty) return;
       handles.set(keyOf(rel), { save: async () => true, discard: async () => void discarded.push(rel) });
       await run(() => app.mark(keyOf(rel), true));
+    },
+    /** An editor with `key` is there, this far with its backup (editor-pane-model). */
+    editor: (key, backupState, dirty = false) => {
+      handles.set(key, {
+        save: async () => true,
+        discard: async () => void discarded.push(key),
+        backupState: () => backupState,
+      });
+      return run(() => app.mark(key, dirty));
     },
     /** The file tabs the front tab of a pane has on screen. */
     seen: (leafId) => {
@@ -264,6 +273,127 @@ test('side files stored by v1.5.9, which wrote down none as unsaved, are not tak
   await show(session('s2'));
   await show(session('s1'));
   assert.deepEqual(seen(), [], 'released like any clean file');
+  await quit();
+});
+
+/** The core's backups of the files `names`. Their reads wait for `answer` once it is set. */
+function keepBackups(...names) {
+  const backups = { names: new Set(names), read: [], answer: null, fails: null };
+  window.mixdogDesktop = {
+    subscribeActivityRailPins: () => () => {},
+    readActivityRailPins: async () => null,
+    readEditorBackup: async (_project, rel) => {
+      backups.read.push(rel);
+      await backups.answer;
+      if (backups.fails) throw backups.fails;
+      return backups.names.has(rel) ? { content: 'edit', expectedContent: 'disk', updatedAt: 1 } : null;
+    },
+  };
+  return backups;
+}
+const fileTab = (rel) => ({ kind: 'file', project: 'C:/p', rel });
+
+test('a tab closed while its editor loads the edit of its backup comes up, and is asked about once the edit is there', async (t) => {
+  install(t, 'multiple');
+  const { app, run, show, editor, closeTab, asked, discard, discarded, quit } = await launch();
+  const backups = keepBackups('a.ts');
+  const a = fileTab('a.ts');
+  const b = fileTab('b.ts');
+  for (const tab of [a, b]) await show(tab);
+  const open = () => app.workspace.focusedLeaf.tabs.map((tab) => tab.rel ?? tab.kind);
+  const front = () => app.workspace.focusedLeaf.activeKey;
+  const before = open();
+
+  let answer;
+  backups.answer = new Promise((resolve) => (answer = resolve));
+  await run(() => {
+    for (let press = 0; press < 2; press += 1)
+      app.close.closeTab(app.workspace.focusedLeafId, { key: navigationKey(a), title: 'a.ts', selection: a });
+  });
+  assert.deepEqual([asked(), open(), front()], [null, before, navigationKey(b)]);
+  await editor(navigationKey(a), 'reading');
+  await run(() => answer());
+  assert.deepEqual([asked(), open(), front()], [null, before, navigationKey(a)]);
+  await closeTab(a);
+  assert.deepEqual([asked(), open()], [null, before], 'still loading');
+
+  await editor(navigationKey(a), 'done', true);
+  assert.equal(asked(), null, 'no question waited for it');
+  await closeTab(a);
+  assert.deepEqual([asked()?.length, open()], [1, before]);
+  await discard();
+  assert.deepEqual([discarded, open().includes('a.ts')], [[navigationKey(a)], false]);
+  await quit();
+});
+
+test('an edit beside the text is asked about, a file without a backup closes, and a backup that cannot be read keeps the tab', async (t) => {
+  install(t, 'multiple');
+  const { app, show, editor, closeTab, asked, cancel, quit } = await launch();
+  const backups = keepBackups('a.ts');
+  const open = () => app.workspace.focusedLeaf.tabs.flatMap((tab) => tab.rel ?? []);
+  const [a, b, c] = ['a.ts', 'b.ts', 'c.ts'].map(fileTab);
+  for (const tab of [a, b, c]) await show(tab);
+  await editor(navigationKey(a), 'beside');
+  await closeTab(a);
+  assert.deepEqual([asked()?.length, open()], [1, ['a.ts', 'b.ts', 'c.ts']]);
+  await cancel();
+  await editor(navigationKey(b), 'beside');
+  await closeTab(b);
+  assert.deepEqual([asked(), open()], [null, ['a.ts', 'c.ts']]);
+
+  const told = [];
+  window.addEventListener('mixdog:desktop-toast', (event) => told.push(event.detail.text));
+  backups.fails = new Error('EIO: i/o error, read');
+  await closeTab(c);
+  assert.deepEqual([asked(), open(), told.length], [null, ['a.ts', 'c.ts'], 1]);
+  backups.fails = Object.assign(new Error('Project is not available.'), { code: 'PROJECT_UNAVAILABLE' });
+  await closeTab(c);
+  assert.deepEqual([open(), told.length], [['a.ts'], 1], 'no later read could tell more');
+  await quit();
+});
+
+test('of several tabs closed at once those without an edit go, and the first whose edit is not back yet comes up', async (t) => {
+  install(t, 'multiple');
+  const { app, run, show, editor, asked, quit } = await launch();
+  keepBackups('b.ts', 'd.ts');
+  const names = ['a.ts', 'b.ts', 'c.ts', 'd.ts', 'e.ts'];
+  for (const rel of names) await show(fileTab(rel));
+  await editor(navigationKey(fileTab('c.ts')), 'done', true);
+  const others = names
+    .slice(0, 4)
+    .map((rel) => ({ key: navigationKey(fileTab(rel)), title: rel, selection: fileTab(rel) }));
+  const closeOthers = () => run(() => app.close.closeTab(app.workspace.focusedLeafId, ...others));
+  const open = () => app.workspace.focusedLeaf.tabs.flatMap((tab) => tab.rel ?? []);
+  await closeOthers();
+  assert.deepEqual([asked(), open()], [null, ['b.ts', 'c.ts', 'd.ts', 'e.ts']]);
+  assert.equal(app.workspace.focusedLeaf.activeKey, navigationKey(fileTab('b.ts')));
+
+  for (const rel of ['b.ts', 'd.ts']) await editor(navigationKey(fileTab(rel)), 'done', true);
+  await closeOthers();
+  assert.deepEqual([asked(), open()], [['b.ts'], ['b.ts', 'c.ts', 'd.ts', 'e.ts']], 'each is asked about in turn');
+  await quit();
+});
+
+test('after a restart a session deleted from behind another comes up with its edited file, which no editor had loaded', async (t) => {
+  install(t, 'single');
+  const first = await launch();
+  await first.show(session('s1'));
+  for (const rel of ['a.ts', 'b.ts']) await first.open(rel);
+  await first.show(session('s2'));
+  await first.quit();
+
+  const { app, run, seen, editor, asked, discard, quit } = await launch();
+  keepBackups('a.ts');
+  let ran = 0;
+  const remove = () => run(() => app.close.closeSessions(['s1'], () => ran++));
+  await remove();
+  assert.deepEqual([asked(), ran, seen()], [null, 0, ['a.ts', 'b.ts']]);
+  assert.match(app.docks.entryFor(app.workspace.focusedLeafId).activeFile, /a\.ts$/);
+  await editor(keyOf('a.ts'), 'done', true);
+  await remove();
+  assert.deepEqual([asked(), ran], [['a.ts'], 0]);
+  await discard();
+  assert.equal(ran, 1);
   await quit();
 });
 

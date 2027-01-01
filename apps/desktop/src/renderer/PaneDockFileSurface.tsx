@@ -76,6 +76,8 @@ export function PaneDockFileSurface({
         editorKey={fileId}
         slotId={`side-file-slot:${leafId}:${fileId}`}
         shown={shown}
+        active={active && shown}
+        onlySeen={file.sidePreview}
         onFocusPane={onFocusPane}
       >
         {renderFileSurface?.(file, active && shown, side) ?? null}

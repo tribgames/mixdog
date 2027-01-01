@@ -86,6 +86,7 @@ async function mountApp(initialLeaves, initialFocus, { singleTab = false } = {})
         asked.push(target.rel);
         proceed();
       },
+      askEdits: (files, then) => then({ unsaved: files().filter(({ key }) => dirtyFileKeys.has(key)), waiting: [] }),
       openFileTabRaw: (_project, rel) => mainTabs.push(rel),
       singleTabLeaf: singleTab ? () => focused : undefined,
     });

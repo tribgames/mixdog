@@ -215,6 +215,7 @@ function StudioPaneSurface({
   // Hover preview: exactly one <video> is mounted at a time (a grid full of
   // live decoders is what took the window down before).
   const [hoverId, setHoverId] = useState('');
+  const endHover = useCallback((assetId: string) => setHoverId((current) => (current === assetId ? '' : current)), []);
   const [tileSize, updateTileSize] = useStudioTileSize();
   const { jobs, runningKey, setJobs } = useStudioMediaJobs({
     active,
@@ -236,7 +237,7 @@ function StudioPaneSurface({
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const onReadyRef = useRef(onReady);
   onReadyRef.current = onReady;
-  const { gridWidth, gridMotionReady } = useStudioGridMotion(active, gridRef);
+  const { gridWidth, gridMeasured, gridMotionReady } = useStudioGridMotion(active, gridRef);
   const { lanes, loadLanes, catalogErrorText } = useStudioLaneCatalog(api, active, setError);
   // A connector lane (Dreamina) spends the account's credits: its balance shows over the gallery and
   // is read again once the runs that spent it have ended.
@@ -775,6 +776,7 @@ function StudioPaneSurface({
   const scrollPlace = useStudioScrollPlace({
     arrived: arrived?.scroll ?? null,
     layoutSections,
+    measured: gridMeasured,
     resultsRef,
     settled: gridMotionReady,
   });
@@ -853,6 +855,7 @@ function StudioPaneSurface({
                 durations={thumbnails.durations}
                 eagerThumbnailCount={EAGER_THUMB_COUNT}
                 failedThumbs={thumbnails.failedThumbs}
+                wasThumbLoaded={thumbnails.wasLoaded}
                 gridMotionReady={gridMotionReady}
                 gridRef={gridRef}
                 gridWidth={gridWidth}
@@ -878,7 +881,7 @@ function StudioPaneSurface({
                 onCancel={(id) => void cancel(id)}
                 onDelete={remove}
                 onDismiss={dismissJob}
-                onHoverEnd={() => setHoverId('')}
+                onHoverEnd={endHover}
                 onHoverStart={(asset) => void hoverPreview(asset)}
                 onKindChange={chooseKind}
                 onOpen={openDetail}

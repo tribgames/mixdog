@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { figuresOfDay, sharedFigures } from '../test-support/shared-stats-fixture.mjs';
-import { readStatsFigures } from './stats-figures.ts';
+import { plansOf, readStatsFigures } from './stats-figures.ts';
 import { daysIn, rangeAnswer, rangeFigures } from './stats-range.ts';
 
 const read = (name) => JSON.parse(readFileSync(new URL(`../test-support/${name}.json`, import.meta.url), 'utf8'));
@@ -30,8 +30,15 @@ test('seven days somebody chooses have the limits, kept code, times, tokens and 
     new Map(
       [...tables].sort(([a], [b]) => (a < b ? -1 : 1)).map(([agent, rows]) => [agent, rowsOf(rows.map(read), modelOf)])
     );
-  // Not the efforts, shares, mix, plans and add-ons: the server sums requests for those.
-  const tables = ({ speed, trend, sweet }) => ({
+  // Not the shares of the models nor the effort beside one: the server sums requests and installs for those.
+  const tables = ({ mix, plans, extensions, connectors, speed, trend, sweet }) => ({
+    mix: rowsOf(mix, ({ members }) => members.join(' ')),
+    plans: rowsOf(
+      plans.map(({ tiers, ...row }) => ({ ...row, tiers: tiers.toSorted((a, b) => (a.tier < b.tier ? -1 : 1)) })),
+      ({ provider }) => provider
+    ),
+    extensions: rowsOf(extensions, ({ id }) => id),
+    connectors: rowsOf(connectors, ({ id }) => id),
     speed: byAgent(speed, ({ effort: _, ...row }) => row),
     trend: rowsOf(
       trend.map(({ model, efforts, ...own }) => ({
@@ -49,6 +56,12 @@ test('seven days somebody chooses have the limits, kept code, times, tokens and 
   for (const [name, table] of Object.entries(server)) {
     assert.ok([...table].length, name);
     assert.deepEqual(mine[name], table, name);
+  }
+  // The shares of one day alone are those of its file.
+  for (const day of files.filter((file) => file)) {
+    const shares = ({ share }) =>
+      plain([...share].map(([agent, rows]) => [agent, rows.map((row) => [row.model, row.share])]));
+    assert.deepEqual(shares(rangeFigures([day], { startDay: WEEK.from, endDay: WEEK.from })), shares(day));
   }
   // The server takes the worth of the days before it is rounded: the last digit may be one off.
   const values = ({ value }) => rowsOf(value, ({ provider, tier }) => `${provider} ${tier}`);
@@ -126,6 +139,48 @@ test('a day or a maker without a worth counts its limits as they are', () => {
   for (const bad of ['2', -2, 0, 1e9, null])
     assert.deepEqual(of({ anthropic: bad }, { anthropic: 4 }), same, String(bad));
   assert.deepEqual(of('x', [4]), same);
+});
+
+const dayFile = (at, over) => readStatsFigures(figuresOfDay(`2026-12-0${at}`, over), `2026-12-0${at}`);
+
+test('a plan has its own share of each day, and those whose plan is not known stay beside the others', () => {
+  const claude = (share, tiers, unknown) => ({ provider: 'anthropic', share, unknown, tiers });
+  const gpt = (share) => ({ provider: 'openai', share, tiers: [{ tier: 'plus', share: 100, part: share }] });
+  const days = [
+    [claude(10, [{ tier: 'max', share: 100, part: 10 }]), gpt(90)],
+    [claude(90, [{ tier: 'pro', share: 100, part: 80 }], 10), gpt(10)],
+  ];
+  const shown = (of) => {
+    const files = of.map((rows, at) => dayFile(at + 1, { plans: { rows } }));
+    const groups = plansOf(rangeFigures(files, { startDay: '2026-12-01', endDay: '2026-12-02' }));
+    return groups.map(({ provider, share, plans }) => [provider, share, ...plans.map((one) => [one.tier, one.share])]);
+  };
+  assert.deepEqual(shown(days), [
+    ['anthropic', 50, ['pro', 40], ['max', 5], ['', 5]],
+    ['openai', 50, ['plus', 50]],
+  ]);
+  // The files of a server that does not tell them.
+  const old = days.map((rows) =>
+    rows.map(({ unknown: _, tiers, ...row }) => ({ ...row, tiers: tiers.map(({ part: _part, ...one }) => one) }))
+  );
+  assert.deepEqual(shown(old)[0], ['anthropic', 50, ['pro', 45], ['max', 5]]);
+});
+
+test('a day on which nobody had an extension counts, once its file says that it was told', () => {
+  const git = [{ id: 'git', on: 90, used: 60, rank: 1 }];
+  const over = (more) => {
+    const files = [dayFile(1, { extensions: git }), dayFile(2, { extensions: [], ...more })];
+    const [{ on, used }] = rangeFigures(files, { startDay: '2026-12-01', endDay: '2026-12-02' }).extensions;
+    return [on, used];
+  };
+  assert.deepEqual(
+    [over({ none: ['extensions'] }), over({}), over({ none: 'x' })],
+    [
+      [45, 30],
+      [90, 60],
+      [90, 60],
+    ]
+  );
 });
 
 test('the value of a plan over chosen days is made of what it was worth, not of the rounded factors', () => {

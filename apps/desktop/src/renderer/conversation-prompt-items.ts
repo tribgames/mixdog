@@ -5,6 +5,12 @@ import { carriedFirsts } from './list-carry';
 import { asRecord } from './text-format';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
 import { recognisedSlashToken } from '../../../../src/tui/app/slash-commands.mjs';
+import { stripAgentMessageEnvelope } from '../shared/core-src/runtime/shared/agent-message-envelope.mjs';
+import {
+  type RoutineTrigger,
+  normalizeRoutineTrigger,
+  stripRoutineTriggerHeader,
+} from '../shared/core-src/runtime/shared/routine-trigger.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { transcriptSourceFields } from '../shared/core-src/runtime/shared/transcript-metadata.mjs';
 
@@ -24,6 +30,10 @@ export type PendingPromptItem = TranscriptItem & {
   /** Submitted from this pane, not (or no longer) in the session runtime's
    *  queue, its row not landed yet. */
   steerLocal?: boolean;
+  /** Queued by the app (a routine, another bot or session), not the person's words: never put in the editor. */
+  appAuthored?: boolean;
+  /** The routine whose fire it is, as a core that names one tells. */
+  routineTrigger?: RoutineTrigger;
   /** Snapshot revision and non-authoritative state captured synchronously when
    *  the host accepted this submit, so a restore/snapshot batched into the same
    *  React commit cannot be mistaken for a pre-accept baseline. */
@@ -165,9 +175,20 @@ export function steerPromptItems(
     if (!record || !id) continue;
     const twin = twins.get(id);
     local.delete(id);
-    const text = String(record.displayText || record.text || twin?.text || '').trim();
+    const sent = String(record.displayText || record.text || twin?.text || '').trim();
+    const typed = record.typed === true;
+    // The runtime's own prompts: a core that still publishes them names neither a waiting message.
+    if (!typed && (sent.startsWith('[mixdog-runtime]') || String(record.mode).startsWith('goal-'))) continue;
+    // A core without `routineTrigger` publishes the fire's prompt, header and all.
+    const instructions = typed ? sent : stripRoutineTriggerHeader(sent).trim();
+    const routineTrigger = normalizeRoutineTrigger(record.routineTrigger);
+    const routine = Boolean(routineTrigger) || instructions !== sent;
+    // A core that marks no item `typed: false` is read by its routine header, `lead` sender and sending bot.
+    const appAuthored =
+      record.typed === false || routine || (!typed && (record.sender === 'lead' || !!record.fromAgent));
+    const text = record.fromAgent ? stripAgentMessageEnvelope(instructions).trim() : instructions;
     const images = Array.isArray(record.images) && record.images.length ? record.images : twin?.images;
-    if (!text && !images?.length) continue;
+    if (!text && !images?.length && !routine) continue;
     const enqueuedAt = Number(record.submittedAt);
     const submittedAt = Number.isFinite(enqueuedAt) && enqueuedAt > 0 ? enqueuedAt : (twin?.submittedAt ?? 0);
     rows.push({
@@ -180,12 +201,15 @@ export function steerPromptItems(
       // A chat lays the waiting bubble out with its time line, as its durable row will be (agent-chat-place.ts).
       ...(submittedAt > 0 ? { at: submittedAt } : {}),
       queuedBehindTurn: true,
-      steer: heldForTurnEnd(text, record) ? 'held' : 'pending',
+      // A routine is always its own turn, also once moved up the queue.
+      steer: routine || heldForTurnEnd(text, record) ? 'held' : 'pending',
+      ...(appAuthored ? { appAuthored } : {}),
+      ...(routineTrigger ? { routineTrigger } : {}),
       queueEntry: entry,
       // The projection already carries the entry's sender/device/sending bot
       // as row fields; a queued bot message wears its tag like a delivered one.
       ...transcriptSourceFields(record),
-      ...(record.typed === true ? { typed: true } : {}),
+      ...(typed ? { typed } : {}),
       ...(images?.length ? { images: images as NonNullable<TranscriptItem['images']> } : {}),
     });
   }

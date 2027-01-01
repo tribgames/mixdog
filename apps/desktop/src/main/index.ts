@@ -4,6 +4,7 @@ import * as nodeModule from 'node:module';
 import { constants as osConstants, freemem, hostname, setPriority, totalmem } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setMainOutputDir } from './built-paths';
+import { removeStaleAttachmentFolders } from './attachment-temp';
 import { guardPageTeardown } from './browser/guest-teardown';
 import { loginTakeoverOf } from './browser/login-takeover-snapshot';
 import { installRendererConsoleErrorTail } from './renderer-console-error-tail';
@@ -467,7 +468,7 @@ app.commandLine.appendSwitch(
 // Shell/agent launchers may themselves run below normal priority, which the desktop chrome must not inherit.
 // On Windows it runs a step above the agents' commands, so a loaded machine does not freeze the app.
 if (process.platform === 'win32') {
-  raiseForegroundPriority(() => BrowserWindow.getAllWindows());
+  raiseForegroundPriority(() => BrowserWindow.getAllWindows(), app);
 } else {
   try {
     setPriority(0, osConstants.priority.PRIORITY_NORMAL);
@@ -3388,7 +3389,7 @@ function pinShellZoom(window: BrowserWindow): void {
   window.webContents.setZoomFactor(1);
   void window.webContents.setVisualZoomLevelLimits(1, 1);
   window.webContents.on('dom-ready', () => {
-    window.webContents.setZoomFactor(1);
+    if (!window.isDestroyed()) window.webContents.setZoomFactor(1);
   });
 }
 
@@ -3932,6 +3933,7 @@ if (holdsSingleInstanceLock) {
       installDesktopMenu();
       // The settings read may have landed before the app was ready to host a tray.
       syncDesktopTray();
+      void removeStaleAttachmentFolders(app.getPath('temp')).catch(() => undefined);
       app.on('activate', () => {
         // A Dock click brings back a window hidden by close-to-background.
         if (mainWindow && !mainWindow.isDestroyed()) {

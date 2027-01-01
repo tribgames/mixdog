@@ -3,6 +3,7 @@
 // changes panes and is never mounted twice.
 import { memo, type ReactNode, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
+import { moveInPage } from './move-in-page';
 import { SideViewScope } from './side-view-title';
 import type { WorkbenchSideViewId } from './workbench-side-view-model';
 
@@ -27,15 +28,12 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-/** Puts the view's element where it shows now, or away. A move between two places in the page keeps its scroll
- *  positions, frames and focus (`moveBefore`); a browser without that starts them over. */
+/** Puts the view's element where it shows now, or away. */
 function seat(id: WorkbenchSideViewId): void {
   const view = views.get(id);
   const target = places.get(id)?.element ?? parking;
   if (!view || !target || view.parentElement === target) return;
-  const movable = target as HTMLElement & { moveBefore?(node: Node, child: Node | null): void };
-  if (movable.moveBefore && view.isConnected && target.isConnected) movable.moveBefore(view, null);
-  else target.appendChild(view);
+  moveInPage(view, target);
 }
 
 /** Where the attached view `id` shows in the panel of the pane in front. `active`: the panel is on screen. */

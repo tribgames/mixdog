@@ -360,7 +360,7 @@ function SignInCard({
   const [shown, setShown] = useState(false);
   const [busyWith, setBusyWith] = useState<'page' | 'account' | ''>('');
   const [chosen, setChosen] = useState<string | null>(null);
-  useConversationReleaseHold(() => !settled && entry.typed());
+  useConversationReleaseHold(() => !settled && entry.typed(), true);
   const icon = useRequestIcon(asRecord(secret ? approval.secret : approval.takeover));
   // Another device hears of the icon from the PC whose browser holds the page.
   const favicon = icon ?? safeApprovalImageUrl(host?.favicon);
@@ -1323,7 +1323,7 @@ function ToolApprovalCard({
   useHandedOver(hostSessionId, `approval:${id}`, () => (!settled && edited ? text : undefined));
   // Changed text or a partly filled sign-in form not sent yet keeps the
   // conversation; a field's value is only tested for emptiness, never kept.
-  useConversationReleaseHold(() => !settled && (edited || entry.typed()));
+  useConversationReleaseHold(() => !settled && (edited || entry.typed()), true);
   // The desktop API supplies both; a paired phone's takes no secret, and a hand-over's value from a PC that says so.
   const api = desktopApi();
   const secretEntry = typeof (model.stepValue ? api?.provideHandoffValue : api?.provideSecretInput) === 'function';

@@ -23,6 +23,8 @@ export type ConversationSurface = {
   parked: boolean;
   /** A recently shown session kept mounted, unpainted, behind the active one. */
   retained: boolean;
+  /** Retained past the budget, for what closing it would lose. */
+  overBudget?: boolean;
   /** Its owner already painted this selection while retained: switching back
    *  is a visibility flip, so no close handoff may present another session in it. */
   warm: boolean;
@@ -244,7 +246,9 @@ function collectConversationLeaves(
   previousOwners: readonly ConversationOwner[],
   recentSelections: readonly RecentSelection[],
   retainLimit: number,
-  keepsReplaced: (selectionKey: string, sessionId: string) => boolean
+  keepsReplaced: (selectionKey: string, sessionId: string) => boolean,
+  /** Closing the conversation would lose what it holds: it stays past the budget until it holds none. */
+  mustStay: (selectionKey: string) => boolean
 ): { conversationLeaves: ConversationSurface[]; recent: RecentSelection[] | null } {
   let nextRecent: RecentSelection[] | null = null;
   const conversationLeaves: ConversationSurface[] = workspace.leaves
@@ -287,7 +291,7 @@ function collectConversationLeaves(
     let budget = retainLimit;
     for (const known of recentSelections) {
       const { leafId, selectionKey } = known;
-      if (budget <= 0) break;
+      if (budget <= 0 && !mustStay(selectionKey)) continue;
       if (represented.has(selectionKey)) continue;
       const leaf = workspace.leaves.find((candidate) => candidate.id === leafId);
       if (!leaf) continue;
@@ -310,6 +314,7 @@ function collectConversationLeaves(
         handoff: false,
         parked: false,
         retained: true,
+        overBudget: budget < 0,
         warm: true,
         owner: '',
       });
@@ -378,7 +383,7 @@ function assignConversationOwners(
  * to one is a visibility flip instead of a full transcript render. A retained tab that is closed or
  * pushed out of the budget gives its owner back to the next session opened
  * in its pane. A session whose tab another session took the place of stays among them while its reader follows its
- * end, which is where opening it anew would put the reader.
+ * end, which is where opening it anew would put the reader. One that `mustStay` is bound by neither.
  */
 export function usePaneConversationOwners(
   workspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves'>,
@@ -404,7 +409,15 @@ export function usePaneConversationOwners(
   const releaseGates = useRef(new Map<string, { gate: ConversationReleaseGate; stop: () => void }>());
   const pendingReleases = useRef(new Set<string>());
   const releaseFinished = useRef(() => {});
+  const gateOf = (selectionKey: string): ConversationReleaseGate | undefined => {
+    const owner = conversationOwners.current.find((candidate) => candidate.selectionKey === selectionKey);
+    return owner && releaseGates.current.get(owner.key)?.gate;
+  };
+  const mustStay = (selectionKey: string): boolean => gateOf(selectionKey)?.mustStay() === true;
   releaseFinished.current = () => {
+    if (shownLeaves.current.some((entry) => entry.overBudget && !mustStay(entry.selectionKey))) {
+      setReleases((count) => count + 1);
+    }
     if (pendingReleases.current.size === 0) return;
     const released = new Set<string>();
     for (const owner of conversationOwners.current) {
@@ -444,17 +457,15 @@ export function usePaneConversationOwners(
     }
     return entry.gate;
   };
-  const readerAtEnd = (selectionKey: string): boolean => {
-    const owner = conversationOwners.current.find((candidate) => candidate.selectionKey === selectionKey);
-    return owner !== undefined && releaseGates.current.get(owner.key)?.gate.readerAtEnd === true;
-  };
   const { conversationLeaves, recent } = collectConversationLeaves(
     workspace,
     paneSurfaceHandoffs.current.values(),
     conversationOwners.current,
     recentSelections.current,
     retainLimit,
-    (selectionKey, sessionId) => mayKeepReplaced(sessionId) && readerAtEnd(selectionKey)
+    (selectionKey, sessionId) =>
+      mayKeepReplaced(sessionId) && (gateOf(selectionKey)?.readerAtEnd === true || mustStay(selectionKey)),
+    mustStay
   );
   if (recent) recentSelections.current = recent;
   assignConversationOwners(

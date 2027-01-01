@@ -45,7 +45,8 @@ export function SteerStatus({ item }: { item: TranscriptItem }) {
         )}
       </>
     );
-  } else if (actions) {
+  } else if (actions && !item.appAuthored) {
+    // The app's own message is never taken over with: it runs next by itself.
     lead = (
       <button type="button" className="message-steer-action" disabled={unsendable} onClick={() => actions.sendNow(id)}>
         {t('Send now')}

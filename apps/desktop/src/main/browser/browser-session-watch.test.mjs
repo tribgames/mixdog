@@ -10,7 +10,7 @@ test('a sign-in is written within the debounce: session cookies sealed, persiste
   let flushes = 0;
   const stop = watchBrowserSessionCookies(
     cookies,
-    { save: async () => ++saves },
+    { save: async () => ++saves, noteChange() {} },
     { flushStore: async () => void flushes++ },
     10
   );

@@ -1,8 +1,9 @@
 import { AudioLines, ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useEffect, useRef } from 'react';
+import { type PointerEvent as ReactPointerEvent, type ReactNode, useCallback, useMemo, useRef } from 'react';
 
 import { t } from './i18n';
 import { hasMediaPlace, useMediaResume, useUnseenMediaRest } from './media-resume';
+import { useStudioFilmWindow } from './studio-film-window';
 import { StudioPicture } from './studio-input-icon';
 import { assetLabel, type MediaAsset } from './studio-support';
 import { StudioZoomImage } from './studio-zoom-image';
@@ -168,21 +169,17 @@ export function StudioDetailFilm({
   onSelect: (asset: MediaAsset) => void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
-  // The open work is centred in the strip; only the strip scrolls, never the page around it.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the strip recentres when another work opens
-  useEffect(() => {
-    const node = strip.current;
-    const current = node?.querySelector<HTMLElement>('[aria-current="true"]');
-    if (!node || !current) return;
-    node.scrollLeft = Math.max(0, current.offsetLeft - (node.clientWidth - current.offsetWidth) / 2);
-  }, [asset.id]);
-  const runs: MediaAsset[][] = [];
-  for (const entry of assets) {
-    const last = runs.at(-1);
-    const run = entry.jobId && entry.outputIndex !== undefined ? entry.jobId : '';
-    if (run && last?.[0]?.jobId === run && last[0].outputIndex !== undefined) last.push(entry);
-    else runs.push([entry]);
-  }
+  const runs = useMemo(() => {
+    const found: MediaAsset[][] = [];
+    for (const entry of assets) {
+      const last = found.at(-1);
+      const run = entry.jobId && entry.outputIndex !== undefined ? entry.jobId : '';
+      if (run && last?.[0]?.jobId === run && last[0].outputIndex !== undefined) last.push(entry);
+      else found.push([entry]);
+    }
+    return found;
+  }, [assets]);
+  const drawn = useStudioFilmWindow(strip, runs, asset.id);
   const thumb = (entry: MediaAsset) => (
     <button
       key={entry.id}
@@ -199,7 +196,8 @@ export function StudioDetailFilm({
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: label names the strip without adding a role, which would change screen-reader semantics
     <div className="studio-detail-film" ref={strip} aria-label={t('Generated media')}>
-      {runs.map((run) =>
+      {drawn.before ? <span style={drawn.before} /> : null}
+      {runs.slice(drawn.first, drawn.last + 1).map((run) =>
         run.length > 1 ? (
           <span key={run[0]?.id} className="studio-detail-film-run">
             {run.map(thumb)}
@@ -208,6 +206,7 @@ export function StudioDetailFilm({
           run.map(thumb)
         )
       )}
+      {drawn.after ? <span style={drawn.after} /> : null}
     </div>
   );
 }

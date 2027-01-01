@@ -1,5 +1,5 @@
 import type React from 'react';
-import { memo, useContext, useLayoutEffect, useRef } from 'react';
+import { useContext, useLayoutEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useScreenSessions, useVisibleSessions } from './use-visible-sessions';
 import { EntryOnScreenContext, SessionEntryRegistration } from './use-session-entry-trace';
@@ -10,7 +10,7 @@ import { DownloadSessionContext } from './project-file-download';
 import { PaneKeyContext } from './pane-key-context';
 import { type PanePresentation, PanePresentationContext } from './pane-presentation';
 import { keepReaderPlaces } from './transcript-list-reader-place';
-import { SurfaceActiveContext } from './surface-activity';
+import { HideableConversation } from './hidden-conversation';
 import { PaneHandOverContext } from './session-rail-layout';
 import { ConversationReleaseContext } from './conversation-release';
 import { registerComposerPresenter } from './composer-text-inbox';
@@ -89,13 +89,6 @@ function handOverOf(entry: { preparing?: boolean; outgoing?: boolean }): 'incomi
   if (entry.preparing) return 'incoming';
   return entry.outgoing ? 'outgoing' : null;
 }
-
-const RetainedConversation = memo(
-  function RetainedConversation({ children }: { retained: boolean; children: React.ReactNode }) {
-    return <>{children}</>;
-  },
-  (previous, next) => previous.retained && next.retained
-);
 
 type PaneSurfaceProps = Pick<
   Parameters<typeof PaneWorkspace>[0],
@@ -321,6 +314,8 @@ export function PaneWorkspace({
       const shown = !handoff && !parked && !retained && !entry.outgoing && !entry.preparing;
       const focused = leaf.id === focusedLeafId;
       const onScreen = !singlePaneMode || focused;
+      // A pane out of the carousel rests like a conversation behind another, once it has handed over.
+      const resting = parked || retained || (!onScreen && !entry.preparing && !entry.outgoing);
       if (!mobileSurface && onScreen && (shown || entry.preparing) && active.kind === 'session') {
         conversationPortals.push(
           <SessionEntryRegistration
@@ -345,28 +340,30 @@ export function PaneWorkspace({
           preparing={entry.preparing === true}
           outgoing={entry.outgoing === true}
         >
-          {/* Only an on-screen conversation owns anything live: a retained or
-              parked one is inert, but inert stops no window listener, mic or
-              timer. The context reaches past the frozen RetainedConversation,
-              so every owner below releases what it holds the moment it hides. */}
-          <SurfaceActiveContext.Provider value={!parked && !retained}>
+          {/* Only an on-screen conversation owns anything live: a resting one is
+              inert, but inert stops no window listener, mic or timer. Its
+              surface's contexts reach past the frozen children, so every owner
+              below releases what it holds the moment it hides. */}
+          <HideableConversation
+            hidden={resting}
+            selectionKey={entry.selectionKey}
+            sessionId={active.kind === 'session' ? active.id : ''}
+          >
             <ConversationReleaseContext.Provider value={releaseGateFor(owner)}>
               <PanePresentationContext.Provider
                 value={presentationFor(owner, entry.preparing === true, entry.visit ?? 0)}
               >
                 <PaneHandOverContext.Provider value={handOverOf(entry)}>
-                  <RetainedConversation retained={retained}>
-                    <EntryOnScreenContext.Provider value={onScreen}>
-                      <PaneKeyContext.Provider value={leaf.id}>
-                        {renderConversation(active, focused && shown, focusPane, leaf.id, warm, !parked && !retained)}
-                      </PaneKeyContext.Provider>
-                    </EntryOnScreenContext.Provider>
-                  </RetainedConversation>
+                  <EntryOnScreenContext.Provider value={onScreen}>
+                    <PaneKeyContext.Provider value={leaf.id}>
+                      {renderConversation(active, focused && shown, focusPane, leaf.id, warm, !resting)}
+                    </PaneKeyContext.Provider>
+                  </EntryOnScreenContext.Provider>
                 </PaneHandOverContext.Provider>
                 <UnansweredPresentation />
               </PanePresentationContext.Provider>
             </ConversationReleaseContext.Provider>
-          </SurfaceActiveContext.Provider>
+          </HideableConversation>
         </PersistentPanePortal>
       );
     }

@@ -40,7 +40,7 @@ function useAnswerField(hidden: boolean) {
       if (field) field.value = '';
     };
   }, []);
-  useConversationReleaseHold(() => Boolean(ref.current?.value));
+  useConversationReleaseHold(() => !hidden && Boolean(ref.current?.value), true);
   return { ref, clear };
 }
 

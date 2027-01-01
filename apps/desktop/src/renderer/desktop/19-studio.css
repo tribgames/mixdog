@@ -2964,6 +2964,8 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
   min-height: 0;
 }
 .studio-detail-film {
+  /* A thumb's edge, read by the room the undrawn thumbs take too (studio-film-window.ts, with the gaps). */
+  --studio-film-thumb: 52px;
   /* The thumbs' offsets are measured from the strip, which centres the open one. */
   position: relative;
   display: flex;
@@ -2988,8 +2990,8 @@ html[data-mixdog-skin] .desktop-boot-cover > .desktop-loading-surface {
 }
 .studio-detail-film-thumb {
   flex: none;
-  width: 52px;
-  height: 52px;
+  width: var(--studio-film-thumb);
+  height: var(--studio-film-thumb);
   padding: 0;
   overflow: hidden;
   border: 0;
@@ -3550,11 +3552,8 @@ span.studio-detail-edit-engine {
     min-width: 0;
   }
   .studio-detail-film {
+    --studio-film-thumb: 44px;
     padding: 2px 8px 8px;
-  }
-  .studio-detail-film-thumb {
-    width: 44px;
-    height: 44px;
   }
   /* The sheet keeps a video's reworks to one row of chips sharing its width, so the stage keeps its
      share; a long name wraps inside its chip, and what bounds their spend sits under them. */

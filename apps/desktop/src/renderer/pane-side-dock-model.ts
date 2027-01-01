@@ -6,6 +6,7 @@ import {
   keepSideFileTabs,
   planSideFileOpen,
   sameSideFiles,
+  sideFileEditors,
   sideFileKey,
   type PaneSideDockFile,
   type SideFileOpenOptions,
@@ -708,22 +709,21 @@ export function reconcilePaneDockOwners(
   return next;
 }
 
-/** The unsaved side files no tab leads to any more once the panes hold the
+/** The side files with an editor that no tab leads to any more once the panes hold the
  *  tabs `next` names (paneDockOwners) and the owners `closed` are gone: all in
  *  a pane that goes, else those of `closed` and, with the last tab that has no
  *  conversation, of none. A session another only took the place of keeps its
  *  own, and what another pane takes over follows its tab. */
-export function unsavedWithoutPlace(
+export function sideFilesWithoutPlace(
   docks: Readonly<Record<string, PaneSideDockEntry>>,
   next: Readonly<Record<string, readonly string[]>>,
-  closed: readonly string[],
-  isDirty: (fileKey: string) => boolean
-): PaneSideDockFile[] {
+  closed: readonly string[]
+): Array<PaneSideDockFile & { key: string; leafId: string; owner: string }> {
   return Object.entries(docks).flatMap(([leafId, entry]) =>
     dockParts(entry).flatMap(([owner, part]) => {
       const stays = next[leafId] && (next[leafId].includes(owner) || (owner !== '' && !closed.includes(owner)));
       if (stays || paneDockHandoverTarget(docks, next, owner, leafId)) return [];
-      return (part.files ?? []).filter((file) => isDirty(sideFileKey(file)));
+      return sideFileEditors(part.files).map((file) => ({ ...file, leafId, owner }));
     })
   );
 }

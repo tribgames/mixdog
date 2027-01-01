@@ -155,6 +155,7 @@ export function renderSessionSideView(
         <SessionPanelSlot
           panelKey={`visualize:${pane.sessionId}`}
           leafId={pane.leafId}
+          active={active}
           kept={() => panelWindow('visualize', pane.sessionId) === null}
           onFocusPane={() => focusPane(pane.leafId)}
         >

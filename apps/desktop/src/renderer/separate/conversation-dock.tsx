@@ -158,7 +158,8 @@ export default function ConversationDock({
   });
 
   const { dirtyFileKeys, editorSaveHandles, handleFileDirty, registerEditorSaveHandle } = useDirtyFiles();
-  const unsaved = useUnsavedQuestion({ editorSaveHandles, handleFileDirty });
+  const unsaved = useUnsavedQuestion({ dirtyFileKeys, editorSaveHandles, handleFileDirty });
+  const { askEdits } = unsaved;
   const { sideFileGuardRef, openFileTab } = useSideFileGuardOpeners(noop);
   const sideFileGuard = bindAppFrameSideFileGuard({
     sideFileGuardRef,
@@ -166,11 +167,12 @@ export default function ConversationDock({
     paneWorkspace,
     dirtyFileKeys,
     handleFileDirty,
+    askEdits,
     confirmSideFileExit: unsaved.confirmSideFileExit,
     openFileTabRaw: noop,
     singleTabLeaf: () => leaf.id,
   });
-  const entrySync = { paneWorkspace, paneSideDocks, dirtyFileKeys, registerWorkspaceSelection: noop };
+  const entrySync = { paneWorkspace, paneSideDocks, askEdits, registerWorkspaceSelection: noop };
   const renameProjectEntry = useProjectEntryRename(entrySync);
   const moveProjectEntry = useProjectEntryMove(entrySync);
 

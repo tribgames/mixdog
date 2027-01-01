@@ -4,8 +4,7 @@ import type { DesktopAgentPoolRow } from '../shared/contract';
 import type { DesktopShellJobsState } from '../shared/contract-session';
 import { sessionAttention, type SessionAttention } from '../shared/session-attention';
 import { agentPoolStore, startAgentPool } from './agent-activity-model';
-import { withoutDismissedAgentRows } from './agent-dismiss';
-import { dismissedJobsRevision, subscribeDismissedJobs } from './background-jobs-dismissed-store';
+import { subscribeVisibleAgentPool, visibleAgentPool } from './agent-dismiss';
 import { browserApprovalSessionIds, subscribeBrowserApprovalSessions } from './browser-approval-marks';
 import {
   catalogApprovalSessionIds,
@@ -146,16 +145,14 @@ interface AttentionSelection {
   catalogQuestions: ReadonlySet<string>;
   liveSessions: ReadonlySet<string>;
   commandPrompts: ReadonlySet<string>;
-  dismissedRevision: number;
   index: SessionAttentionIndex;
 }
 const selections = new WeakMap<AttentionPoolStore, AttentionSelection>();
 
 /** The index for the store's current inputs, as the SAME object while its
- *  sets are unchanged: a pool frame (each reconcile, each running agent's
- *  progress) re-renders a subscriber only when an attention mark changes. */
+ *  sets are unchanged: a change of the agents shown re-renders a subscriber only when an attention mark changes. */
 function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentionIndex {
-  const rows = store.getSnapshot();
+  const rows = visibleAgentPool(store.getView());
   const approvals = defaultSessionLaneStore.approvalSessionIds();
   const questions = defaultSessionLaneStore.questionSessionIds();
   const browserApprovals = browserApprovalSessionIds();
@@ -163,7 +160,6 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
   const catalogQuestions = catalogQuestionSessionIds();
   const liveSessions = defaultSessionLaneStore.liveSessionIds();
   const commandPrompts = shellPromptSessionIds();
-  const dismissedRevision = dismissedJobsRevision();
   const cached = selections.get(store);
   if (
     cached &&
@@ -174,13 +170,12 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
     cached.catalogApprovals === catalogApprovals &&
     cached.catalogQuestions === catalogQuestions &&
     cached.liveSessions === liveSessions &&
-    cached.commandPrompts === commandPrompts &&
-    cached.dismissedRevision === dismissedRevision
+    cached.commandPrompts === commandPrompts
   ) {
     return cached.index;
   }
   const next = sessionAttentionIndex(
-    withoutDismissedAgentRows(rows),
+    rows,
     effectiveApprovalSessionIds(approvals, catalogApprovals, liveSessions),
     browserApprovals,
     // A lane's question kind counts only while that lane is live: a left
@@ -211,7 +206,6 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
     catalogQuestions,
     liveSessions,
     commandPrompts,
-    dismissedRevision,
     index,
   });
   return index;
@@ -223,12 +217,11 @@ function useAttentionSelection<T>(pick: (index: SessionAttentionIndex) => T): T 
   const subscribe = useCallback(
     (listener: () => void) => {
       const releases = [
-        poolStore.subscribe(listener),
+        subscribeVisibleAgentPool(poolStore, listener),
         defaultSessionLaneStore.subscribeApprovals(listener),
         subscribeBrowserApprovalSessions(listener),
         subscribeCatalogApprovalSessions(listener),
         subscribeShellPrompts(listener),
-        subscribeDismissedJobs(listener),
       ];
       return () => {
         for (const release of releases) release();

@@ -2,6 +2,7 @@ import {
   createContext,
   type ReactNode,
   type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -9,10 +10,12 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { moveInPage } from './move-in-page';
 import { PersistentPanePortal } from './PaneSurfaceGate';
 import { PaneDockExpandContext } from './pane-dock-chrome';
 import { DownloadSessionContext } from './project-file-download';
 import { DockOpenContext, SurfaceActiveContext } from './surface-activity';
+import { useInFront } from './unseen';
 import { EntryOnScreenContext } from './use-session-entry-trace';
 
 /**
@@ -26,13 +29,18 @@ import { EntryOnScreenContext } from './use-session-entry-trace';
 type Registration = {
   slotId: string;
   node: ReactNode;
+  /** What is drawn in it is the one its panel shows. */
+  active: boolean;
+  /** And nothing hides that panel. */
+  inFront: boolean;
   /** What the slot's own place says to what is drawn in it. */
   place: SlotPlace;
   onFocusPane?: () => void;
   /** Overrides the host's own rule (SideFileEditorPortals). */
   kept?: () => boolean;
   slot: object;
-  /** Set once no slot holds it: kept, unseen, until it lets go of itself or is no longer `kept`. */
+  /** No slot holds it: kept until it lets go of itself or is no longer `kept`. */
+  parked: boolean;
   letGo?: () => void;
 };
 
@@ -60,7 +68,8 @@ function subscribe(listener: () => void): () => void {
 
 const readSnapshot = () => snapshot;
 
-/** While no slot shows it: lets go of the whole surface, for one that has nothing left to keep. Null in a slot. */
+/** While nobody can see it: lets go of the whole surface, for one that has nothing left to keep. Null in front, and for a
+ *  session panel in any slot. */
 export const ParkedSurfaceContext = createContext<(() => void) | null>(null);
 
 /** Takes what stands in a slot that goes away to a place of its own, at the size it has: a frame taken out of the document,
@@ -81,19 +90,35 @@ function parkSurfaces(slot: HTMLElement): void {
     // Out of a hidden slot it has no size: laid out at another one it would lose its place.
     place.style.cssText = width && height ? `width:${width}px;height:${height}px` : 'display:none';
     park.append(place);
-    const mover = place as HTMLElement & { moveBefore?(node: Node, child: Node | null): void };
-    if (mover.moveBefore && surface.isConnected) mover.moveBefore(surface, null);
-    else place.append(surface);
+    moveInPage(surface, place);
   }
 }
 
-/** Draws `node` in whatever slot of `surfaceKey` is mounted, and keeps it once none is. */
+/** Whether `next` is out of sight, where `last` already was. */
+function stillHidden(last: Registration, next: Registration): boolean {
+  return (
+    !next.inFront &&
+    !last.inFront &&
+    last.slot === next.slot &&
+    last.slotId === next.slotId &&
+    last.active === next.active &&
+    last.place.active === next.place.active &&
+    last.place.onScreen === next.place.onScreen &&
+    last.place.dockOpen === next.place.dockOpen
+  );
+}
+
+/** Draws `node` in whatever slot of `surfaceKey` is mounted, and keeps it once none is. Off screen it stays as it was last
+ *  drawn: every draw of its pane would otherwise draw it again. It takes the current as it is shown. `onlySeen`: it may let
+ *  go of itself whenever it is out of sight, and is not there until it is (again) shown. */
 function useSurfaceSlot(
   surfaceKey: string,
   slot: RefObject<HTMLElement | null>,
-  registration: Pick<Registration, 'slotId' | 'node' | 'onFocusPane' | 'kept'>
+  registration: Pick<Registration, 'slotId' | 'node' | 'active' | 'onFocusPane' | 'kept'>,
+  onlySeen = false
 ): void {
   const [owner] = useState(() => ({}));
+  const inFront = useInFront(registration.active);
   const place: SlotPlace = {
     downloadSession: useContext(DownloadSessionContext),
     active: useContext(SurfaceActiveContext),
@@ -101,8 +126,24 @@ function useSurfaceSlot(
     dockOpen: useContext(DockOpenContext),
     dockExpand: useContext(PaneDockExpandContext),
   };
+  const letGo = useCallback(() => {
+    if (registrations.get(surfaceKey)?.slot !== owner) return;
+    registrations.delete(surfaceKey);
+    publish();
+  }, [surfaceKey, owner]);
   useLayoutEffect(() => {
-    registrations.set(surfaceKey, { ...registration, place, slot: owner });
+    const last = registrations.get(surfaceKey);
+    if (!last && onlySeen && !inFront) return;
+    const next: Registration = {
+      ...registration,
+      inFront,
+      place,
+      slot: owner,
+      parked: false,
+      letGo: onlySeen && !inFront ? letGo : undefined,
+    };
+    if (last && stillHidden(last, next)) return;
+    registrations.set(surfaceKey, next);
     publish();
   });
   useLayoutEffect(() => {
@@ -115,16 +156,11 @@ function useSurfaceSlot(
       window.setTimeout(() => {
         const last = registrations.get(surfaceKey);
         if (last?.slot !== owner) return;
-        const letGo = () => {
-          if (registrations.get(surfaceKey)?.slot !== owner) return;
-          registrations.delete(surfaceKey);
-          publish();
-        };
-        registrations.set(surfaceKey, { ...last, letGo });
+        registrations.set(surfaceKey, { ...last, parked: true, letGo });
         publish();
       }, 0);
     };
-  }, [surfaceKey, owner, slot]);
+  }, [surfaceKey, owner, slot, letGo]);
 }
 
 /** The pane's place for one file's editor (`editorKey`: the file's key). */
@@ -132,18 +168,26 @@ export function SideFileEditorSlot({
   editorKey,
   slotId,
   shown,
+  active,
+  onlySeen,
   onFocusPane,
   children,
 }: {
   editorKey: string;
   slotId: string;
+  /** Its tab is the one in front. */
   shown: boolean;
+  /** So are the files, in an open dock. */
+  active: boolean;
+  /** A preview, which holds nothing of the user's: there from when it is first shown, gone a while after it last was. An
+   *  editor stands as long as its tab does. */
+  onlySeen?: boolean;
   /** Focuses this slot's pane on a click inside the editor (absent while focused). */
   onFocusPane?: () => void;
   children: ReactNode;
 }) {
   const slot = useRef<HTMLDivElement>(null);
-  useSurfaceSlot(editorKey, slot, { slotId, node: children, onFocusPane });
+  useSurfaceSlot(editorKey, slot, { slotId, node: children, active, onFocusPane }, onlySeen);
   return <div ref={slot} id={slotId} className="pane-side-file-tab" hidden={!shown} />;
 }
 
@@ -152,19 +196,21 @@ export function SideFileEditorSlot({
 export function SessionPanelSlot({
   panelKey,
   leafId,
+  active,
   kept,
   onFocusPane,
   children,
 }: {
   panelKey: string;
   leafId: string;
+  active: boolean;
   kept(): boolean;
   onFocusPane(): void;
   children: ReactNode;
 }) {
   const slot = useRef<HTMLDivElement>(null);
   const slotId = `session-panel-slot:${leafId}:${panelKey}`;
-  useSurfaceSlot(panelKey, slot, { slotId, node: children, onFocusPane, kept });
+  useSurfaceSlot(panelKey, slot, { slotId, node: children, active, onFocusPane, kept });
   return <div ref={slot} id={slotId} className="session-panel-slot" />;
 }
 
@@ -175,13 +221,14 @@ export function SessionPanelSlot({
 export function SideFileEditorPortals({ kept }: { kept(editorKey: string): boolean }) {
   const entries = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
   useEffect(() => {
-    for (const [key, { letGo, kept: own }] of [...registrations]) if (letGo && !(own ? own() : kept(key))) letGo();
+    for (const [key, { parked, letGo, kept: own }] of [...registrations])
+      if (parked && !(own ? own() : kept(key))) letGo?.();
   });
-  return entries.map(([key, { slotId, node, place, onFocusPane, letGo }]) => (
+  return entries.map(([key, { slotId, node, place, onFocusPane, parked, letGo }]) => (
     <PersistentPanePortal
       key={key}
       targetId={slotId}
-      parked={letGo !== undefined}
+      parked={parked}
       className="side-file-persistent-surface"
       onPointerDownCapture={
         onFocusPane
@@ -192,7 +239,7 @@ export function SideFileEditorPortals({ kept }: { kept(editorKey: string): boole
       }
     >
       <DownloadSessionContext.Provider value={place.downloadSession}>
-        <SurfaceActiveContext.Provider value={place.active && !letGo}>
+        <SurfaceActiveContext.Provider value={place.active && !parked}>
           <EntryOnScreenContext.Provider value={place.onScreen}>
             <DockOpenContext.Provider value={place.dockOpen}>
               <PaneDockExpandContext.Provider value={place.dockExpand}>

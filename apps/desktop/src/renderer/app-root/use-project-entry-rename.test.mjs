@@ -15,6 +15,7 @@ installTestDom(null, {
 const { useProjectEntryMove, useProjectEntryRename } = await import('./use-project-entry-rename.ts');
 const { navigationKey } = await import('../text-format.ts');
 const { sideFileDirtyKey, sideFileKey } = await import('../side-file-tabs.ts');
+const { useUnsavedQuestion } = await import('../use-unsaved-question.ts');
 const { withPaneDockFilesRetargeted } = await import('../pane-side-dock-model.ts');
 
 const project = 'C:\\work\\demo';
@@ -37,14 +38,16 @@ async function mountRename(t, { leaves, docks = {}, dirty = [], dirtySide = [] }
   let rename = null;
   let move = null;
   const dirtyKeys = new Set([...dirty.map(navigationKey), ...dirtySide.map(sideFileDirtyKey)]);
+  const editorSaveHandles = { current: new Map() };
   function Harness() {
+    const { askEdits } = useUnsavedQuestion({ dirtyFileKeys: dirtyKeys, editorSaveHandles, handleFileDirty() {} });
     const options = {
       paneWorkspace: {
         leaves,
         promoteInLeaf: (leafId, selection, replaceKey) => promoted.push([leafId, selection.rel, replaceKey]),
       },
       paneSideDocks: { docks, retargetFiles: (retarget) => retargets.push(retarget) },
-      dirtyFileKeys: dirtyKeys,
+      askEdits,
       registerWorkspaceSelection: (selection, title, replaceKey) => registered.push([selection.rel, title, replaceKey]),
     };
     rename = useProjectEntryRename(options);
@@ -131,6 +134,26 @@ test('a path with unsaved edits is refused before anything moves on disk', async
   await assert.rejects(view.rename(project, 'src', 'lib'), /a\.ts/);
   assert.deepEqual(view.renamed, []);
   assert.deepEqual(view.promoted, []);
+});
+
+test('a path with an edit only its backup holds is refused the same, and one whose backup cannot be read says why', async (t) => {
+  const sideFile = { project, rel: 'src/b.ts', nonce: 1, openedAt: 1 };
+  const entry = { open: true, view: null, surface: 'file', diff: null, files: [sideFile] };
+  const view = await mountRename(t, {
+    leaves: [{ id: 'left', tabs: [file('src/a.ts')] }],
+    docks: { left: entry },
+  });
+  let backup = async (_project, rel) => (rel === 'src/b.ts' ? { content: 'edit', expectedContent: '' } : null);
+  window.mixdogDesktop.readEditorBackup = (...args) => backup(...args);
+  await assert.rejects(view.rename(project, 'src', 'lib'), /b\.ts/);
+  backup = async () => {
+    throw new Error('unreadable');
+  };
+  await assert.rejects(view.rename(project, 'src', 'lib'), /unreadable/);
+  assert.deepEqual(view.renamed, []);
+  backup = async () => null;
+  await view.rename(project, 'src', 'lib');
+  assert.equal(view.renamed.length, 1);
 });
 
 test('moving a folder retargets every open pane and side-dock tab inside it, and refuses unsaved edits', async (t) => {

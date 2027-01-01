@@ -15,12 +15,17 @@ const keptChecks = new Set<() => boolean>();
 const typedFields = new Set<TextField>();
 let choosing: HTMLInputElement | undefined;
 let watched: Document | undefined;
+/** What a field, its focus or a file chooser changes without a change of the document. */
+const FIELD_EVENTS = ['input', 'change', 'cancel', 'click', 'pointerdown', 'keydown', 'focusin', 'focusout'];
+const checkFollowers = new Set<() => void>();
 
 /** Counts a part's input as unsent whenever `holds()` answers so; answers the removal. */
 export function holdsUnsentInput(holds: () => boolean): () => void {
   checks.add(holds);
+  for (const follower of checkFollowers) follower();
   return () => {
     checks.delete(holds);
+    for (const follower of checkFollowers) follower();
   };
 }
 
@@ -59,6 +64,37 @@ export function hasUnsentInput(): boolean {
   return holdsInput(true);
 }
 
+/** Calls `ask` `wait` ms after something an answer may rest on has changed, whatever follows until then: the checks
+ *  themselves only answer, but none changes what the page shows without a change of the document. */
+export function followUnsentInput(ask: () => void, wait: number): () => void {
+  let timer = 0;
+  const changed = (): void => {
+    page.disconnect();
+    timer ||= window.setTimeout(() => {
+      timer = 0;
+      follow();
+      ask();
+    }, wait);
+  };
+  const page = new window.MutationObserver(changed);
+  const follow = (): void =>
+    page.observe(document.documentElement, {
+      attributes: true,
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+  follow();
+  checkFollowers.add(changed);
+  for (const type of FIELD_EVENTS) window.addEventListener(type, changed, true);
+  return () => {
+    window.clearTimeout(timer);
+    page.disconnect();
+    checkFollowers.delete(changed);
+    for (const type of FIELD_EVENTS) window.removeEventListener(type, changed, true);
+  };
+}
+
 function holdsInput(keptToo: boolean): boolean {
   if (typeof document === 'undefined') return false;
   // A chooser answers its own field: one that is gone takes no file.
@@ -70,8 +106,13 @@ function holdsInput(keptToo: boolean): boolean {
   for (const holds of checks) if (holds()) return true;
   if (keptToo) for (const holds of keptChecks) if (holds()) return true;
   // Kept-mounted dialogs (model picker, settings) stay in the document hidden.
-  for (const dialog of document.querySelectorAll(DIALOGS)) if (dialog.getClientRects().length > 0) return true;
+  for (const dialog of document.querySelectorAll(DIALOGS)) if (drawn(dialog)) return true;
   return false;
+}
+
+/** `checkVisibility` lays nothing out; an older Safari has only its boxes to tell. */
+function drawn(element: Element): boolean {
+  return element.checkVisibility?.() ?? element.getClientRects().length > 0;
 }
 
 function typedIn({ target }: Event): void {

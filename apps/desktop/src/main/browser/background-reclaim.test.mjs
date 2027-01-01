@@ -7,7 +7,7 @@ import { beginEdit, BrowserGuestStateStore } from './host-state.ts';
 import { BrowserSessionRegistry } from './session-registry.ts';
 import { BACKGROUND_PAGE_IDLE_MS, FINISHED_TURN_PAGE_IDLE_MS } from './tab-policy.ts';
 
-function harness() {
+function harness(host = {}) {
   const sessions = new BrowserSessionRegistry();
   const clock = { now: 1_000 };
   const closed = [];
@@ -22,6 +22,7 @@ function harness() {
       closed.push(`${sessionId}/${name}`);
       sessions.deleteBackgroundPage(sessionId, name, entry);
     },
+    ...host,
   });
   let nextId = 0;
   const add = (sessionId, name, extra = {}) => {
@@ -93,6 +94,28 @@ for (const [label, apply] of Object.entries(exclusions)) {
     assert.deepEqual(h.closed, []);
   });
 }
+
+test('a popup the agent page opened is reclaimed like its other pages, until the user keeps it', () => {
+  const h = harness();
+  h.add('s', 'popup', { kind: 'popup', byAgent: true });
+  h.add('s', 'kept', { kind: 'popup', byAgent: true, keepAlive: true });
+  h.finish('s', 10_000);
+  h.reclaimer.sweep(10_000 + FINISHED_TURN_PAGE_IDLE_MS);
+  assert.deepEqual(h.closed, ['s/popup']);
+});
+test('a popup of the agent in a call or playing is neither reclaimed nor evicted, and idles from when it ends', () => {
+  let ended;
+  const h = harness({ lastActiveAt: (_guest, now) => ended ?? now });
+  h.add('s', 'popup', { kind: 'popup', byAgent: true });
+  const later = 100 + 60 * 60_000;
+  h.reclaimer.sweep(later);
+  assert.deepEqual(h.closed, []);
+  ended = later;
+  h.reclaimer.sweep(later + FINISHED_TURN_PAGE_IDLE_MS - 1);
+  assert.deepEqual(h.closed, []);
+  h.reclaimer.sweep(later + BACKGROUND_PAGE_IDLE_MS);
+  assert.deepEqual(h.closed, ['s/popup']);
+});
 
 test('an agent page handed to the user is neither reclaimed nor evicted until the hand-over ends', () => {
   const state = new BrowserGuestStateStore();

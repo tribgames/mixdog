@@ -48,6 +48,7 @@ export function StudioThumbnail({
   kind,
   eager,
   pending = false,
+  seen = false,
   width = 0,
   sharp: sharpPicture,
   onLoad,
@@ -58,6 +59,8 @@ export function StudioThumbnail({
   kind: MediaKind;
   eager: boolean;
   pending?: boolean;
+  /** It was shown before its tile went out of reach: it comes back without the spinner and the fade. */
+  seen?: boolean;
   /** The width the tile is drawn at. */
   width?: number;
   /** The same picture in a larger size, where a tile may outgrow its thumbnail. */
@@ -83,7 +86,7 @@ export function StudioThumbnail({
     }, THUMB_STALL_MS);
     return () => window.clearTimeout(timer);
   }, [src]);
-  const ready = Boolean(src && loadedSource === src);
+  const ready = Boolean(src && (loadedSource === src || seen));
   const failed = Boolean(src && failedSource === src);
   const sharp = useSharpPicture(ready ? image : null, width, sharpPicture);
   if (!src && pending) {

@@ -210,10 +210,10 @@ export function useStudioDetailView(
   };
 }
 
-/** The gallery grid's measured width, and whether its tiles may animate yet:
+/** The gallery grid's width, whether it is measured (it has a box), and whether its tiles may animate yet:
  *  the entry frame paints at settled geometry, without motion. */
 export function useStudioGridMotion(active: boolean, gridRef: RefObject<HTMLDivElement | null>) {
-  const [gridWidth, setGridWidth] = useState(STUDIO_GRID_MAX_WIDTH);
+  const [measuredWidth, setMeasuredWidth] = useState(0);
   const gridMotionFrame = useRef<number | null>(null);
   const [gridMotionReady, setGridMotionReady] = useState(false);
   useEffect(
@@ -226,6 +226,6 @@ export function useStudioGridMotion(active: boolean, gridRef: RefObject<HTMLDivE
   useLayoutEffect(() => {
     if (!active) setGridMotionReady(false);
   }, [active]);
-  useStudioGridWidth(active, gridRef, gridMotionFrame, setGridMotionReady, setGridWidth);
-  return { gridWidth, gridMotionReady };
+  useStudioGridWidth(active, gridRef, gridMotionFrame, setGridMotionReady, setMeasuredWidth);
+  return { gridWidth: measuredWidth || STUDIO_GRID_MAX_WIDTH, gridMeasured: measuredWidth > 0, gridMotionReady };
 }

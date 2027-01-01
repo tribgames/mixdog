@@ -41,7 +41,7 @@ export function workspaceTabContextMenu({
   sheet: boolean;
   /** Closes the menu, handing focus back to its tab. */
   close(): void;
-  onCloseTab(tab: WorkspaceTab): void;
+  onCloseTab(...tabs: WorkspaceTab[]): void;
   onPinTab?(tab: WorkspaceTab): void;
   /** A draft or session tab's in-place rename. */
   tabRename?(tab: WorkspaceTab): TabRename | null;
@@ -68,16 +68,12 @@ export function workspaceTabContextMenu({
     {
       label: t('Close Others'),
       disabled: !others.length,
-      run: () => {
-        for (const row of others) onCloseTab(row);
-      },
+      run: () => onCloseTab(...others),
     },
     {
       label: t('Close to the Right'),
       disabled: !toRight.length,
-      run: () => {
-        for (const row of toRight) onCloseTab(row);
-      },
+      run: () => onCloseTab(...toRight),
     },
     ...(onPinTab && menuTab.preview ? [{ label: t('Keep Open'), run: () => onPinTab(menuTab) }] : []),
     ...(rename ? [{ label: t('Rename'), run: () => rename.start(menuTab) }] : []),

@@ -54,6 +54,8 @@ export function useStudioThumbnailState() {
     ratios,
     reset,
     retain,
+    /** Whether a work's thumbnail has been shown before: a tile drawn again needs no spinner. */
+    wasLoaded: (assetId: string) => Boolean(loadedThumbsRef.current[assetId]),
     /** A tile's thumbnail decoded: its frame ratio is now known. */
     onLoad(asset: MediaAsset) {
       loadedThumbsRef.current[asset.id] = true;

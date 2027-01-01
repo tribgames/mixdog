@@ -300,7 +300,11 @@ const calls: Record<string, NodeCall> = {
   ghPrCreate: operation('ghPrCreate', ([cwd, input], os) => [requiredRepositoryCwd(cwd, os), input]),
   ghPrView: operation('ghPrView', ([cwd, number], os) => [requiredRepositoryCwd(cwd, os), number]),
   ghPrCheckout: operation('ghPrCheckout', ([cwd, number], os) => [requiredRepositoryCwd(cwd, os), number]),
-  ghPrMerge: operation('ghPrMerge', ([cwd, number, method], os) => [requiredRepositoryCwd(cwd, os), number, method]),
+  ghPrMerge: operation('ghPrMerge', ([cwd, number, method, expectedHead], os) => {
+    const dir = requiredRepositoryCwd(cwd, os);
+    const head = optionalGitCommitHash(expectedHead);
+    return head === undefined ? [dir, number, method] : [dir, number, method, head];
+  }),
   ghPrDiff: operation('ghPrDiff', ([cwd, number], os) => [requiredRepositoryCwd(cwd, os), number]),
 };
 

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type UIEvent, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { EditorMarkdownPreview } from './EditorTextViews';
 import { EditorOutline, useMarkdownOutline } from './editor-markdown-outline';
 import { startEditorDiskWatch } from './editor-disk-watch';
@@ -10,17 +10,22 @@ import { isRemoteHostRenderer } from './remote-ui-projection';
 import { explorerAbsolutePath } from './explorer-tree-model';
 import { copyTextToClipboard } from './text-format';
 import { emptyStateHost } from './empty-state-host';
+import { ParkedSurfaceContext } from './side-file-editor-portals';
+import { UNSEEN_VIEWER_MS, useInFront, useUnseenRelease, useWindowSeen } from './unseen';
 
 export default function EditorSideMarkdownPreview({
   projectPath,
   relPath,
   accessToken,
+  active,
   onSideChrome,
   onOpenFile,
 }: {
   projectPath: string;
   relPath: string;
   accessToken?: string;
+  /** Its tab is the one in front, in an open dock. */
+  active: boolean;
   onSideChrome(chrome: SideFileChrome | null): void;
   onOpenFile?(project: string, rel: string, line?: number): void;
 }) {
@@ -30,8 +35,25 @@ export default function EditorSideMarkdownPreview({
   const [tocOpen, setTocOpen] = useState(false);
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const { headings, activeId } = useMarkdownOutline(surfaceRef, tocOpen, true);
+  const inFront = useInFront(active);
+  const letGo = useContext(ParkedSurfaceContext);
+  // Noted as it scrolls: hidden it reads 0.
+  const scrolled = useRef(false);
+  const noteScroll = ({ target }: UIEvent<HTMLDivElement>) => {
+    if (target === surfaceRef.current?.firstElementChild) scrolled.current = (target as Element).scrollTop > 0;
+  };
+  // Opened again it starts at its top with no outline: one that stands elsewhere is kept.
+  useUnseenRelease({
+    seen: (useWindowSeen() && inFront) || !letGo || tocOpen,
+    after: UNSEEN_VIEWER_MS,
+    held: () => scrolled.current,
+    once: true,
+    release: () => letGo?.(),
+  });
 
-  useEffect(() => {
+  // Out of sight it follows nothing and keeps what it shows; in front again it has the present text before it is painted.
+  useLayoutEffect(() => {
+    if (!inFront) return undefined;
     const uri = monaco.Uri.parse(abs);
     let content: { dispose(): void } | null = null;
     let disposal: { dispose(): void } | null = null;
@@ -125,7 +147,7 @@ export default function EditorSideMarkdownPreview({
       stopWatch?.();
       created.dispose();
     };
-  }, [abs, projectPath, relPath, accessToken]);
+  }, [inFront, abs, projectPath, relPath, accessToken]);
 
   useEffect(() => {
     onSideChrome({
@@ -146,7 +168,7 @@ export default function EditorSideMarkdownPreview({
     <div className="editor-pane">
       <div className="editor-pane-body">
         <div className="editor-md-layout">
-          <div className="editor-md-surface" ref={surfaceRef}>
+          <div className="editor-md-surface" ref={surfaceRef} onScrollCapture={noteScroll}>
             {error ? (
               <div
                 className="editor-pane-notice mx-empty-state"

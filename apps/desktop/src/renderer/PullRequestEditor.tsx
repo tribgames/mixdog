@@ -36,11 +36,8 @@ export function PullRequestEditor({
   mode: PullRequestViewMode;
   active?: boolean;
 }) {
-  const { detail, detailError, diffs, currentBranch, openFile, setOpenFile, busy, run, reload } = usePullRequestDetail(
-    projectPath,
-    number,
-    active
-  );
+  const { detail, detailError, diffs, target, currentBranch, openFile, setOpenFile, busy, run, reload } =
+    usePullRequestDetail(projectPath, number, active);
   const api = window.mixdogDesktop;
   const ids = useId();
   const [detailTab, setDetailTab] = useState<PullRequestDetailTab>(mode === 'changes' ? 'files' : 'conversation');
@@ -115,14 +112,16 @@ export function PullRequestEditor({
                     size="sm"
                     icon={<GitMerge size={14} aria-hidden="true" />}
                     busy={busy === 'merge'}
-                    disabled={Boolean(busy)}
+                    disabled={Boolean(busy) || !target}
                     onClick={() => {
                       const action = mergeActionLabel(mergeMethod);
                       void confirmAction(t('{{action}} pull request #{{number}}?', { action, number: detail.number }), {
                         confirmLabel: action,
                       }).then((approved) => {
                         if (approved)
-                          return run('merge', () => api?.ghPrMerge?.(projectPath, detail.number, mergeMethod));
+                          return run('merge', () =>
+                            api?.ghPrMerge?.(projectPath, detail.number, mergeMethod, target?.sha)
+                          );
                       });
                     }}
                   >
@@ -185,7 +184,7 @@ export function PullRequestEditor({
         onChange={setDetailTab}
       />
       <div className="workspace-pr-editor-scroll">
-        {detailError && <ErrorNotice error={detailError} onRetry={() => reload()} alone={!detail} />}
+        {detailError && <ErrorNotice error={detailError} onRetry={reload} alone={!detail} />}
         {!detail && !detailError && (
           <p className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
             <ProgressSpinner size={14} aria-hidden="true" /> {t('Loading pull request…')}
@@ -199,8 +198,8 @@ export function PullRequestEditor({
                 detail={detail}
                 projectPath={projectPath}
                 number={number}
-                active={active}
-                onSubmitted={reload}
+                target={target}
+                reload={reload}
               />
             )}
             {detailTab === 'checks' && <PullRequestChecksPanel panel={tabPanel(ids, 'checks')} detail={detail} />}
@@ -209,6 +208,7 @@ export function PullRequestEditor({
                 panel={tabPanel(ids, 'files')}
                 detail={detail}
                 diffs={diffs}
+                reading={!diffs && !detailError}
                 openFile={openFile}
                 onOpenFile={setOpenFile}
               />

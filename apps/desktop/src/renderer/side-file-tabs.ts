@@ -45,6 +45,10 @@ export function sideFileDirtyKey(target: SideFileRef): string {
   return sideFileTabDirtyKey(sideFileKey(target));
 }
 
+/** Those of `files` with an editor, by its key. */
+export const sideFileEditors = (files: readonly PaneSideDockFile[] = []) =>
+  files.filter((file) => !file.sidePreview).map((file) => ({ ...file, key: sideFileDirtyKey(file) }));
+
 export interface SideFileTabs {
   files: readonly PaneSideDockFile[];
   /** Key of the active tab. */

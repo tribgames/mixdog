@@ -982,7 +982,13 @@ export interface DesktopApi {
   ghPrCreate?(cwd: string, input: DesktopPullRequestCreateInput): Promise<DesktopPullRequestEntry>;
   ghPrView?(cwd: string, number: number): Promise<DesktopPullRequestDetail>;
   ghPrCheckout?(cwd: string, number: number): Promise<string>;
-  ghPrMerge?(cwd: string, number: number, method: 'merge' | 'squash' | 'rebase'): Promise<string>;
+  /** GitHub refuses it when the pull request's head is no longer `expectedHead`. */
+  ghPrMerge?(
+    cwd: string,
+    number: number,
+    method: 'merge' | 'squash' | 'rebase',
+    expectedHead?: string
+  ): Promise<string>;
   ghPrDiff?(cwd: string, number: number): Promise<string>;
   gitPush?(cwd: string): Promise<string>;
   gitFetch?(cwd: string): Promise<string>;

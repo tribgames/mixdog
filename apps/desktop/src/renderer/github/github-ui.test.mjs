@@ -134,8 +134,8 @@ test('PR approval submits the displayed repository and commit, then refreshes on
     React.createElement(GithubReviewForm, {
       projectPath: props.projectPath,
       number: 12,
-      active: true,
-      onSubmitted: () => {
+      target: { repo: 'owner/demo', hostname: 'github.com', sha },
+      reload: () => {
         refreshed++;
       },
     })

@@ -286,6 +286,29 @@ test('a held message whose delivery was not confirmed says so; one without the f
   assert.doesNotMatch(row, /Delivery not confirmed/);
 });
 
+test('a waiting routine is named, never shown as its header or offered for editing, by a core old or new', async (t) => {
+  const header = '[Routine trigger] Your schedule "nightly" fired.';
+  const { document, render, rows } = mountTray(t);
+  const routineTrigger = { kind: 'schedule', name: 'nightly' };
+  await render(steerPromptItems([{ id: 'r1', text: 'Check the build', priority: 'now', routineTrigger }], []));
+  assert.deepEqual(rows(), [{ id: 'r1', text: 'nightly', buttons: ['Send now', 'Cancel message'] }]);
+  assert.equal(document.querySelector('[data-queue-id="r1"] button').disabled, true, 'already moved up');
+  const old = steerPromptItems([{ id: 'r2', text: `${header}\n\nCheck the build`, priority: 'later' }], []);
+  await render(old);
+  assert.deepEqual(rows(), [{ id: 'r2', text: 'Check the build', buttons: ['Send now', 'Cancel message'] }]);
+  // Whatever the app's item is, its `typed: false` takes Edit away.
+  await render(steerPromptItems([{ id: 'r3', text: 'A note', priority: 'later', typed: false }], []));
+  assert.deepEqual(rows(), [{ id: 'r3', text: 'A note', buttons: ['Send now', 'Cancel message'] }]);
+
+  const { view, flush } = await mountSteer(t, {
+    steerItems: old,
+    capability: () => ({ count: 1, ids: ['r2'], text: `${header}\n\nCheck the build` }),
+  });
+  await act(async () => view.steer.context.actions.cancel('r2'));
+  await flush();
+  assert.deepEqual([view.taken, view.restored], [['r2'], []], 'cancelled, not put into the editor');
+});
+
 const settleQueue = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
 /** A pane whose session runs a turn. */

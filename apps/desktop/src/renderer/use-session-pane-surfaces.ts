@@ -202,7 +202,7 @@ function useAgentSessionPanels(tabSessionIds: readonly string[]) {
     startAgentPool(poolStore);
     const reconcile = () => reconcileAgentSessionPanels(poolStore.getView());
     reconcile();
-    return poolStore.subscribe(reconcile);
+    return poolStore.subscribeView(reconcile);
   }, [hasAgentSessionPanels, reconcileAgentSessionPanels]);
   useEffect(() => {
     const kept = new Set([...agentSessionPanels.values()].map((target) => target.sessionId));

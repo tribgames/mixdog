@@ -47,6 +47,7 @@ import {
   pointerMenuPoint,
   type ScmContextMenuState,
 } from './ScmContextMenu';
+import { useReadWhileShown } from './surface-activity';
 import { ToolComputerReadinessCard } from './transcript-computer-card';
 import { usePersistedThumbnail } from './persisted-thumbnail';
 import { rememberVisualizeTabTitles, visualizeCallTabTitle } from './visualize-card-model';
@@ -1691,7 +1692,8 @@ function ToolActivityItemRow({
     rendered && presentation.hasDetails ? resolveToolActivityPreviewState(presentation, previewing) : null;
   // Heard only while the row shows it: a closed row does not draw again for each line.
   const { get, subscribe } = (resolvedPreview && !item.liveOutput && liveOutput) || NO_OUTPUT;
-  const heardOutput = useSyncExternalStore(subscribe, get, get);
+  const readOutput = useReadWhileShown(get, String(item.id ?? ''));
+  const heardOutput = useSyncExternalStore(subscribe, readOutput, readOutput);
   const liveTail = presentation.pending && presentation.command ? liveTailLines(item.liveOutput || heardOutput, 5) : '';
   const terminalRun = useMemo(() => desktopToolActivityTerminalRuns([item], scope)[0], [item, scope]);
   // What the body shows: a preview lifted or put back, a running command's tail changing (a line more, or one growing

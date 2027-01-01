@@ -18,6 +18,7 @@ import { carriedFold, noteCarried } from './list-carry';
 import { rowsHeldFrom, streamPositionReached } from '../../../../packages/protocol-client/src/index.ts';
 import { registerIdleReclaim } from './idle-reclaim';
 import { readEffortAuto } from './route-auto-effort';
+import { useReadWhileShown } from './surface-activity';
 import { sessionHasTab } from './transcript-list-reader-place';
 
 type SessionLaneSource = (listener: (update: DesktopSessionStateUpdate) => void) => () => void;
@@ -1226,6 +1227,21 @@ export function useSessionLaneStreamPosition(
 
 type SessionLaneToken = { ref: WeakRef<Snapshot> };
 
+/** What `read` answers of a lane, heard while `enabled`. Behind another surface it stands still once the lane is loaded
+ *  (`useReadWhileShown`): the lane is caught up with in the commit that shows it again. */
+function useLaneRead<T>(read: () => T, sessionId: string, store: SessionLaneStore, enabled: boolean): T {
+  const subscribe = useCallback(
+    (listener: () => void) => (enabled && sessionId ? store.subscribe(sessionId, listener) : () => {}),
+    [enabled, sessionId, store]
+  );
+  const loaded = useCallback(
+    () => enabled && sessionId !== '' && store.get(sessionId) !== null,
+    [enabled, sessionId, store]
+  );
+  const readShown = useReadWhileShown(read, sessionId, loaded);
+  return useSyncExternalStore(subscribe, readShown, readShown);
+}
+
 /** Selects a derived slice or scalar from a session lane so readers never retain
  *  obsolete full Snapshots across equal updates or while disabled. */
 export function useSessionLaneSelector<T>(
@@ -1236,10 +1252,6 @@ export function useSessionLaneSelector<T>(
   enabled = true
 ): T {
   const cached = useRef<{ sessionId: string; store: SessionLaneStore; value: T } | null>(null);
-  const subscribe = useCallback(
-    (listener: () => void) => (enabled && sessionId ? store.subscribe(sessionId, listener) : () => {}),
-    [enabled, sessionId, store]
-  );
   const read = useCallback(() => {
     if (cached.current && (cached.current.sessionId !== sessionId || cached.current.store !== store)) {
       cached.current = null;
@@ -1258,7 +1270,7 @@ export function useSessionLaneSelector<T>(
     cached.current = { sessionId, store, value: next };
     return next;
   }, [enabled, isEqual, selector, sessionId, store]);
-  return useSyncExternalStore(subscribe, read, read);
+  return useLaneRead(read, sessionId, store, enabled);
 }
 
 export function useSessionLane(
@@ -1275,10 +1287,6 @@ export function useSessionLane(
     value: Snapshot | null;
     token: SessionLaneToken | null;
   } | null>(null);
-  const subscribe = useCallback(
-    (listener: () => void) => (enabled && sessionId ? store.subscribe(sessionId, listener) : () => {}),
-    [enabled, sessionId, store]
-  );
   const read = useCallback(() => {
     // The cache belongs to one session. A comparator scoped to a few fields
     // would otherwise call another session "equal" and keep returning (and
@@ -1303,5 +1311,5 @@ export function useSessionLane(
     cached.current = { sessionId, store, value: next, token };
     return token;
   }, [enabled, isEqual, sessionId, store]);
-  return useSyncExternalStore(subscribe, read, read)?.ref.deref() ?? null;
+  return useLaneRead(read, sessionId, store, enabled)?.ref.deref() ?? null;
 }

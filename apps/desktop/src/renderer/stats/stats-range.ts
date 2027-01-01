@@ -2,12 +2,14 @@
 // days (its README), so the same days are told the same.
 import type { DayRange } from '../DateRangePicker';
 import {
+  type AddonKind,
   type AddonRow,
   DAY,
   dayStart,
   type EffortFact,
   EFFORTS,
   MOST_ROWS,
+  type ShareRow,
   SPEED_FACTS,
   type SpeedFigures,
   type StatsFigures,
@@ -113,14 +115,25 @@ const byEffort = <T extends { effort: string }, R>(
     return told ? [{ effort, ...told }] : [];
   });
 
-/** Shares as the mean of the days that have any, 100 together, the largest first. */
+/** Shares as the mean of the days that have any, the largest first. A single day keeps its order, which the server made of
+ *  more digits than it tells. */
 function meansOf<T extends { share: number }>(days: OnDays<T>, keyOf: (row: T) => string) {
-  const found = byKey(days, keyOf)
-    .map((one) => ({ ...one, all: steady(sum(one.rows.map(([row]) => row?.share ?? 0))) }))
-    .sort((a, b) => b.all - a.all || (a.key < b.key ? -1 : 1))
-    .slice(0, MOST_ROWS);
-  const all = sum(found.map((one) => one.all)) || 1;
-  return found.map((one, at) => ({ ...one, share: Math.round((one.all / all) * 1000) / 10, rank: at + 1 }));
+  const told = days.filter(({ length }) => length).length;
+  const found = byKey(days, keyOf).map((one) => ({
+    ...one,
+    mean: steady(sum(one.rows.map(([row]) => row?.share ?? 0)) / told),
+  }));
+  if (told > 1) found.sort((a, b) => b.mean - a.mean || (a.key < b.key ? -1 : 1));
+  return found.slice(0, MOST_ROWS).map((one, at) => ({ ...one, share: Math.round(one.mean * 10) / 10, rank: at + 1 }));
+}
+
+/** The mean shares of the models, 100 together over several days. The server's are of all requests of its days, which the files
+ *  do not tell. */
+function modelShares(days: OnDays<ShareRow>) {
+  const found = meansOf(days, modelOf);
+  if (days.filter(({ length }) => length).length < 2) return found;
+  const all = sum(found.map(({ mean }) => mean)) || 1;
+  return found.map((one) => ({ ...one, share: Math.round((one.mean / all) * 1000) / 10 }));
 }
 
 /** The one of most days; of several the latest. */
@@ -133,14 +146,15 @@ function mostOf(values: ReadonlyArray<string | undefined>): string | undefined {
   );
 }
 
-function addonsOf(days: ReadonlyArray<readonly AddonRow[]>): AddonRow[] {
-  const told = days.filter(({ length }) => length);
-  return byKey(told, ({ id }) => id)
-    .map(({ key: id, rows }) => {
-      const mean = (what: 'on' | 'used') => steady(sum(rows.map(([row]) => row?.[what] ?? 0)) / told.length);
-      return { id, on: mean('on'), used: mean('used') };
-    })
-    .sort((a, b) => b.used - a.used || b.on - a.on || (a.id < b.id ? -1 : 1))
+/** The mean of the days that tell of them, those on which nobody had any among them. */
+function addonsOf(days: readonly StatsFigures[], kind: AddonKind): AddonRow[] {
+  const told = days.filter((day) => day[kind].length || day.none.includes(kind)).map((day) => day[kind]);
+  const found = byKey(told, ({ id }) => id).map(({ key: id, rows }) => {
+    const mean = (what: 'on' | 'used') => steady(sum(rows.map(([row]) => row?.[what] ?? 0)) / told.length);
+    return { id, on: mean('on'), used: mean('used') };
+  });
+  if (told.length > 1) found.sort((a, b) => b.used - a.used || b.on - a.on || (a.id < b.id ? -1 : 1));
+  return found
     .slice(0, MOST_ROWS)
     .map(({ id, on, used }, at) => ({ id, on: Math.round(on), used: Math.round(used), rank: at + 1 }));
 }
@@ -176,15 +190,18 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
       daysOf(({ speed, few }) => [...(speed.get(agent) ?? []), ...(few.speed.get(agent) ?? [])]),
       modelOf
     );
+  // Of all subscriptions of a day, not of those of the provider: how many it had goes from day to day.
+  const plans = meansOf(
+    daysOf((day) => day.plans.flatMap(({ provider, tiers }) => tiers.map((tier) => ({ provider, ...tier })))),
+    ({ provider, tier }) => `${provider} ${tier}`
+  );
   return {
     period: days.length,
     from: range.startDay,
     to: range.endDay,
-    // The server sums requests for the shares, mix, plans, add-ons and efforts of its 7 and 30 days. The files of days
-    // tell no request counts, so here they are means over the days and differ from the server's.
     share: byAgent((agent) => {
       const tables = daysOf(({ share }) => share.get(agent));
-      return meansOf(tables, modelOf).map(({ last: { model, maker }, rows, share, rank }) => ({
+      return modelShares(tables).map(({ last: { model, maker }, rows, share, rank }) => ({
         ...{ model, maker, effort: mostOf(rows.map(([row]) => row?.effort)), share, rank },
         // A model nobody used on a day others were used has a share of 0 there.
         course: tables.map(({ length }, at) => (length ? (rows[at]?.[0]?.share ?? 0) : null)),
@@ -214,19 +231,20 @@ export function rangeFigures(days: ReadonlyArray<StatsFigures | null>, range: Da
     plans: meansOf(
       daysOf((day) => day.plans),
       ({ provider }) => provider
-    ).map(({ key: provider, rows, share }) => ({
+    ).map(({ key: provider, share }) => ({
       ...{ provider, share },
-      tiers: meansOf(
-        rows.map(([row]) => row?.tiers ?? []),
-        ({ tier }) => tier
-      ).map((tier) => ({ tier: tier.key, share: tier.share })),
+      tiers: plans
+        .filter((plan) => plan.last.provider === provider)
+        .map(({ last: { tier }, share }) => ({ tier, share })),
     })),
     mix: meansOf(
       daysOf((day) => day.mix),
-      ({ members }) => members.join(' ')
+      // Between equals the place is by the name the server has for five and more.
+      ({ members }) => members.join(' ') || 'many'
     ).map(({ last: { members }, share, rank }) => ({ members, share, rank })),
-    extensions: addonsOf(known.map((day) => day.extensions)),
-    connectors: addonsOf(known.map((day) => day.connectors)),
+    extensions: addonsOf(known, 'extensions'),
+    connectors: addonsOf(known, 'connectors'),
+    none: [],
     value: byKey(
       daysOf((day) => day.value),
       ({ provider, tier }) => `${provider} ${tier}`

@@ -21,6 +21,7 @@ import { approvalQuestions, buildAnswers, type QuestionDraft, questionDraftAnswe
 import type { ComposerIslandFlash } from './ComposerIsland';
 import type { ConversationView } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
+import { useConversationReleaseHold } from './conversation-release';
 import { t } from './i18n';
 import { approvalInstanceKey } from './renderer-logic.mjs';
 import { ShellPromptCard, ShellPromptNotice } from './ShellPromptCard';
@@ -169,7 +170,9 @@ export function useConversationApprovals(
   let answerQuestion: ((reply: string) => Promise<unknown>) | null = null;
   // The pending question card's current drafts, kept by the card and outliving it while its row is out of the list.
   const questionDrafts = useRef<QuestionDraft[]>([]);
-  useUnsentInput(() => questionDrafts.current.some(questionDraftAnswered));
+  const picked = () => questionDrafts.current.some(questionDraftAnswered);
+  useUnsentInput(picked);
+  useConversationReleaseHold(picked, true);
   // A question that ended is no card of this hook's: the session projection shows its call answered (protocol-client
   // `QuestionBook`) from its end until its record lands.
   const pendingApproval = snapshot.toolApproval;
@@ -180,7 +183,7 @@ export function useConversationApprovals(
     questionDrafts.current = takeHandedOver<QuestionDraft[]>(decidedSessionId, `question:${pendingApprovalId}`) ?? [];
   }
   useHandedOver(decidedSessionId, `question:${pendingApprovalId}`, () =>
-    questionDrafts.current.some(questionDraftAnswered) ? questionDrafts.current : undefined
+    picked() ? questionDrafts.current : undefined
   );
   // The approval this device's accepted answer settled and that answer, held
   // only while that same pending instance stays in the snapshot: a render

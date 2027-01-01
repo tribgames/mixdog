@@ -43,10 +43,14 @@ interface AgentPoolStore {
   /** Each listed row's latest turn and plan (withoutEndedRunPlans). */
   runs: Map<string, AgentRun>;
   listeners: Set<() => void>;
+  viewListeners: Set<() => void>;
   getSnapshot(): DesktopAgentPoolRow[] | null;
   getView(): DesktopAgentPoolRow[] | null;
   getListing(): DesktopAgentPoolRow[] | null;
+  /** Hears every publication, progress no surface shows included. */
   subscribe(listener: () => void): () => void;
+  /** Hears only a change of `view`. */
+  subscribeView(listener: () => void): () => void;
 }
 
 const AGENT_POOL_STORES = new WeakMap<object, AgentPoolStore>();
@@ -65,6 +69,7 @@ function createAgentPoolStore(host?: DesktopApi): AgentPoolStore {
     cancellations: createDesktopCancellationLedger(),
     runs: new Map(),
     listeners: new Set(),
+    viewListeners: new Set(),
     getSnapshot: () => store.rows,
     getView: () => store.view,
     getListing: () => store.listing,
@@ -72,6 +77,12 @@ function createAgentPoolStore(host?: DesktopApi): AgentPoolStore {
       store.listeners.add(listener);
       return () => {
         store.listeners.delete(listener);
+      };
+    },
+    subscribeView: (listener) => {
+      store.viewListeners.add(listener);
+      return () => {
+        store.viewListeners.delete(listener);
       };
     },
   };
@@ -87,8 +98,8 @@ export function agentPoolStore(host?: DesktopApi): AgentPoolStore {
   return created;
 }
 
-/** Structural equality of two pool rows (plain JSON from the host). */
-function samePoolValue(left: unknown, right: unknown): boolean {
+/** Structural equality of pool rows and of what is built from them (plain data). */
+export function samePoolValue(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
   if (Array.isArray(left) !== Array.isArray(right)) return false;
@@ -202,7 +213,8 @@ function withoutEndedRunPlans(runs: Map<string, AgentRun>, rows: DesktopAgentPoo
   return shown;
 }
 
-function publishAgentPool(store: AgentPoolStore, rows: DesktopAgentPoolRow[]): void {
+/** `listed`: `rows` are the runtime's current listing, which a listener may already ask for. */
+function publishAgentPool(store: AgentPoolStore, rows: DesktopAgentPoolRow[], listed = true): void {
   // Every snapshot passes the cancellation ledger: the daemon still reports a
   // cancelled session as running until its turn unwinds, and a snapshot that
   // shows it running again after the cancel is a stale report, not new work.
@@ -211,16 +223,14 @@ function publishAgentPool(store: AgentPoolStore, rows: DesktopAgentPoolRow[]): v
     withoutEndedRunPlans(store.runs, keepRunOrigin(store.rows, store.cancellations.apply(rows))),
     samePoolValue
   );
+  if (listed) store.listing = next;
   if (next === store.rows) return;
   store.rows = next;
-  store.view = shareRows(store.view, next, sameShownRow);
+  const view = shareRows(store.view, next, sameShownRow);
+  const viewChanged = view !== store.view;
+  store.view = view;
   for (const listener of store.listeners) listener();
-}
-
-/** Publishes `rows` as the runtime's current listing. */
-function publishAgentListing(store: AgentPoolStore, rows: DesktopAgentPoolRow[]): void {
-  publishAgentPool(store, rows);
-  store.listing = store.rows;
+  if (viewChanged) for (const listener of store.viewListeners) listener();
 }
 
 /** The pool is the core's `agentPool` section (desktop-services.md §9, §15 P6): every change is pushed, so
@@ -230,7 +240,7 @@ export function startAgentPool(store: AgentPoolStore): void {
   store.started = true;
   const sections = sectionStoreFor(store.host);
   if (!sections) {
-    publishAgentPool(store, []);
+    publishAgentPool(store, [], false);
     return;
   }
   const publish = (): void => {
@@ -241,7 +251,7 @@ export function startAgentPool(store: AgentPoolStore): void {
     store.listing = null;
     if (!entry) return;
     if (Array.isArray(entry.value)) {
-      publishAgentListing(store, entry.value as DesktopAgentPoolRow[]);
+      publishAgentPool(store, entry.value as DesktopAgentPoolRow[]);
       return;
     }
     // A pool over the inline limit is a count-only stub: the rows are read through the list request. The rows held
@@ -249,7 +259,7 @@ export function startAgentPool(store: AgentPoolStore): void {
     const at = store.revision;
     void store.host?.listAgentPool?.().then(
       (rows) => {
-        if (store.revision === at && Array.isArray(rows)) publishAgentListing(store, rows);
+        if (store.revision === at && Array.isArray(rows)) publishAgentPool(store, rows);
       },
       () => undefined
     );

@@ -3,10 +3,11 @@
 // of the window's own core connection.
 import type { App, Shell } from 'electron';
 import { createHash } from 'node:crypto';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { attachmentFileExtension } from '../shared/attachment-file-type';
 import { DESKTOP_IPC, type DesktopLocalPathEntry } from '../shared/contract';
+import { createAttachmentFolder } from './attachment-temp';
 import { documentPreviewFormatForPath } from '../shared/file-preview';
 import { requiredRepositoryCwd } from './git-contract.mjs';
 import {
@@ -65,7 +66,7 @@ export function registerSourceControlIpc({
     const temp = typeof app.getPath === 'function' ? app.getPath('temp') : '';
     if (!temp) throw new Error('Unable to open image: no temporary directory.');
     // A fresh private folder: a shared temp folder's fixed name could be pre-created, or hold a link, by another local user.
-    const directory = await mkdtemp(join(temp, 'mixdog-attachments-'));
+    const directory = await createAttachmentFolder(temp);
     const digest = createHash('sha256').update(image.bytes).digest('hex').slice(0, 16);
     const file = join(directory, `${attachmentImageBaseName(name)}-${digest}.${image.extension}`);
     await writeFile(file, image.bytes, { mode: 0o600 });
@@ -93,7 +94,7 @@ export function registerSourceControlIpc({
     const { bytes, baseName, extension } = requiredAttachmentFile(dataUrl, name);
     const temp = typeof app.getPath === 'function' ? app.getPath('temp') : '';
     if (!temp) throw new Error('Unable to stage file: no temporary directory.');
-    viewedFolder ??= mkdtemp(join(temp, 'mixdog-attachments-'));
+    viewedFolder ??= createAttachmentFolder(temp);
     const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
     const file = join(await viewedFolder, `${baseName}-${digest}.${extension}`);
     await writeFile(file, bytes, { mode: 0o600 });

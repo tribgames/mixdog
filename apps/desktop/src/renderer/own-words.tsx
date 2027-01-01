@@ -22,7 +22,7 @@ export function useOwnWords(sessionId: string, id: string, open = true): OwnWord
   const [writing, setWriting] = useState(false);
   const typed = open && text.trim() !== '';
   useHandedOver(sessionId, name, () => (typed ? text : undefined));
-  useConversationReleaseHold(() => typed);
+  useConversationReleaseHold(() => typed, true);
   useUnsentInput(() => typed);
   return { text, typed, set, writing: open && writing, setWriting };
 }

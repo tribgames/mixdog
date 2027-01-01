@@ -47,7 +47,7 @@ interface WorkspaceTabStripProps {
   /** Right-edge controls: status, review, panel. */
   trailing?: React.ReactNode;
   onSelectTab(tab: WorkspaceTab): void;
-  onCloseTab(tab: WorkspaceTab): void;
+  onCloseTab(...tabs: WorkspaceTab[]): void;
   /** Numeric target is the drop index (tab half rule, container = end). */
   onReorderTab(sourceKey: string, target: string | number): void;
   onPinTab?(tab: WorkspaceTab): void;

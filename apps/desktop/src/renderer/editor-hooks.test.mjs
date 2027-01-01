@@ -781,6 +781,54 @@ test('a Rich-held edit keeps the file dirty and refuses every save until it is r
   }
 });
 
+test('a file that was never on screen is saved with the edit of its backup', async () => {
+  const writes = [];
+  const dirty = [];
+  let backups = 1;
+  let handle;
+  window.mixdogDesktop = {
+    readProjectFile: async () => ({ content: 'disk\r\n', mtimeMs: 2, binary: false, tooLarge: false }),
+    readEditorBackup: async () => ({ content: 'edited\r\n', expectedContent: 'disk\r\n', updatedAt: 1 }),
+    writeProjectFile: async (...args) => {
+      writes.push(args.slice(1, 4));
+      return { mtimeMs: 3 };
+    },
+    deleteEditorBackup: async () => {
+      backups -= 1;
+    },
+  };
+  function Harness() {
+    useEditorFileSession({
+      editorRef: useRef(null),
+      modelRef: useRef(null),
+      syncLspRef: useRef(async () => true),
+      projectPath: 'C:/Project/demo',
+      relPath: 'unseen.txt',
+      active: false,
+      editorSettings: { formatOnSave: true },
+      notifyReady() {},
+      onDirty: (value) => dirty.push(value),
+      onSaveHandle: (next) => {
+        handle = next ?? handle;
+      },
+    });
+    return null;
+  }
+  const root = createRoot(document.querySelector('main'));
+  try {
+    await act(async () => root.render(React.createElement(Harness)));
+    await flush();
+    assert.equal(dirty.at(-1), true);
+    await act(async () => assert.equal(await handle.save(), true));
+    assert.deepEqual([writes, dirty.at(-1), backups], [[['unseen.txt', 'edited\r\n', 'disk\r\n']], false, 0]);
+    await act(async () => assert.equal(await handle.save(), true));
+    assert.equal(writes.length, 1, 'there is nothing more to save');
+  } finally {
+    await act(async () => root.unmount());
+    delete window.mixdogDesktop;
+  }
+});
+
 test('revertFromDisk and restoreConflictingBackup replace text undoably and keep clamped cursor, selection and scroll', async () => {
   let disk = 'line1\nline2\nline3 longer\nline4';
   let setValueCalls = 0;
@@ -793,6 +841,8 @@ test('revertFromDisk and restoreConflictingBackup replace text undoably and keep
   const editor = editorOn(model, { selections: [new Selection(3, 8, 4, 5)], scrollTop: 220, scrollLeft: 16 });
 
   let session;
+  let handle;
+  let firstBackupState;
   window.mixdogDesktop = {
     readProjectFile: async () => ({ content: disk, mtimeMs: 2, binary: false, tooLarge: false }),
     readEditorBackup: async () => ({
@@ -818,6 +868,11 @@ test('revertFromDisk and restoreConflictingBackup replace text undoably and keep
       editorSettings: { formatOnSave: false },
       notifyReady() {},
       onDirty() {},
+      onSaveHandle: (next) => {
+        if (!next) return;
+        handle = next;
+        firstBackupState ??= next.backupState();
+      },
     });
     return null;
   }
@@ -826,6 +881,8 @@ test('revertFromDisk and restoreConflictingBackup replace text undoably and keep
     await act(async () => root.render(React.createElement(Harness)));
     await flush();
     assert.ok(session.recovery?.diskChanged, 'conflicting backup is present');
+    assert.deepEqual([firstBackupState, handle.backupState()], ['reading', 'beside']);
+    await act(async () => assert.equal(await handle.save(), false, 'an edit beside the text is not saved yet'));
 
     // Restore conflicting backup: must be undoable and clamp selection to 2 lines while keeping scroll.
     const setValuesBeforeRestore = setValueCalls;
@@ -833,6 +890,7 @@ test('revertFromDisk and restoreConflictingBackup replace text undoably and keep
     editor.scroll = { scrollTop: 220, scrollLeft: 16 };
     await act(async () => session.restoreConflictingBackup());
     assert.equal(model.getValue(), 'backup line 1\nbackup line 2');
+    assert.equal(handle.backupState(), 'done');
     assert.equal(setValueCalls, setValuesBeforeRestore, 'restoreConflictingBackup must not call setValue');
     assert.deepEqual(
       editor.selections.map(String),

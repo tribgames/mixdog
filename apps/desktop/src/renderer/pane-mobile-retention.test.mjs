@@ -8,14 +8,14 @@ const PHONE_UA =
 const session = (id) => ({ kind: 'session', id, title: id });
 const [A, B, C, D] = ['a', 'b', 'c', 'd'].map(session);
 
-async function mountPhoneWorkspace(t, { phone = true } = {}) {
+async function mountPhoneWorkspace(t, { phone = true, narrow = false } = {}) {
   const { dom, root } = installTestDom(t, {
     html: `<!doctype html><html${phone ? ' data-mixdog-mobile-tabs' : ''}><body><main id="root"></main></body></html>`,
     expose: ['navigator', 'Element', 'HTMLElement', 'MutationObserver'],
     rootId: 'root',
   });
   if (phone) Object.defineProperty(dom.window.navigator, 'userAgent', { configurable: true, get: () => PHONE_UA });
-  dom.window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  dom.window.matchMedia = () => ({ matches: narrow, addEventListener() {}, removeEventListener() {} });
   let nextFrame = 1;
   const pendingFrames = new Map();
   dom.window.requestAnimationFrame = (callback) => {
@@ -50,6 +50,7 @@ async function mountPhoneWorkspace(t, { phone = true } = {}) {
   const heardKeys = [];
   // Sessions whose conversation says it holds unfinished work, and each one's gate.
   const unfinished = new Set();
+  const begun = new Set();
   const gates = new Map();
   // Sessions whose reader is off the end.
   const above = new Set();
@@ -57,6 +58,7 @@ async function mountPhoneWorkspace(t, { phone = true } = {}) {
     renders.set(id, (renders.get(id) ?? 0) + 1);
     gates.set(id, React.useContext(ConversationReleaseContext));
     useConversationReleaseHold(() => unfinished.has(id));
+    useConversationReleaseHold(() => begun.has(id), true);
     useConversationReaderAtEnd(!above.has(id));
     React.useLayoutEffect(() => {
       live.add(id);
@@ -96,11 +98,13 @@ async function mountPhoneWorkspace(t, { phone = true } = {}) {
     host,
     renders,
     unfinished,
+    begun,
     above,
     /** The session's conversation finished its work: its part re-asks, as a commit would. */
     finish: (id) =>
       act(async () => {
         unfinished.delete(id);
+        begun.delete(id);
         gates.get(id)?.changed();
       }),
     leafOf,
@@ -219,6 +223,47 @@ test('a retained conversation holding unfinished work stays through idle until i
   assert.deepEqual(view.mountedSessions(), ['a', 'c'], 'the idle one goes, the one holding work stays');
   await view.finish('a');
   assert.deepEqual(view.mountedSessions(), ['c'], 'released once it says it may be');
+});
+
+test('a conversation with something begun on a card stays past the budget until it is done', async (t) => {
+  const view = await mountPhoneWorkspace(t, { phone: false });
+  const tabs = [A, B, C, D];
+  const go = async (active) => {
+    await view.render(tabs, active);
+    await view.flushFrame();
+  };
+  await go(A);
+  view.unfinished.add('a');
+  view.begun.add('a');
+  for (const active of [B, C, D]) await go(active);
+  assert.deepEqual(view.mountedSessions(), ['a', 'b', 'c', 'd']);
+  view.unfinished.add('b');
+  await view.finish('a');
+  assert.deepEqual(view.mountedSessions(), ['b', 'c', 'd'], 'only the budget is left');
+  await go(A);
+  assert.deepEqual(view.mountedSessions(), ['a', 'c', 'd'], 'a draft holds no one past the budget');
+});
+
+test('in a split shown one half at a time the other rests, and is current as it is shown', async (t) => {
+  const view = await mountPhoneWorkspace(t, { phone: false, narrow: true });
+  const left = view.leafOf('pane-1', [A], A);
+  const right = view.leafOf('pane-2', [B], B);
+  const focus = async (leaf) => {
+    await view.renderLayout(
+      { type: 'split', direction: 'row', ratio: 0.5, first: left, second: right },
+      [left, right],
+      leaf
+    );
+    await view.flushFrame();
+  };
+  await focus(left);
+  assert.deepEqual(await view.pressKey('x'), ['a:x'], 'the half out of sight owns nothing live');
+  const drawn = view.renders.get('b');
+  await focus(left);
+  assert.equal(view.renders.get('b'), drawn);
+  await focus(right);
+  assert.deepEqual(await view.pressKey('y'), ['b:y']);
+  assert.equal(view.conversation('b').dataset.focused, 'true');
 });
 
 // Settings → compose with the conversation parked behind a file tab: the text

@@ -93,7 +93,7 @@ export function useAppWorkbenchViewWiring(
 ) {
   const { paneWorkspace, editorState, projectCatalog, snapshotStore, sideDocks, sessionPaneSurfaces, shellPanels } =
     shell;
-  const { dirtyFileKeys, handleFileDirty, registerEditorSaveHandle } = editorState;
+  const { handleFileDirty, registerEditorSaveHandle } = editorState;
   const { projects, registeredProjectPath } = projectCatalog;
   const { paneSideDocks, setSidebarDiff, workbenchSideLayout, sideViewPlaces, closePaneRightRegion } = sideDocks;
   const { bottomPanel, problemsFilter, setProblemsFilter, problemsCollapseNonce, setProblemsCollapseNonce } =
@@ -140,7 +140,7 @@ export function useAppWorkbenchViewWiring(
   const entryTabSync = {
     paneWorkspace,
     paneSideDocks,
-    dirtyFileKeys,
+    askEdits: tabWorkflow.askEdits,
     registerWorkspaceSelection: lifecycle.taskLifecycle.registerWorkspaceSelection,
   };
   const renameProjectEntry = useProjectEntryRename(entryTabSync);

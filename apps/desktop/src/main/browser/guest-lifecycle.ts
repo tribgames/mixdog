@@ -41,8 +41,11 @@ interface BrowserGuestLifecycleHost {
   /** `selected`: a person's gesture opened it, and it is now their selected tab. */
   onPopup?(opener: WebContents, popup: WebContents, selected: boolean): void;
   onGuest?(guest: WebContents): void;
-  /** Whose sound a page makes, and what an agent's page left loading (page-power). */
-  power?: Pick<ReturnType<typeof createBrowserPagePower<WebContents>>, 'personActs' | 'isPersons' | 'openedByAgent'>;
+  /** Whose sound a page makes, what an agent's page left loading, and when a page was last in use (page-power). */
+  power?: Pick<
+    ReturnType<typeof createBrowserPagePower<WebContents>>,
+    'personActs' | 'isPersons' | 'openedByAgent' | 'lastActiveAt'
+  >;
   waitForLoadSettle(guest: WebContents, timeoutMs: number, signal?: AbortSignal): Promise<unknown>;
   /** True once a panel (or native view) on this PC shows the page; false
    *  when none does within `timeoutMs` (display-tracking). */
@@ -139,6 +142,7 @@ export function createBrowserGuestLifecycle(host: BrowserGuestLifecycleHost) {
   const backgroundPages = createBrowserBackgroundPages(
     {
       ...host,
+      lastActiveAt: host.power?.lastActiveAt,
       beforePopupInit: (opener, popup, selected) => {
         if (host.power?.isPersons(opener)) host.power.personActs(popup);
         if (selected) return;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { GithubRequest } from '../../shared/contract';
 import { confirmAction } from '../app-confirm';
 import { t } from '../i18n';
@@ -7,56 +7,33 @@ import { Field } from '../ui/field';
 import { TextArea } from '../ui/fields';
 import { Button } from '../ui/primitives';
 import { Select } from '../ui/select';
-import { githubRecord, repositoryFromUrl } from './github-model';
+import { type PullRequestTarget, readPullRequestTarget } from './github-model';
 import './github.css';
 
 export function GithubReviewForm({
   projectPath,
   number,
-  url = '',
-  active,
-  onSubmitted,
+  target,
+  reload,
 }: {
   projectPath: string;
   number: number;
-  url?: string;
-  active: boolean;
-  onSubmitted(): void;
+  /** The commit on the screen; null while that is not known. */
+  target: PullRequestTarget | null;
+  /** Reads the pull request again: the review is sent, or was not as there is another head by now. */
+  reload(): void;
 }) {
   const [body, setBody] = useState('');
   const [event, setEvent] = useState<NonNullable<GithubRequest['event']>>('COMMENT');
-  const [target, setTarget] = useState<{ repo: string; hostname?: string; sha: string } | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
-  useEffect(() => {
-    if (!active) return;
-    let live = true;
-    setTarget(null);
-    const repository = repositoryFromUrl(url.replace(/\/pull\/\d+.*$/, ''));
-    void window.mixdogDesktop
-      .githubRequest?.(projectPath, { ...repository, action: 'pr.view', number })
-      .then((result) => {
-        if (live)
-          setTarget({
-            repo: result.repo,
-            hostname: result.hostname,
-            sha: String(githubRecord(githubRecord(result.data).head).sha || ''),
-          });
-      })
-      .catch((reason) => {
-        if (live) setError(String(reason.message || reason));
-      });
-    return () => {
-      live = false;
-    };
-  }, [projectPath, number, url, active]);
   return (
     <form
       className="github-action-form"
       onSubmit={(submit) => {
         submit.preventDefault();
-        if (sending.current || !target?.sha || !window.mixdogDesktop.githubRequest) return;
+        if (sending.current || !target || !window.mixdogDesktop.githubRequest) return;
         const githubRequest = window.mixdogDesktop.githubRequest.bind(window.mixdogDesktop);
         sending.current = true;
         void confirmAction(`${t('Submit review')}\n${target.repo} #${number}\n${event}`).then((approved) => {
@@ -66,18 +43,21 @@ export function GithubReviewForm({
           }
           setBusy(true);
           setError('');
-          return githubRequest(projectPath, {
-            action: 'pr.review',
-            repo: target.repo,
-            hostname: target.hostname,
-            number,
-            sha: target.sha,
-            event,
-            body,
-          })
-            .then(() => {
+          // GitHub takes a review of an older commit, so the head is asked for right before.
+          return readPullRequestTarget(projectPath, number, target)
+            .then(async (head) => {
+              if (head?.sha !== target.sha) return reload();
+              await githubRequest(projectPath, {
+                action: 'pr.review',
+                repo: target.repo,
+                hostname: target.hostname,
+                number,
+                sha: target.sha,
+                event,
+                body,
+              });
               setBody('');
-              onSubmitted();
+              reload();
             })
             .catch((reason) => {
               setError(String(reason.message || reason));
@@ -116,7 +96,7 @@ export function GithubReviewForm({
       </Field>
       {error && <ErrorNotice error={error} />}
       <div className="github-form-actions">
-        <Button variant="primary" size="sm" type="submit" disabled={busy || !active || !target?.sha}>
+        <Button variant="primary" size="sm" type="submit" disabled={busy || !target}>
           {t(busy ? 'Working…' : 'Submit review')}
         </Button>
       </div>

@@ -77,6 +77,18 @@ test('parallel downloads share one session byte budget rather than overwriting e
   }
 });
 
+test("releasing a deleted session cancels its running downloads and no one else's", () => {
+  const { ledger, start } = ledgerFixture();
+  const done = start();
+  done.emit('done', {}, 'completed');
+  const running = start();
+  const other = start('other');
+  ledger.release('s', { cancel: true });
+  assert.deepEqual([done.cancels, running.cancels, other.cancels], [0, 1, 0]);
+  ledger.release('other');
+  assert.equal(other.cancels, 0, 'a release that keeps transfers cancels nothing');
+});
+
 const completed = {
   id: 'd1',
   state: 'completed',

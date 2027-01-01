@@ -479,8 +479,8 @@ function VisualizeTurnCard({
  *  the agent pool, followed as it changes. */
 function useVisualizeOwnerSession(sessionId: string, calls: readonly VisualizeCardCall[]): string {
   const pool = agentPoolStore(globalThis.window?.mixdogDesktop);
-  const rows = useSyncExternalStore(pool.subscribe, pool.getSnapshot, pool.getSnapshot);
-  return useMemo(() => visualizeOwnerSessionId(sessionId, rows ?? [], calls), [sessionId, rows, calls]);
+  const read = () => visualizeOwnerSessionId(sessionId, pool.getView() ?? [], calls);
+  return useSyncExternalStore(pool.subscribeView, read, read);
 }
 
 function isCompletedTurnBoundary(row: TranscriptRowModel): boolean {

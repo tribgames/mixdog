@@ -103,6 +103,42 @@ for (const scroll of [0, -3000]) {
   });
 }
 
+for (const scroll of [0, -3000, -14_000]) {
+  const place = scroll ? `read from ${-scroll} px above` : 'at its end';
+  test(`a split shown one half at a time, ${place}: the half brought back stands complete from its first frame`, async (t) => {
+    const p = await rig(t);
+    await p.act(() => {
+      const { core, ws } = window.rig;
+      core.seed('A', 300, { tools: 1 });
+      core.seed('B', 12);
+      ws.open(ws.session('A'));
+    });
+    await p.act(() => window.rig.ws.split(window.rig.ws.session('B')));
+    await p.page.setViewport({ width: 700, height: 820 });
+    await p.act(() => {});
+    if (scroll) await p.run((by) => window.rig.wheel('pane-1', by), scroll);
+    const left = (await p.act(() => {})).find((view) => view.pane === 'pane-1');
+    assert.equal(left.following, !scroll);
+    await p.act(() => window.rig.ws.focus('pane-2'));
+    await p.act(() => {
+      const { core } = window.rig;
+      core.prompt('A');
+      core.stream('A', 'Said out of sight. '.repeat(30));
+      core.reply('A');
+      core.end('A');
+    });
+    const frames = paneFrames(await p.frames(({ ws }) => ws.focus('pane-1'), { count: 12 }));
+    assertPainted(frames, place);
+    const rested = frames.at(-1);
+    if (scroll) assertStill(frames, left, place);
+    else {
+      assertStill(frames, rested, place);
+      assert.ok(Math.abs(rested.gap) <= 1 && rested.following, describe(rested));
+      assert.notEqual(rested.last.key, left.last.key, 'what was said out of sight is there');
+    }
+  });
+}
+
 test('back to a session the pane let go, read from above: the pane shows what it showed until the session is read, then its end, followed', async (t) => {
   const p = await rig(t);
   await leftLongSession(p, { scroll: -3000, after: COLD });

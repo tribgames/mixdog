@@ -380,6 +380,7 @@ function renderSideFileSurface(
             projectPath={file.project}
             relPath={file.rel}
             accessToken={file.accessToken}
+            active={surfaceActive}
             onSideChrome={side.onChrome}
             onOpenFile={(project, rel, line) =>
               context.sideFileGuard.openFileInSideDock(

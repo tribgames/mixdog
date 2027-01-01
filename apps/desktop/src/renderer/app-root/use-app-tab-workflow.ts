@@ -128,6 +128,7 @@ export function useAppTabWorkflow(
     openSession,
   });
   const {
+    askEdits,
     cancelPendingTabClose,
     changePanes,
     closeSessions,
@@ -166,6 +167,7 @@ export function useAppTabWorkflow(
     paneWorkspace,
     dirtyFileKeys,
     handleFileDirty,
+    askEdits,
     confirmSideFileExit,
     openFileTabRaw,
     singleTabLeaf,
@@ -210,6 +212,7 @@ export function useAppTabWorkflow(
     openOverShownView,
     openSessionInPlace,
     startTaskInPlace,
+    askEdits,
     cancelPendingTabClose,
     closeSessions,
     closeTab,

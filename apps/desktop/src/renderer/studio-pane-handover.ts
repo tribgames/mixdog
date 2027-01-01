@@ -30,6 +30,7 @@ import {
 } from './studio-media-types';
 import type { StudioGridSection } from './studio-pane-layout';
 import type { StudioPaneWork } from './studio-pane-work';
+import { scrollStudioGallery } from './studio-row-window';
 import type { MediaAsset, MediaKind, StudioOptions } from './studio-support';
 
 /** The first work in sight, and how far below the gallery's top it stands. */
@@ -265,25 +266,34 @@ const placedTiles = (results: HTMLElement) =>
 export function useStudioScrollPlace({
   arrived,
   layoutSections,
+  measured,
   resultsRef,
   settled,
 }: {
   arrived: StudioScrollPlace | null;
+  /** The gallery has a box to scroll. */
+  measured: boolean;
   layoutSections: readonly StudioGridSection[];
   resultsRef: RefObject<HTMLDivElement | null>;
   settled: boolean;
 }): () => StudioScrollPlace | null {
   const pending = useRef(arrived);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each layout of the rows moves the work
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the scroller's ref is stable
   useLayoutEffect(() => {
     const place = pending.current;
     const results = resultsRef.current;
-    if (!place || !results) return;
-    const tile = [...placedTiles(results)].find((node) => node.dataset.studioAssetId === place.id);
-    if (tile)
-      results.scrollTop += tile.getBoundingClientRect().top - results.getBoundingClientRect().top - place.offset;
+    if (!place || !results || !measured) return;
+    // By its row, which stands in the gallery before its tiles do; they share their top.
+    const index = layoutSections
+      .flatMap((section) => section.rows)
+      .findIndex((tiles) => tiles.some((tile) => tile.asset.id === place.id));
+    const row = results.querySelectorAll('.studio-grid-row')[index];
+    if (row) {
+      const below = row.getBoundingClientRect().top - results.getBoundingClientRect().top;
+      scrollStudioGallery(results, results.scrollTop + below - place.offset);
+    }
     if (settled) pending.current = null;
-  }, [layoutSections, settled]);
+  }, [layoutSections, measured, settled]);
   return useCallback(() => {
     const results = resultsRef.current;
     if (pending.current || !results || results.scrollTop <= 0) return pending.current;

@@ -7,7 +7,7 @@ const file = (rel, accessToken) => ({ project: 'C:/p', rel, nonce: 1, ...(access
 
 const withOpenedAt = (f) => ({ openedAt: 1, ...f });
 
-function harness({ sideFiles = {}, mainTabs = [], dirty = [], linkPreview = true } = {}) {
+function harness({ sideFiles = {}, mainTabs = [], dirty = [], waiting = [], linkPreview = true } = {}) {
   const state = {
     // leafId -> ordered tabs (a lone file means a one-tab list); the last is active.
     sideFiles: Object.fromEntries(
@@ -27,6 +27,11 @@ function harness({ sideFiles = {}, mainTabs = [], dirty = [], linkPreview = true
       ),
     mainTabKeys: () => new Set(mainTabs),
     isDirty: (key) => state.dirty.has(key),
+    askEdits: (files, then) =>
+      then({
+        unsaved: files().filter(({ key }) => state.dirty.has(key)),
+        waiting: files().filter(({ key }) => waiting.includes(key)),
+      }),
     clearDirty: (key) => state.dirty.delete(key),
     confirm: (key, target, proceed) => {
       state.log.push(['confirm', key, target.rel]);
@@ -113,6 +118,19 @@ test('closing the whole dock confirms every dirty tab in turn', () => {
   assert.deepEqual(state.log.at(-1), ['confirm', dk('L1', 'c.ts'), 'c.ts']);
   state.pending();
   assert.deepEqual(state.log.slice(-2), [['dock-close', 'L1', 'c.ts'], ['then']]);
+});
+
+test('with an edit its editor has yet to bring back, only the tabs without one close, and its file comes up', () => {
+  const { guard, state } = harness({
+    sideFiles: { L1: [file('a.ts'), file('b.ts'), file('c.ts')] },
+    dirty: [dk('L1', 'c.ts')],
+    waiting: [dk('L1', 'b.ts')],
+  });
+  guard.closeSideFile('L1', () => state.log.push(['then']));
+  assert.deepEqual(state.log, [
+    ['dock-activate', 'L1', 'b.ts'],
+    ['dock-close', 'L1', 'a.ts'],
+  ]);
 });
 
 test('closing several tabs asks about each dirty one in turn; a cancelled question keeps it and the rest', () => {

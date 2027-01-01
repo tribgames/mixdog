@@ -1,4 +1,3 @@
-import { Clock, SatelliteDish } from 'lucide-react';
 import {
   cloneElement,
   isValidElement,
@@ -28,6 +27,7 @@ import { ReplyMoreMenu } from './message-more-menu';
 import { CopyControl } from './transcript-primitives';
 import { ApprovalWayButton } from './approval-prompt';
 import { ChromeImportWay, routineLoginRequiredSite, signInAgainOn } from './browser-login-recovery';
+import { RoutineGlyph } from './routine-glyph';
 import { routineFailureLine, routineHumanNeededLine } from './routine-notice';
 import './agent-chat.css';
 
@@ -38,11 +38,6 @@ function openRoutines(sessionId: string) {
   if (!sessionId) return;
   setAgentPanelTab('routines');
   window.dispatchEvent(new CustomEvent(OPEN_AGENT_PANEL_EVENT, { detail: { sessionId } }));
-}
-
-function RoutineGlyph({ kind }: { kind: 'schedule' | 'webhook' }) {
-  const Icon = kind === 'webhook' ? SatelliteDish : Clock;
-  return <Icon size={12} aria-hidden="true" />;
 }
 
 type RoutineStatus = 'running' | 'ok' | 'failed' | 'login' | 'delivery';

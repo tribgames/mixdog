@@ -227,7 +227,7 @@ export function createBrowserDownloadLedger(host: BrowserDownloadLedgerHost) {
   const downloadsBySession = new Map<string, TrackedBrowserDownload[]>();
   const downloadedBytesBySession = new Map<string, number>();
   // Transfers still running, kept apart from the history, which is capped.
-  const activeBySession = new Map<string, Set<TrackedBrowserDownload>>();
+  const activeBySession = new Map<string, Map<TrackedBrowserDownload, Electron.DownloadItem>>();
   let nextDownloadId = 0;
 
   function hasActiveDownload(sessionId: string): boolean {
@@ -257,8 +257,8 @@ export function createBrowserDownloadLedger(host: BrowserDownloadLedgerHost) {
     downloads.unshift(entry);
     if (downloads.length > 20) downloads.length = 20;
     downloadsBySession.set(ownerSessionId, downloads);
-    const active = activeBySession.get(ownerSessionId) ?? new Set();
-    active.add(entry);
+    const active = activeBySession.get(ownerSessionId) ?? new Map();
+    active.set(entry, item);
     activeBySession.set(ownerSessionId, active);
     // Every download contributes to the same live session total. A per-item
     // copy would overwrite bytes reported by concurrent downloads.
@@ -296,10 +296,13 @@ export function createBrowserDownloadLedger(host: BrowserDownloadLedgerHost) {
     if (sizeLimitExceeded) item.cancel();
   }
 
-  function release(sessionId: string): void {
+  /** `cancel`: nothing is left to count the running transfers against; Chromium removes their partial files. */
+  function release(sessionId: string, options: { cancel?: boolean } = {}): void {
+    const running = activeBySession.get(sessionId);
     downloadsBySession.delete(sessionId);
     downloadedBytesBySession.delete(sessionId);
     activeBySession.delete(sessionId);
+    if (options.cancel) for (const item of running?.values() ?? []) item.cancel();
   }
 
   return { downloadsForSession, hasActiveDownload, onWillDownload, release };

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useSyncExternalStore } from 'react';
+import { useCallback } from 'react';
 import { EMPTY_SNAPSHOT, type Snapshot, type TranscriptItem } from './desktop-types';
 import { shellJobsStatusEqual } from '../shared/shell-jobs-status';
 import { liveAgentRows } from './agent-activity-model';
@@ -79,7 +79,8 @@ function snapshotView<Source extends object = Snapshot>(
   };
 }
 
-const NO_LANE = Symbol('no lane');
+/** undefined: no lane yet. */
+const spinnerOf = (lane: Snapshot | null): Snapshot['spinner'] => (lane ? (lane.spinner ?? null) : undefined);
 
 /** The live spinner of a session's lane, which no pane view carries: only the surfaces that show its samples subscribe
  *  to it. `fallback` stands in while the session has no lane (no id, or a snapshot held outside the store). */
@@ -88,25 +89,13 @@ export function usePaneSpinner(
   fallback?: Snapshot['spinner'],
   isEqual: (left: Snapshot['spinner'], right: Snapshot['spinner']) => boolean = Object.is
 ): Snapshot['spinner'] {
-  const cached = useRef<{ sessionId: string; value: Snapshot['spinner'] | typeof NO_LANE } | null>(null);
-  const subscribe = useCallback(
-    (listener: () => void) => (sessionId ? defaultSessionLaneStore.subscribe(sessionId, listener) : () => {}),
-    [sessionId]
+  const bothEqual = useCallback(
+    (left: Snapshot['spinner'], right: Snapshot['spinner']) =>
+      left !== undefined && right !== undefined && isEqual(left, right),
+    [isEqual]
   );
-  const read = useCallback(() => {
-    const lane = sessionId ? defaultSessionLaneStore.get(sessionId) : null;
-    const next = lane ? (lane.spinner ?? null) : NO_LANE;
-    const previous = cached.current;
-    if (
-      previous?.sessionId === sessionId &&
-      (previous.value === next || (previous.value !== NO_LANE && next !== NO_LANE && isEqual(previous.value, next)))
-    )
-      return previous.value;
-    cached.current = { sessionId, value: next };
-    return next;
-  }, [isEqual, sessionId]);
-  const spinner = useSyncExternalStore(subscribe, read, read);
-  return spinner === NO_LANE ? fallback : spinner;
+  const spinner = useSessionLaneSelector(sessionId, spinnerOf, defaultSessionLaneStore, bothEqual);
+  return spinner === undefined ? fallback : spinner;
 }
 
 /** What the running shell call prints now ('': nothing), heard only by the call's row that shows it: the conversation is

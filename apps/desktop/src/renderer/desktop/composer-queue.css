@@ -2,9 +2,10 @@
    (positioned, z-index 1) covers, and only the foot. */
 .composer-queue {
   --composer-queue-foot: 12px;
+  --composer-queue-end: 4px;
   position: relative;
   margin: 0 14px calc(-1 * var(--composer-queue-foot));
-  padding-bottom: var(--composer-queue-foot);
+  padding: var(--composer-queue-end) 0 calc(var(--composer-queue-foot) + var(--composer-queue-end));
   border-radius: var(--mx-radius-lg) var(--mx-radius-lg) 0 0;
   background: var(--mx-island-frame);
   box-shadow: inset 0 0 0 0.5px var(--mx-border);
@@ -20,7 +21,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 6px 6px 12px;
+  padding: 2px 6px 2px 12px;
   color: var(--mx-text);
   font-size: var(--mx-font-meta);
 }
@@ -37,6 +38,15 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A waiting routine: its marker's glyph, name and event. */
+.composer-queue-body > svg {
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+.composer-queue-event {
+  margin-left: 8px;
+  color: var(--mx-text-muted);
 }
 /* A row whose delivery was not confirmed: its text, and under it the note, which wraps instead of being cut. */
 .composer-queue-main {
@@ -88,25 +98,27 @@
   display: grid;
   place-items: center;
 }
-/* Touch: every action is a 44px target, and the card covers only the tray's
+/* Touch: every action fills its row, and the card covers only the tray's
    padding, never a target. */
 .composer-queue[data-touch] {
   --composer-queue-foot: 22px;
 }
 .composer-queue[data-touch] .composer-queue-row {
   padding-top: 0;
+  padding-right: 0;
   padding-bottom: 0;
 }
 .composer-queue[data-touch] .composer-queue-action {
-  min-height: 44px;
+  min-height: 36px;
 }
+/* Its mark stands as far from the words before it as these from each other, whatever room the target has. */
 .composer-queue[data-touch] .composer-queue-cancel {
   width: 44px;
-  height: 44px;
+  margin-left: -10px;
 }
 /* A read-only pane has no prompt card under the tray: it stands whole. */
 .composer-region > .composer-queue:last-child {
   margin-bottom: 0;
-  padding-bottom: 0;
+  padding-bottom: var(--composer-queue-end);
   border-radius: var(--mx-radius-lg);
 }

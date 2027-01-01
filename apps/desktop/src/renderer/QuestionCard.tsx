@@ -126,7 +126,7 @@ export function QuestionCard({
   // Picks or a typed answer not sent yet keep the conversation: every card
   // answers for itself, a handed-off session's card included.
   const answered = () => stateRef.current.drafts.some(questionDraftAnswered);
-  useConversationReleaseHold(answered);
+  useConversationReleaseHold(answered, true);
   useUnsentInput(answered);
   const apply = useCallback(
     (action: QuestionAction) => {

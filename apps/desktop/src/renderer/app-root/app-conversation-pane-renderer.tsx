@@ -296,6 +296,8 @@ export function createPaneConversationRenderer(options: PaneConversationRenderer
         conversationProps={{
           focused,
           sessionId: paneSessionId,
+          // Kept behind another surface it stands still by its surface (surface-activity.ts `useReadWhileShown`): `hidden`
+          // would let go of the rows a return shows at once.
           hidden: false,
           surfaceVisible: visible,
           reconcileOnMount: paneSessionId !== options.requestedSessionId,

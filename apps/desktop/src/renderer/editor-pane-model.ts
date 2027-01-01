@@ -80,6 +80,9 @@ export interface EditorRecovery extends DesktopEditorBackup {
 export interface EditorFileHandle {
   save(): Promise<boolean>;
   discard(): Promise<void>;
+  /** `done`: what a backup held is in the text, and its dirty report tells of it. `reading`: not yet. `beside`: it will not
+   *  be by itself, the disk having moved on from under it or the file being none to edit. */
+  backupState(): 'reading' | 'done' | 'beside';
 }
 
 export { breadcrumbPickerAnchor, type BreadcrumbPickerAnchor } from './editor-breadcrumb-anchor';

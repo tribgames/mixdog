@@ -8,6 +8,8 @@ export interface BackgroundPage {
   lastUsedAt: number;
   kind: 'agent' | 'popup' | 'user';
   keepAlive?: boolean;
+  /** A popup the agent's page opened: it rests and ends as the agent's other pages do, unless kept. */
+  byAgent?: boolean;
   openerPageId?: string;
   /** The page that opened a popup; closing the selected popup selects it. */
   opener?: WebContents;

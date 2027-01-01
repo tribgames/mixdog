@@ -232,7 +232,7 @@ function createBrowserHostStorage(
     downloadsForSession: (sessionId) =>
       created ? created.partition.downloadLedger.downloadsForSession(sessionId) : [],
     hasActiveDownload: (sessionId) => (created ? created.partition.downloadLedger.hasActiveDownload(sessionId) : false),
-    release: (sessionId) => created?.partition.downloadLedger.release(sessionId),
+    release: (sessionId, options) => created?.partition.downloadLedger.release(sessionId, options),
   };
 
   const partition: ReturnType<typeof createBrowserPartition> = {

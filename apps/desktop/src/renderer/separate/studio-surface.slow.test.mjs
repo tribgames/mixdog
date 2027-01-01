@@ -231,6 +231,149 @@ test('an unsent prompt, its files, the chosen model and the place in the gallery
   assert.equal(core.starts.length, 0);
 });
 
+test('a gallery scrolled through keeps only the works near its viewport in the page, and so does the viewer’s strip', async (t) => {
+  const core = await openCore(t, { works: 600 });
+  const main = await showMain(core);
+  await main.waitForSelector('.studio-tile');
+  const near = (scroller, item, side) =>
+    main.$eval(
+      scroller,
+      (node, item, side) => {
+        const [from, to] = side === 'left' ? ['left', 'right'] : ['top', 'bottom'];
+        const view = node.getBoundingClientRect();
+        const items = [...node.querySelectorAll(item)];
+        const drawn = items.map((one) => one.getBoundingClientRect());
+        return {
+          count: items.length,
+          // The works drawn reach both edges of what is in sight, but for a day's heading.
+          covers: drawn[0][from] <= view[from] + 60 && drawn.at(-1)[to] >= view[to] - 60,
+        };
+      },
+      item,
+      side
+    );
+  // The gallery loads its next page at the end of the last one.
+  await main.evaluate(async () => {
+    const results = document.querySelector('.studio-results');
+    for (let height = 0; height !== results.scrollHeight; ) {
+      height = results.scrollHeight;
+      results.scrollTop = height;
+      for (let wait = 0; wait < 40 && results.scrollHeight === height; wait += 1)
+        await new Promise((next) => setTimeout(next, 25));
+    }
+    results.scrollTop = results.scrollHeight / 2;
+    await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
+  });
+  const rows = await main.$$eval('.studio-grid-row', (nodes) => nodes.length);
+  assert.ok(rows >= 150, `every loaded work has its place: ${rows} rows`);
+  const tiles = await near('.studio-results', '.studio-tile', 'top');
+  assert.ok(tiles.covers);
+  assert.ok(tiles.count < 100, `${tiles.count} tiles`);
+
+  // A pane made without a box holds a bounded part, and measures anew once it has one.
+  const drawn = (page) => page.$$eval('.studio-tile', (nodes) => nodes.length);
+  const state = await collect(main);
+  await main.evaluate((state) => {
+    window.showNothing();
+    document.getElementById('root').style.display = 'none';
+    window.restore(state);
+    window.showPane();
+  }, state);
+  await main.waitForFunction((rows) => document.querySelectorAll('.studio-grid-row').length >= rows, {}, rows);
+  const unseen = await drawn(main);
+  assert.ok(unseen > 0 && unseen < 200, `${unseen} tiles without a box`);
+  const firstSeen = await main.evaluate(async () => {
+    document.getElementById('root').style.display = '';
+    // Just past the first frame it is drawn in.
+    await new Promise((next) =>
+      requestAnimationFrame(() => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = next;
+        port2.postMessage(0);
+      })
+    );
+    const top = document.querySelector('.studio-results').getBoundingClientRect().top;
+    const tiles = [...document.querySelectorAll('.studio-tile')];
+    return tiles.find((tile) => tile.getBoundingClientRect().bottom > top)?.dataset.studioAssetId;
+  });
+  assert.equal(firstSeen, state.studio.scroll.id, 'it stands where it stood from its first frame on');
+  const shown = await near('.studio-results', '.studio-tile', 'top');
+  assert.ok(shown.covers && shown.count < 100, `${shown.count} tiles once shown`);
+
+  // A run started here scrolls to its tile, and the rows it lands on stand in the same turn.
+  await main.evaluate(() => {
+    const results = document.querySelector('.studio-results');
+    const { get, set } = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+    window.jumps = [];
+    Object.defineProperty(results, 'scrollTop', {
+      configurable: true,
+      get,
+      set(top) {
+        set.call(this, top);
+        queueMicrotask(() => {
+          const view = results.getBoundingClientRect();
+          const empty = [...results.querySelectorAll('.studio-grid-row')].filter((row) => {
+            const box = row.getBoundingClientRect();
+            return box.bottom > view.top && box.top < view.bottom && !row.childElementCount;
+          });
+          window.jumps.push(empty.length);
+        });
+      },
+    });
+  });
+  await main.type(PROMPT, 'one more');
+  await generate(main);
+  await main.waitForFunction(() => window.jumps.length > 0);
+  assert.deepEqual(await main.evaluate(() => window.jumps), [0]);
+  await main.evaluate(async () => {
+    const results = document.querySelector('.studio-results');
+    delete results.scrollTop;
+    results.scrollTop = results.scrollHeight / 2;
+    await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
+  });
+
+  await main.evaluate(() => {
+    const top = document.querySelector('.studio-results').getBoundingClientRect().top;
+    [...document.querySelectorAll('.studio-tile')]
+      .find((tile) => tile.getBoundingClientRect().top > top)
+      .querySelector('.studio-tile-open')
+      .click();
+  });
+  await main.waitForSelector('.studio-detail-film [aria-current="true"]');
+  for (const turn of [0, -3_000]) {
+    await main.evaluate(async (turn) => {
+      document.querySelector('.studio-detail-film').scrollLeft += turn;
+      await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
+    }, turn);
+    const strip = await near('.studio-detail-film', '.studio-detail-film-thumb', 'left');
+    assert.ok(strip.covers, `the strip has its works after ${turn}`);
+    assert.ok(strip.count < 100, `${strip.count} thumbs`);
+  }
+});
+
+test('a hovered clip that a jump takes out of the page does not play when it comes back', async (t) => {
+  const core = await openCore(t, { works: 60, kind: 'video' });
+  const main = await showMain(core);
+  await main.waitForSelector('[data-studio-asset-id="work-0"] .studio-tile-open');
+  await main.hover('[data-studio-asset-id="work-0"] .studio-tile-open');
+  await main.waitForSelector('[data-studio-asset-id="work-0"] video');
+  const scrolled = (top) =>
+    main.evaluate(async (top) => {
+      const results = document.querySelector('.studio-results');
+      // The pointer is over nothing that hovers where the jump lands.
+      results.style.pointerEvents = 'none';
+      results.scrollTop = top;
+      // The gallery hears of the jump before the pointer's own events tell of a leave.
+      results.dispatchEvent(new Event('scroll'));
+      await new Promise((next) => requestAnimationFrame(() => requestAnimationFrame(next)));
+    }, top);
+  await scrolled(100_000);
+  assert.equal(await main.$('[data-studio-asset-id="work-0"]'), null);
+  await scrolled(0);
+  await main.waitForSelector('[data-studio-asset-id="work-0"]');
+  assert.equal(await main.$('.studio-tile video'), null);
+});
+
 test('the opened picture and an edit in progress come along', async (t) => {
   const core = await openCore(t, { works: 3 });
   const main = await showMain(core);

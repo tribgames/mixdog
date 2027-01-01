@@ -4,8 +4,9 @@ import { t } from '../i18n';
 import type { NavigationSelection } from '../navigation';
 import type { usePaneSideDocks } from '../pane-side-dock-state';
 import type { usePaneWorkspace } from '../pane-workspace-state';
-import { sideFileDirtyKey, type SideFileRef } from '../side-file-tabs';
+import { sideFileEditors, type SideFileRef } from '../side-file-tabs';
 import { navigationKey } from '../text-format';
+import type { AskEdits } from '../use-unsaved-question';
 
 type FileSelection = Extract<NavigationSelection, { kind: 'file' }>;
 
@@ -22,18 +23,18 @@ const fileName = (rel: string) => rel.split('/').at(-1) || rel;
 interface ProjectEntryTabSyncOptions {
   paneWorkspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves' | 'promoteInLeaf'>;
   paneSideDocks: Pick<ReturnType<typeof usePaneSideDocks>, 'docks' | 'retargetFiles'>;
-  dirtyFileKeys: ReadonlySet<string>;
+  askEdits: AskEdits;
   registerWorkspaceSelection(selection: NavigationSelection, title: string, replaceKey?: string): void;
 }
 
 function useProjectEntryRetarget({
   paneWorkspace,
   paneSideDocks,
-  dirtyFileKeys,
+  askEdits,
   registerWorkspaceSelection,
 }: ProjectEntryTabSyncOptions) {
-  const latest = useRef({ paneWorkspace, paneSideDocks, dirtyFileKeys });
-  latest.current = { paneWorkspace, paneSideDocks, dirtyFileKeys };
+  const latest = useRef({ paneWorkspace, paneSideDocks, askEdits });
+  latest.current = { paneWorkspace, paneSideDocks, askEdits };
   return useCallback(
     async ({
       projectPath,
@@ -49,7 +50,7 @@ function useProjectEntryRetarget({
       commit: () => Promise<unknown>;
     }): Promise<void> => {
       const project = comparablePath(projectPath);
-      const { paneWorkspace: workspace, paneSideDocks: docks, dirtyFileKeys: dirty } = latest.current;
+      const { paneWorkspace: workspace, paneSideDocks: docks, askEdits: ask } = latest.current;
       const moves = (file: Pick<SideFileRef, 'project' | 'rel'>) =>
         comparablePath(file.project) === project && (file.rel === fromRel || file.rel.startsWith(`${fromRel}/`));
       const retargeted = (rel: string) => `${toRel}${rel.slice(fromRel.length)}`;
@@ -62,12 +63,18 @@ function useProjectEntryRetarget({
       const sideFiles = Object.values(docks.docks).flatMap((entry) =>
         [entry, ...Object.values(entry.held ?? {})].flatMap((part) => (part.files ?? []).filter(moves))
       );
-      const unsaved =
-        affected.find(({ tab }) => dirty.has(navigationKey(tab)))?.tab ??
-        sideFiles.find((file) => dirty.has(sideFileDirtyKey(file)));
-      if (unsaved) {
-        throw new Error(unsavedError(fileName(unsaved.rel)));
-      }
+      const files = [
+        ...affected.map(({ tab }) => ({ ...tab, key: navigationKey(tab) })),
+        ...sideFileEditors(sideFiles),
+      ];
+      await new Promise<void>((resolve, reject) => {
+        const answer: Parameters<AskEdits>[1] = ({ unsaved, waiting }) => {
+          const [edited] = [...unsaved, ...waiting];
+          if (edited) reject(new Error(unsavedError(fileName(edited.rel))));
+          else resolve();
+        };
+        ask(() => files, answer, reject);
+      });
       await commit();
       for (const { leafId, tab } of affected) {
         const rel = retargeted(tab.rel);

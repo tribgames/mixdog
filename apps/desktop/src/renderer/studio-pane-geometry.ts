@@ -1,6 +1,6 @@
-import { type MutableRefObject, type RefObject, useLayoutEffect } from 'react';
+import { type MutableRefObject, type RefObject, useEffect, useLayoutEffect } from 'react';
+import { flushSync } from 'react-dom';
 import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
-import { STUDIO_GRID_MAX_WIDTH } from './studio-gallery-layout';
 import { STUDIO_NARROW_PANE } from './studio-pane-support';
 
 // Tile hover chrome follows the Studio PANE width.
@@ -28,9 +28,23 @@ export function useStudioPaneObserver(
   }, []);
 }
 
-// Track the real grid width so rows stay flush when the window resizes.
-// Layout effect: measuring after paint made the first frame use the 800px
-// fallback and then jump.
+/** Runs `follow` in the frame that scrolled or resized the element: a jump past what it holds paints what it lands on. */
+export function useStudioScrollFollower(elementRef: RefObject<HTMLElement | null>, follow: () => void) {
+  useEffect(() => {
+    const element = elementRef.current;
+    if (!element) return undefined;
+    element.addEventListener('scroll', follow, { passive: true });
+    const resized = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(follow);
+    resized?.observe(element);
+    return () => {
+      element.removeEventListener('scroll', follow);
+      resized?.disconnect();
+    };
+  }, [elementRef, follow]);
+}
+
+// Track the real grid width so rows stay flush when the window resizes; 0 until the grid has a box.
+// Layout effect: measured after paint, the first frame would stand at the fallback width and then jump.
 export function useStudioGridWidth(
   active: boolean,
   gridRef: RefObject<HTMLDivElement | null>,
@@ -43,7 +57,9 @@ export function useStudioGridWidth(
     const element = gridRef.current;
     if (!active || !element) return undefined;
     setGridMotionReady(false);
-    setGridWidth(Math.round(element.getBoundingClientRect().width) || STUDIO_GRID_MAX_WIDTH);
+    const width = Math.round(element.getBoundingClientRect().width);
+    let measured = width > 0;
+    setGridWidth(width);
     if (gridMotionFrame.current !== null) window.cancelAnimationFrame(gridMotionFrame.current);
     if (typeof window.requestAnimationFrame === 'function') {
       gridMotionFrame.current = window.requestAnimationFrame(() => {
@@ -59,9 +75,13 @@ export function useStudioGridWidth(
     let pendingWidth = 0;
     const observer = new ResizeObserver((entries) => {
       pendingWidth = Math.round(entries[0]?.contentRect.width || 0);
-      if (pendingWidth > 0) {
+      if (pendingWidth <= 0) return;
+      if (measured) {
         scheduleLayoutFrame(element, () => setGridWidth(pendingWidth));
+        return;
       }
+      measured = true;
+      flushSync(() => setGridWidth(pendingWidth));
     });
     observer.observe(element);
     return () => {

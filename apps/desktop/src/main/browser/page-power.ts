@@ -331,7 +331,9 @@ export function reclaimIdleUserSessions<T extends PowerGuest>(host: {
     const finishedAt = sessions.turnFinishedAt(sessionId);
     if (finishedAt !== undefined && !backgroundPageIdle(finishedAt, now, FINISHED_TURN_PAGE_IDLE_MS)) continue;
     if (background.some(([name]) => host.isBackgroundBusy(sessionId, name))) continue;
-    if (background.some(([, page]) => page.opener && !page.opener.isDestroyed())) continue;
+    // Unloading loses the opener link, which a popup of the user's may still need.
+    if (background.some(([, page]) => page.opener && !page.opener.isDestroyed() && (!page.byAgent || page.keepAlive)))
+      continue;
     if (host.downloading(sessionId)) continue;
     const idleMs = sessions.turnLive(sessionId) ? BACKGROUND_PAGE_IDLE_MS : FINISHED_TURN_PAGE_IDLE_MS;
     if (

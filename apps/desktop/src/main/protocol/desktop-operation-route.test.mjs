@@ -123,6 +123,12 @@ const CASES = [
   ['ghPrDiff', [R, 7], 'github/pr/diff', { cwd: R, value: 7 }],
   ['ghPrList', [R], 'github/pr/list', { cwd: R }],
   ['ghPrMerge', [R, 7, 'squash'], 'github/pr/merge', { cwd: R, value: 7, method: 'squash' }],
+  [
+    'ghPrMerge',
+    [R, 7, 'squash', 'deadbeef'],
+    'github/pr/merge',
+    { cwd: R, value: 7, method: 'squash', expectedHead: 'deadbeef' },
+  ],
   ['ghPrView', [R, 7], 'github/pr/view', { cwd: R, value: 7 }],
   ['cancelGithubCliLogin', ['f1'], 'github/login/cancel', { flowId: 'f1' }],
   ['githubCliAccount', [], 'github/account', {}],

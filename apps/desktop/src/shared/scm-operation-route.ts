@@ -27,11 +27,12 @@ export const defined = (params: Record<string, unknown>): Record<string, unknown
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
-/** `positional`, where every argument after the cwd is a required JSON value: an undefined one is null. */
+/** `positional`, where every argument after the cwd but the `optional` ones is a required JSON value: an undefined one is
+ *  null. */
 const pullRequest =
-  (method: string, names: readonly string[]): OperationMapper =>
+  (method: string, names: readonly string[], optional: readonly string[] = []): OperationMapper =>
   (args) => {
-    const route = positional(method, names)(args);
+    const route = positional(method, [...names, ...optional])(args);
     for (const name of names.slice(1)) route.params[name] ??= null;
     return route;
   };
@@ -120,7 +121,7 @@ export const SCM_OPERATION_ROUTES: Readonly<Record<string, OperationMapper>> = {
   ghPrDefaultBranch: positional('github/pr/defaultBranch', ['cwd']),
   ghPrDiff: pullRequest('github/pr/diff', ['cwd', 'value']),
   ghPrList: positional('github/pr/list', ['cwd']),
-  ghPrMerge: pullRequest('github/pr/merge', ['cwd', 'value', 'method']),
+  ghPrMerge: pullRequest('github/pr/merge', ['cwd', 'value', 'method'], ['expectedHead']),
   ghPrView: pullRequest('github/pr/view', ['cwd', 'value']),
   cancelGithubCliLogin: positional('github/login/cancel', ['flowId']),
   githubCliAccount: positional('github/account', []),

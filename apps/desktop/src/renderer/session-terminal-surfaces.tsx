@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+import { UNSEEN_PAGE_MS } from '../shared/unseen-time';
 import { disposeTerminalPane } from './lazy-widgets';
 import { reportRendererFailure } from './RendererRecovery';
 import { type SessionTerminalPlace, SessionTerminalTabs } from './SessionTerminalTabs';
@@ -35,6 +36,8 @@ type TerminalSurface = {
   /** Rendered by a warm-up (prewarm) and not opened since: its panes only
    *  attach to shells already running, never start or change one. */
   warm: boolean;
+  /** Ends the warm-up when nothing opens it. */
+  warmEnd?: ReturnType<typeof setTimeout>;
   expanded: boolean;
   /** True while a microtask is scheduled to unmount this surface if still hidden. */
   releaseQueued: boolean;
@@ -250,11 +253,20 @@ export function useSessionTerminalSurfaces(
   // A session's terminal root rendered parked before its dock opens (the
   // toggle's prewarm): its panes mount and draw off screen, attach-only, so
   // the opening frame only places the container. A root that already exists
-  // is kept.
+  // is kept. Its output streams on unseen, so it has the time of an unseen page
+  // from the last prewarm to be opened in.
   const prewarm = useCallback(
     (sessionId: string) => {
-      if (surfaces.current.has(sessionId)) return;
-      const surface = ensure(sessionId, null);
+      const existing = surfaces.current.get(sessionId);
+      if (existing && !existing.warm) return;
+      const surface = existing ?? ensure(sessionId, null);
+      clearTimeout(surface.warmEnd);
+      surface.warmEnd = setTimeout(() => {
+        if (!surface.warm || surfaces.current.get(sessionId) !== surface) return;
+        surface.warm = false;
+        commit(surface);
+      }, UNSEEN_PAGE_MS);
+      if (existing) return;
       surface.warm = true;
       commit(surface);
     },

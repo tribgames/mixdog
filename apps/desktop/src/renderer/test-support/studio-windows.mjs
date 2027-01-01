@@ -186,11 +186,13 @@ export const asset = (id, createdAt, extra = {}) => ({
 });
 
 /** The core's store and runs, and the windows that hear of them. `beforeRun` holds each start, by its number, before
- *  its run exists, `answerStart` its answer after that. `modelOf`: the model the core runs instead of the one asked. */
+ *  its run exists, `answerStart` its answer after that. `kind`: what the lane makes and every
+ *  work is. `modelOf`: the model the core runs instead of the one asked. */
 export async function openCore(
   t,
   {
     works = 0,
+    kind: madeKind = 'image',
     references = 3,
     beforeRun = async () => {},
     answerStart = async () => {},
@@ -205,7 +207,7 @@ export async function openCore(
   const { promise: answered, resolve: hasAnswered } = Promise.withResolvers();
   const told = [];
   const boards = [];
-  let assets = Array.from({ length: works }, (_, index) => asset(`work-${index}`, 1_000 - index));
+  let assets = Array.from({ length: works }, (_, index) => asset(`work-${index}`, 1_000 - index, { kind: madeKind }));
   const runs = new Map();
   let revision = 0;
   const opened = [];
@@ -221,9 +223,14 @@ export async function openCore(
   };
   const answers = {
     listMediaLanes: () => [
-      { ...LANE, image: { ...LANE.image, controls: { ...LANE.image.controls, maxReferences: references } } },
+      {
+        ...LANE,
+        kinds: [madeKind],
+        image: null,
+        [madeKind]: { ...LANE.image, controls: { ...LANE.image.controls, maxReferences: references } },
+      },
     ],
-    getMediaDefault: (kind) => (kind === 'image' ? { lane: 'mock', model: 'plain' } : null),
+    getMediaDefault: (kind) => (kind === madeKind ? { lane: 'mock', model: 'plain' } : null),
     readMediaAsset: () => ({ base64: Buffer.from(PICTURE).toString('base64'), mime: 'image/svg+xml' }),
     listMediaAssets: ({ kind, boardId, offset = 0, limit = 60 } = {}) => {
       const rows = assets.filter((row) => row.kind === kind && (!boardId || row.boardId === boardId));

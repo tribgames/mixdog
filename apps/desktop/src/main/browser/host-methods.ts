@@ -314,7 +314,12 @@ export function createBrowserSessionRelease(options: {
     options.lifecycle.releaseSession(ownerSessionId, unloaded);
     options.taskLifecycle.forget(ownerSessionId, { keepTurn: unloaded });
     // An unloaded session's finished downloads are still listed for the user.
-    if (!unloaded) options.downloadLedger.release(ownerSessionId);
+    // A closed main tab's downloads go on, as in any browser; a deleted conversation's do not.
+    if (!unloaded) {
+      options.downloadLedger.release(ownerSessionId, {
+        cancel: !ownerSessionId.startsWith(MAIN_BROWSER_PAGE_PREFIX),
+      });
+    }
     options.sendToRenderer(DESKTOP_IPC.browserSessionReleased, ownerSessionId, unloaded ? 'unloaded' : 'gone');
     options.remoteTabs.changed();
   };

@@ -172,8 +172,11 @@ export function installDesktopWindowMaterial(window: BrowserWindow, report: Mica
     report
   );
   installMicaActiveAppearance(window, micaNative);
-  window.webContents.on('dom-ready', () => {
-    void window.webContents.executeJavaScript("document.documentElement.dataset.windowMaterial = 'mica'");
+  const contents = window.webContents;
+  contents.on('dom-ready', () => {
+    // A page can become ready while its window is already being closed.
+    if (window.isDestroyed()) return;
+    void contents.executeJavaScript("document.documentElement.dataset.windowMaterial = 'mica'").catch(() => {});
   });
 }
 

@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { type PlanGroup, planName, subscriptionOf } from './stats-figures';
 import { sharePercent } from './stats-format';
@@ -193,7 +194,7 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
           rows.map(({ tier, share, r0, r1 }) => (
             <li key={`${provider} ${tier} ${r0} ${r1}`} style={{ top: r0, height: r1 - r0, left: end }}>
               <span>
-                <Word>{planName(tier)}</Word>
+                <Word>{tier ? planName(tier) : t('Unknown')}</Word>
               </span>
               <b>
                 <Word>{sharePercent(share)}</Word>

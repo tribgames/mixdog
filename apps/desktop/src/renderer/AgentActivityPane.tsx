@@ -5,7 +5,9 @@ import { createPortal } from 'react-dom';
 import {
   Fragment,
   lazy,
+  memo,
   Suspense,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -24,7 +26,12 @@ import { beginBootSurface, reportBootSurfaceReady } from './boot-metrics';
 import type { DesktopModelSelection, DesktopSessionSummary } from '../shared/contract';
 import { sessionDisplayTitle } from './session-display-title';
 import { t } from './i18n';
-import { clearableAgentTreeRows, dismissFinishedAgentRows, useVisibleAgentPool } from './agent-dismiss';
+import {
+  clearableAgentTreeRows,
+  dismissFinishedAgentRows,
+  subscribeVisibleAgentPool,
+  visibleAgentPool,
+} from './agent-dismiss';
 import { useSessionDragSource } from './agent-row-parts';
 import { agentChatTimeLabel } from './agent-chat-summary';
 import { AgentRoomsSection, useAgentRoomRows } from './AgentRoomsSection';
@@ -64,6 +71,7 @@ import { showErrorToast } from './desktop-toasts';
 import { MixyEmptyState, useMixyFirstPane } from './mixy-first';
 import { isAgentChatSession } from './agent-chat-mode';
 import { agentHomeSessionId } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
+import { useReadWhileShown } from './surface-activity';
 import { catchUpClocks } from './use-clock';
 import { agentPoolStore } from './agent-activity-model';
 import type { AgentActivityNode } from './agent-activity-model';
@@ -555,8 +563,15 @@ function selectAgentPaneRows({
   return { shownContacts, visibleGroups, leadRows };
 }
 
-export function AgentActivityPane({
+export function AgentActivityPane(
+  props: Omit<React.ComponentProps<typeof RestingAgentPane>, 'attention'>
+): React.ReactElement {
+  return <RestingAgentPane {...props} attention={useSessionAttentionIndex()} />;
+}
+
+function AgentPane({
   active,
+  attention: { needsUser, asking },
   sessions,
   sessionsReady = true,
   selectedSessionId = '',
@@ -570,6 +585,8 @@ export function AgentActivityPane({
   readComposerModel,
 }: {
   active: boolean;
+  /** Sessions waiting on the user, a Lead's own approval or question included. */
+  attention: ReturnType<typeof useSessionAttentionIndex>;
   /** A sub-agent row's click: its conversation beside the chat (the side
    *  panel). Absent, the row opens it as a tab (`onOpenSession`). */
   onPeekSession?(sessionId: string, title: string, ownerSessionId: string): void;
@@ -596,8 +613,13 @@ export function AgentActivityPane({
   const mixyFirst = useMixyFirstPane(active);
   const poolStore = useMemo(() => agentPoolStore(window.mixdogDesktop), []);
   // Rows the user cleared ("Clear finished") stay out of every group. The view
-  // keeps its identity through progress the page does not show.
-  const agents = useVisibleAgentPool(useSyncExternalStore(poolStore.subscribe, poolStore.getView, poolStore.getView));
+  // keeps its identity through progress the page does not show. Behind another tab the page stands still.
+  const subscribeAgents = useCallback(
+    (listener: () => void) => subscribeVisibleAgentPool(poolStore, listener),
+    [poolStore]
+  );
+  const readAgents = useReadWhileShown(() => visibleAgentPool(poolStore.getView()));
+  const agents = useSyncExternalStore(subscribeAgents, readAgents, readAgents);
   const { hiddenOwnerIds, hideGroup } = useHiddenAgentGroups();
   const orderRef = useRef<Map<string, number>>(new Map());
   useAgentPoolCadence(poolStore);
@@ -614,8 +636,6 @@ export function AgentActivityPane({
   // The new-agent dialog, open with the model it starts on.
   const [creating, setCreating] = useState<{ route: DesktopModelSelection | null } | null>(null);
   const needle = searching ? query.trim().toLowerCase() : '';
-  // Sessions waiting on the user, a Lead's own approval or question included.
-  const { needsUser, asking } = useSessionAttentionIndex();
   // The bot page lists every bot, a switched-off one too (shown as off).
   const contacts = useMemo(
     () =>
@@ -854,3 +874,9 @@ export function AgentActivityPane({
     </div>
   );
 }
+
+/** Behind another page it is drawn again only as the first session list arrives, and is current in the render that shows it. */
+const RestingAgentPane = memo(
+  AgentPane,
+  (previous, next) => !previous.active && !next.active && previous.sessionsReady === next.sessionsReady
+);

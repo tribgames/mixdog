@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { DESKTOP_IPC } from '../shared/contract';
+import { createAttachmentFolder, removeStaleAttachmentFolders } from './attachment-temp';
 import { registerSourceControlIpc } from './ipc-source-control';
 
 function setup(temp = tmpdir()) {
@@ -64,4 +65,36 @@ test('an attachment image is written into a fresh folder, never one that already
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+test('a start removes only the attachment folders unused for 7 days that no running instance owns', async (t) => {
+  const temp = await mkdtemp(join(tmpdir(), 'scm-sweep-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  const now = new Date();
+  const old = new Date(now.getTime() - 8 * 24 * 60 * 60 * 1_000);
+  // Named by the digest of 'x', as Mixdog names what it writes.
+  const file = 'image-2d711642b726b044.png';
+  const make = async (folder, { written = old, opened = old, name = file, content = 'x' } = {}) => {
+    await writeFile(join(folder, name), content);
+    await utimes(join(folder, name), opened, written);
+    await utimes(folder, old, old);
+    return basename(folder);
+  };
+  const named = async (name, times) => {
+    await mkdir(join(temp, name));
+    return make(join(temp, name), times);
+  };
+  // Above every platform's pid range, so no process has it.
+  await named('mixdog-attachments-a1B2c3');
+  await named('mixdog-attachments-999999999-a1B2c3');
+  const kept = [
+    await named('mixdog-attachments'),
+    await make(await createAttachmentFolder(temp)),
+    await named('mixdog-attachments-999999999-written', { written: now }),
+    await named('mixdog-attachments-999999999-opened', { opened: now }),
+    await named('mixdog-attachments-999999999-edited', { content: 'edited' }),
+    await named('mixdog-attachments-999999999-added', { name: 'notes.txt' }),
+  ];
+  await removeStaleAttachmentFolders(temp);
+  assert.deepEqual((await readdir(temp)).sort(), kept.sort());
 });

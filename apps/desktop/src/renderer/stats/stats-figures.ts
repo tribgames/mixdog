@@ -84,6 +84,7 @@ interface MixRow {
 interface PlanShareRow {
   provider: string;
   share: number;
+  /** Parts of all subscriptions, as `share` is; `tier` is empty for those whose plan is not known. */
   tiers: Array<{ tier: string; share: number }>;
 }
 interface ValueRow {
@@ -114,6 +115,8 @@ export interface StatsFigures {
   mix: MixRow[];
   extensions: AddonRow[];
   connectors: AddonRow[];
+  /** Of a day: what three people and more told of and none had. An empty list alone may be one that nobody told of. */
+  none: AddonKind[];
   value: ValueRow[];
   /** Of a day: what a percent of the weekly limit of a $20 plan was worth on it, in USD, by maker. */
   perPct: ReadonlyMap<string, number>;
@@ -264,10 +267,13 @@ function planIn(row: RecordValue): PlanShareRow | null {
   const share = portion(row.share);
   if (!provider || share === undefined) return null;
   const tierIn = (one: RecordValue) => {
-    const [tier, part] = [idOf(one.tier), portion(one.share)];
-    return tier && part !== undefined ? { tier, share: part } : null;
+    const [tier, own] = [idOf(one.tier), portion(one.share)];
+    // A file made before `part` tells a plan as a part of its provider's known ones alone.
+    return tier && own !== undefined ? { tier, share: portion(one.part) ?? (share * own) / 100 } : null;
   };
-  return { provider, share, tiers: listOf(row.tiers, tierIn, ({ tier }) => tier) };
+  const tiers = listOf(row.tiers, tierIn, ({ tier }) => tier);
+  const unknown = portion(row.unknown);
+  return { provider, share, tiers: unknown === undefined ? tiers : [...tiers, { tier: '', share: unknown }] };
 }
 
 function mixIn(row: RecordValue): MixRow | null {
@@ -327,6 +333,7 @@ const read = (figures: RecordValue, to: string, days: number): StatsFigures => (
   mix: listOf(figures.mix, mixIn, ({ members }) => members.join(' ')),
   extensions: listOf(figures.extensions, addonIn, ({ id }) => id),
   connectors: listOf(figures.connectors, addonIn, ({ id }) => id),
+  none: ADDON_KINDS.filter((kind) => Array.isArray(figures.none) && figures.none.includes(kind)),
   value: listOf(figures.value, valueIn(days), ({ provider, tier }) => `${provider} ${tier}`),
   perPct: perPctIn(figures.perPct),
   few: fewIn(record(figures.few)),
@@ -459,7 +466,8 @@ export function speedsOf(
   return [...(turned ? ranked.reverse() : ranked), ...rows.filter((row) => row[key] === undefined)];
 }
 
-export type AddonKind = 'extensions' | 'connectors';
+const ADDON_KINDS = ['extensions', 'connectors'] as const;
+export type AddonKind = (typeof ADDON_KINDS)[number];
 
 /** The lowest first. */
 export const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
@@ -495,7 +503,7 @@ export interface PlanGroup {
   provider: string;
   /** Of all subscriptions, %, as the plans under it. */
   share: number;
-  /** Largest first; none where the shares of its plans are not known. */
+  /** Largest first, and last, without a `tier`, those whose plan is not known; none where a file tells of no plan. */
   plans: Array<{ tier: string; share: number }>;
 }
 
@@ -515,7 +523,9 @@ export function plansOf(figures: StatsFigures): PlanGroup[] {
       return {
         provider,
         share: own / 10,
-        plans: tiers.map(({ tier }, at) => ({ tier, share: (parts[at] ?? 0) / 10 })).sort((a, b) => b.share - a.share),
+        plans: tiers
+          .map(({ tier }, at) => ({ tier, share: (parts[at] ?? 0) / 10 }))
+          .sort((a, b) => Number(!a.tier) - Number(!b.tier) || b.share - a.share),
       };
     })
     .sort((a, b) => b.share - a.share);

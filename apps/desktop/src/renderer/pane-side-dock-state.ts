@@ -408,11 +408,13 @@ function usePaneDockFileCommands(
     [patch]
   );
   const activateFile = useCallback(
-    (leafId: string, fileKey: string) => {
-      const owner = ownerOf(leafId);
+    /** `of`: whose file it is, where its tab is not shown yet. */
+    (leafId: string, fileKey: string, of?: string) => {
+      const owner = of ?? ownerOf(leafId);
       patch(leafId, (entry) => {
-        const activated = withPaneDockFileActivated(entry, fileKey);
-        return activated === entry ? entry : ownedBy(activated, owner);
+        const front = of === undefined ? entry : withPaneLocalOwner(entry, of);
+        const activated = withPaneDockFileActivated(front, fileKey);
+        return activated === front ? entry : ownedBy(activated, owner);
       });
     },
     [patch, ownerOf]

@@ -16,13 +16,16 @@ test.after(() => restore());
 const container = new window.EventTarget();
 container.controller = { postMessage() {} };
 Object.defineProperty(window.navigator, 'serviceWorker', { value: container });
-// The row asks again on an interval; a test decides when it comes round.
-const intervals = new Set();
-window.setInterval = (callback) => {
-  intervals.add(callback);
-  return callback;
+// The row asks again a second after a change; a test decides when that is over.
+const due = new Map();
+const { setTimeout: realTimeout, clearTimeout: realClear } = window;
+window.setTimeout = (callback, wait) => {
+  if (wait !== 1000) return realTimeout(callback, wait);
+  const id = {};
+  due.set(id, callback);
+  return id;
 };
-window.clearInterval = (callback) => intervals.delete(callback);
+window.clearTimeout = (id) => due.delete(id) || realClear(id);
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
@@ -32,7 +35,12 @@ const { holdsUnsentInput } = await import('./unsent-input.ts');
 const banner = () => document.querySelector('.app-update-banner');
 const later = () =>
   act(async () => {
-    for (const ask of intervals) ask();
+    // A change of the document is told in a microtask.
+    await Promise.resolve();
+    for (const [id, ask] of [...due]) {
+      due.delete(id);
+      ask();
+    }
   });
 const click = (selector) => act(async () => banner().querySelector(selector).click());
 const stores = (version, appVersion) =>
@@ -99,6 +107,26 @@ test('it waits while a reload would lose input, and comes once that is sent or r
   assert.deepEqual(reloads, []);
   await later();
   assert.equal(banner(), null);
+});
+
+test('a page nobody touches is not asked again', async (t) => {
+  let asked = 0;
+  const stop = holdsUnsentInput(() => {
+    asked += 1;
+    return false;
+  });
+  t.after(stop);
+  await stores('b', '1.5.9');
+  await open(t);
+  // The row itself has come into the page.
+  await later();
+  asked = 0;
+  for (let second = 0; second < 5; second += 1) await later();
+  assert.equal(asked, 0);
+  for (const step of ['a', 'b', 'c']) await act(async () => document.body.setAttribute('data-step', step));
+  await later();
+  assert.equal(asked, 1, 'once, however much has changed');
+  document.body.removeAttribute('data-step');
 });
 
 test('text the page keeps does not hold it back; the same text in any other field does', async (t) => {

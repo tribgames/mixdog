@@ -127,6 +127,9 @@ test('a pending question with a typed answer keeps the conversation', async (t) 
   await c.deliver(asking);
   await c.setValue(c.doc.querySelector('.question-other textarea'), 'Green');
   assert.equal(c.gate.mayRelease(), false);
+  assert.equal(c.gate.mustStay(), true);
+  await c.deliver({ toolApproval: null, toolApprovalResult: { id: 'ask-1' } });
+  assert.equal(c.gate.mustStay(), false, 'answered elsewhere');
 });
 
 test('a partly filled secret field keeps the conversation', async (t) => {
@@ -191,6 +194,7 @@ test('an approval whose editable text was changed keeps the conversation', async
   assert.equal(c.gate.mayRelease(), true, 'the text as proposed holds nothing');
   await c.setValue(editor, 'LGTM, ship it');
   assert.equal(c.gate.mayRelease(), false);
+  assert.equal(c.gate.mustStay(), true);
   await c.setValue(editor, 'LGTM');
   assert.equal(c.gate.mayRelease(), true, 'back to the proposed text');
 });
@@ -199,6 +203,7 @@ test('composer text keeps the conversation', async (t) => {
   const c = await conversation(t);
   await c.type('half a thought');
   assert.equal(c.gate.mayRelease(), false);
+  assert.equal(c.gate.mustStay(), false, 'a draft is stored: it holds no conversation past the budget');
   await c.type('');
   assert.equal(c.gate.mayRelease(), true);
 });

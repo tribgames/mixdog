@@ -519,6 +519,30 @@ test('a hidden session unsubscribed without a loss leaves the shown sessions: ho
   );
 });
 
+test('a background command publishes the session it belongs to, and every session when a core does not name it', () => {
+  const core = connection();
+  const lane = createSessionLane({ protocol: core.protocol });
+  const frames = framesOf(lane);
+  for (const id of ['t1', 't2', 't3']) core.follow(id, []);
+  const published = (value) => {
+    frames.length = 0;
+    core.sections.set('hostShellJobs\0', { section: 'hostShellJobs', key: null, revision: 1, value });
+    core.change({ type: 'section', section: 'hostShellJobs', key: null });
+    return frames.map((frame) => frame.sessionId);
+  };
+  const job = (taskId, threadId) => ({ taskId, threadId, command: 'npm test', cwd: '', startedAt: 1 });
+  const all = ['t1', 't2', 't3'];
+  assert.deepEqual(published({ count: 1, jobs: [job('a', 't1')], finished: [] }), all, 'nothing known before');
+  assert.deepEqual(published({ count: 2, jobs: [job('a', 't1'), job('b', 't2')], finished: [] }), ['t2']);
+  assert.deepEqual(published({ count: 1, jobs: [job('b', 't2')], finished: [job('a', 't1')] }), ['t1']);
+  assert.deepEqual(published({ count: 1, jobs: [job('b', 't2')], finished: [] }), ['t1']);
+  assert.deepEqual(published({ count: 2, jobs: [job('b', 't2')], finished: null }), all, 'the count alone');
+  const orphaned = [job('c', 'gone')];
+  assert.deepEqual(published({ count: 2, jobs: [], finished: null, orphaned }), all, 'its owner is gone');
+  assert.deepEqual(published({ count: 1, jobs: [job('b')], finished: [] }), all, 'an older core names no session');
+  lane.dispose();
+});
+
 test("a change of a thread's server requests is published as it lands", () => {
   const core = connection();
   const lane = createSessionLane({ protocol: core.protocol });

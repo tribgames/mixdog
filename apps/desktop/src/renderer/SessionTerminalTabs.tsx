@@ -38,7 +38,7 @@ import {
   type SessionTerminalTab,
   terminalRootLabel,
 } from './session-terminal-tabs';
-import { useTabsHere } from './separate/out-parts';
+import { outTabs, panelWindow, useTabsHere } from './separate/out-parts';
 import { panelGrip } from './separate/part-menu';
 import { requestTerminalFocus } from './terminal-command-request';
 import { endTerminalTab } from './terminal-tab-end';
@@ -259,7 +259,8 @@ function TerminalTabItem({
 export function prewarmSessionTerminal(sessionId: string, renderParked: (sessionId: string) => void): void {
   const state = getSessionTerminalTabs(sessionId);
   const shown = state.tabs.find((tab) => tab.id === state.activeId);
-  if (!shown) return;
+  // One in a window of its own, alone or with its panel, gets no pane here that would let go of it again.
+  if (!shown || panelWindow('terminal', sessionId) || outTabs('terminal', sessionId).has(shown.id)) return;
   void terminalPaneModule
     .load()
     .then((module) => module.prewarmTerminal(shown.id))

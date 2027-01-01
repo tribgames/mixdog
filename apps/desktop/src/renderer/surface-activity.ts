@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useRef } from 'react';
+import { createContext, useCallback, useContext, useLayoutEffect, useRef } from 'react';
 import { PaneHandOverContext } from './session-rail-layout';
 
 /** True outside a retained-surface owner: standalone mounts stay active. */
@@ -10,6 +10,26 @@ export const DockOpenContext = createContext<boolean | null>(null);
 
 export function useSurfaceActive(): boolean {
   return useContext(SurfaceActiveContext);
+}
+
+/** Moves when a hidden surface is to draw its stores as they are now once, though it stays hidden (hidden-conversation.tsx). */
+export const SurfaceCatchUpContext = createContext(0);
+
+/** `read` of a store, for a surface kept mounted behind another: hidden, it goes on answering what it answered last, so a
+ *  change of the store draws nothing of it, and the commit that shows the surface again reads the store as it is then.
+ *  `key` names what is read: another one is read at once, and so is one not `loaded` yet. */
+export function useReadWhileShown<T>(read: () => T, key = '', loaded?: () => boolean): () => T {
+  const active = useContext(SurfaceActiveContext);
+  const catchUp = useContext(SurfaceCatchUpContext);
+  const hold = active ? null : catchUp;
+  const last = useRef<{ key: string; hold: number | null; value: T } | null>(null);
+  return useCallback(() => {
+    const held = last.current;
+    if (hold !== null && held?.key === key && held.hold === hold) return held.value;
+    const value = read();
+    last.current = loaded?.() === false ? null : { key, hold, value };
+    return value;
+  }, [read, key, hold, loaded]);
 }
 
 /** The surface is the one the user works in: on screen (not parked or retained) and not in a pane's handover (going

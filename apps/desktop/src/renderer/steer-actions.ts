@@ -250,15 +250,16 @@ export function useSteerActions({
       const origin = originScope();
       const press = pressOf(pressedIn, id);
       const answer = answerQuestion.current;
-      const answers = Boolean(answer) && queuedPlainAnswer(item.queueEntry) !== null;
+      const answers = Boolean(answer) && !item.appAuthored && queuedPlainAnswer(item.queueEntry) !== null;
       // Held for the turn's end: the core moves it to the front at `now`, where the turn takes it at its next step as an
       // insert whose own Send now is the takeover, or, with no turn running, it starts the next one.
       if (!answers && item.steer === 'held') {
         await invoke<RecordValue>('prioritizeQueued', seen ? [id, seen] : [id]);
         return;
       }
-      // No turn runs to take over (the action is not offered then): the message is the queue's to start as it stands.
-      if (!answers && !seen) return;
+      // No turn runs to take over (the action is not offered then): the message is the queue's to start as it stands,
+      // as the app's own always is.
+      if (!answers && (!seen || item.appAuthored)) return;
       markId(setPressed, press, true);
       let receipt: DesktopTurnTakeoverReceipt | undefined;
       try {
@@ -318,7 +319,8 @@ export function useSteerActions({
         return;
       }
       taken(takenIds(value, id));
-      restoreDraft(draft, origin, value, options);
+      // A core that still hands an app's prompt back does not get it into the editor.
+      if (!item.appAuthored) restoreDraft(draft, origin, value, options);
     };
     const retry = async (id: string) => {
       const item = find(id);

@@ -54,9 +54,32 @@ export function githubItemUrl(item: GithubRecord): string {
     return '';
   }
 }
+/** The commit a review or a merge goes to, and its repository. */
+export interface PullRequestTarget {
+  repo: string;
+  hostname?: string;
+  sha: string;
+}
+
+/** The head the pull request has on GitHub now. */
+export async function readPullRequestTarget(
+  projectPath: string,
+  number: number,
+  repository: { repo: string; hostname?: string } | null
+): Promise<PullRequestTarget | null> {
+  const result = await window.mixdogDesktop?.githubRequest?.(projectPath, {
+    ...(repository && { repo: repository.repo, hostname: repository.hostname }),
+    action: 'pr.view',
+    number,
+  });
+  const sha = String(githubRecord(githubRecord(result?.data).head).sha || '');
+  return result && sha ? { repo: result.repo, hostname: result.hostname, sha } : null;
+}
+
+/** Of a repository's page, or of one of its pull requests'. */
 export function repositoryFromUrl(value: string): { repo: string; hostname: string } | null {
   try {
-    const url = new URL(value);
+    const url = new URL(value.replace(/\/pull\/\d+.*$/, ''));
     const repo = url.pathname.replace(/^\/|\/$/g, '').replace(/\.git$/, '');
     if (url.protocol !== 'https:' || !/^[\w-]+\/[\w.-]+$/.test(repo)) return null;
     return { repo, hostname: url.hostname };

@@ -92,19 +92,23 @@ export function createBrowserSessionRestore(host: {
         })),
         ...[...sessions.backgroundPages(sessionId)]
           .filter(([, page]) => !page.guest.isDestroyed())
-          .map(([name, page]) => ({
-            kind: page.kind,
-            name,
-            ...savedPageBase(
-              page.guest,
-              selected,
-              host.pageId(page.guest),
-              // An agent's scratch tab no one kept stands in for nothing once blank.
-              page.kind === 'agent' && !page.keepAlive,
-              isPersons(page.guest),
-              page.keepAlive
-            ),
-          })),
+          .map(([name, page]) => {
+            // The agent's popup comes back as its other pages do, not as a tab of the user's.
+            const kind = page.byAgent && !page.keepAlive ? ('agent' as const) : page.kind;
+            return {
+              kind,
+              name,
+              ...savedPageBase(
+                page.guest,
+                selected,
+                host.pageId(page.guest),
+                // An agent's scratch tab no one kept stands in for nothing once blank.
+                kind === 'agent' && !page.keepAlive,
+                isPersons(page.guest),
+                page.keepAlive
+              ),
+            };
+          }),
       ];
       const restorable = restorablePages(pages, urlPolicy).map(({ page }) => page);
       if (restorable.length) suspendedSessions.set(sessionId, restorable);

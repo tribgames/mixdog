@@ -1,18 +1,20 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { dismissShellJobs, useDismissedShellJobs } from './background-jobs-dismissed-store';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { dismissedShellJobs, dismissShellJobs, useDismissedShellJobs } from './background-jobs-dismissed-store';
 import {
   clearableAgentNode,
   concludedAgentRows,
   dismissFinishedAgentRows,
   hostAgentListing,
   hostDismissListing,
-  useVisibleAgentPool,
+  subscribeVisibleAgentPool,
+  visibleAgentPool,
 } from './agent-dismiss';
 import type { DesktopAgentPoolRow } from '../shared/contract';
 import {
   agentPoolStore,
   islandAgentRows,
   noteSessionClears,
+  samePoolValue,
   startAgentPool,
   type IslandAgentRow,
 } from './agent-activity-model';
@@ -31,40 +33,45 @@ import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
 import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import { readDesktopStatus } from './settings/desktop-status-cache';
 import { useConfirmedDesktopStatus } from './settings/use-desktop-status';
+import { useReadWhileShown, useSurfaceActive } from './surface-activity';
 
 /** The session's shell rows with a job kept (as running) in the gap between
  *  the host dropping it from the running list and its finished record. */
 function useShellRowsUntilFinished(sessionId: string, hostRows: JobRow[]): JobRow[] {
-  const held = useRef({ sessionId, retention: EMPTY_SHELL_ROW_RETENTION });
+  const shown = useSurfaceActive();
+  const held = useRef({ sessionId, shown, retention: EMPTY_SHELL_ROW_RETENTION });
   const [tick, setTick] = useState(0);
-  // `tick` re-evaluates after the grace lapses.
+  // `tick` re-evaluates after the grace lapses. What ran when the surface was left is no job that vanished just now.
   // biome-ignore lint/correctness/useExhaustiveDependencies: tick is the clock input
   const result = useMemo(() => {
-    if (held.current.sessionId !== sessionId) held.current = { sessionId, retention: EMPTY_SHELL_ROW_RETENTION };
+    if (held.current.sessionId !== sessionId || (shown && !held.current.shown))
+      held.current = { sessionId, shown, retention: EMPTY_SHELL_ROW_RETENTION };
+    held.current.shown = shown;
     const next = retainVanishedShellRows(held.current.retention, hostRows, Date.now());
     held.current.retention = next.retention;
     return next;
-  }, [sessionId, hostRows, tick]);
+  }, [sessionId, hostRows, shown, tick]);
   const { expiresAt } = result;
   useEffect(() => {
-    if (!expiresAt) return undefined;
+    if (!expiresAt || !shown) return undefined;
     const timer = setTimeout(() => setTick((value) => value + 1), Math.max(0, expiresAt - Date.now()) + 1);
     return () => clearTimeout(timer);
-  }, [expiresAt]);
+  }, [expiresAt, shown]);
   return result.rows;
 }
 
 /** The rows of `rows` old enough to list, each joining the moment it is. */
 function useListedShellRows(rows: JobRow[]): JobRow[] {
+  const shown = useSurfaceActive();
   const [tick, setTick] = useState(0);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: tick is the clock input
-  const { rows: listed, nextAt } = useMemo(() => listedShellRows(rows, Date.now()), [rows, tick]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: tick and shown are the clock input
+  const { rows: listed, nextAt } = useMemo(() => listedShellRows(rows, Date.now()), [rows, shown, tick]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a timer that fires a hair before nextAt waits again
   useEffect(() => {
-    if (!nextAt) return undefined;
+    if (!nextAt || !shown) return undefined;
     const timer = setTimeout(() => setTick((value) => value + 1), Math.max(0, nextAt - Date.now()));
     return () => clearTimeout(timer);
-  }, [nextAt, tick]);
+  }, [nextAt, shown, tick]);
   return listed;
 }
 
@@ -94,6 +101,32 @@ function useAutoDismissConcluded(
     const settled = concludedAgentRows(agents);
     if (settled.length > 0) clearFinishedAgents(sessionId, settled, shellKeys);
   }, [sessionId, rows, agents, shellKeys, enabled]);
+  // Behind another surface the rows stand still, and the concluded work is cleared as it concludes all the same.
+  const shown = useSurfaceActive();
+  useEffect(() => {
+    if (!sessionId || !enabled || shown) return undefined;
+    const poolStore = agentPoolStore(window.mixdogDesktop);
+    const clearAgents = () => {
+      const settled = concludedAgentRows(islandAgentRows(visibleAgentPool(poolStore.getView()), sessionId));
+      if (settled.length > 0) clearFinishedAgents(sessionId, settled, null);
+    };
+    let seen: Snapshot['shellJobs'];
+    const clearShells = () => {
+      const lane = defaultSessionLaneStore.get(sessionId);
+      if (!lane || lane.shellJobs === seen) return;
+      seen = lane.shellJobs;
+      const shells = concludedShellRows(backgroundJobRows(lane, dismissedShellJobs(sessionId)));
+      if (shells.length > 0) dismissShellRows(sessionId, shells, listedShellKeys(lane, backgroundJobRows(lane)));
+    };
+    clearAgents();
+    clearShells();
+    const stopAgents = poolStore.subscribeView(clearAgents);
+    const stopShells = defaultSessionLaneStore.subscribe(sessionId, clearShells);
+    return () => {
+      stopAgents();
+      stopShells();
+    };
+  }, [sessionId, enabled, shown]);
 }
 
 const selectTranscriptClears = (snapshot: Snapshot | null): number => Number(snapshot?.transcriptClears) || 0;
@@ -113,7 +146,7 @@ function useAgentPlacesUntilClear(sessionId: string): void {
   }, [sessionId, clears]);
 }
 
-const noAgentPool = () => null;
+const noSubscription = () => () => undefined;
 
 /** The session's agent rows, finished ones included (closed ones while `hideReleased` is off); polls the shared
  *  pool only while any of them is active. */
@@ -126,20 +159,28 @@ function useIslandAgentRows(
   poolRows: DesktopAgentPoolRow[] | null;
 } {
   const poolStore = useMemo(() => agentPoolStore(window.mixdogDesktop), []);
-  // The view keeps its identity through progress the rows do not show.
-  const readView = sessionId ? poolStore.getView : noAgentPool;
-  const view = useSyncExternalStore(poolStore.subscribe, readView, readView);
+  // The same list while none of this session's agents changed, whatever the others do. Rows the user cleared ("Clear
+  // finished") are not listed.
+  const listed = useRef<IslandAgentRow[]>([]);
+  const subscribe = useCallback((listener: () => void) => subscribeVisibleAgentPool(poolStore, listener), [poolStore]);
+  const readRows = useReadWhileShown(() => {
+    const rows = islandAgentRows(sessionId ? visibleAgentPool(poolStore.getView()) : null, sessionId, hideReleased);
+    if (!samePoolValue(listed.current, rows)) listed.current = rows;
+    return listed.current;
+  }, sessionId);
+  const agentRows = useSyncExternalStore(sessionId ? subscribe : noSubscription, readRows, readRows);
   // The usage cue's ledger token is progress the view leaves out: it re-renders on its own.
-  const readCue = () => (usageShown ? islandUsageCue(poolStore.getSnapshot(), sessionId, 0) : '');
-  const cue = useSyncExternalStore(poolStore.subscribe, readCue, readCue);
-  // Rows the user cleared ("Clear finished") are not listed.
-  const agentRows = islandAgentRows(useVisibleAgentPool(view), sessionId, hideReleased);
+  const readCue = useReadWhileShown(
+    () => (usageShown ? islandUsageCue(poolStore.getSnapshot(), sessionId, 0) : ''),
+    sessionId
+  );
+  const cue = useSyncExternalStore(sessionId && usageShown ? poolStore.subscribe : noSubscription, readCue, readCue);
   useEffect(() => {
     startAgentPool(poolStore);
   }, [poolStore]);
   // The raw rows only carry the cue: they stay the same ones until it or a listed agent changes.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: view and cue are the triggers
-  const poolRows = useMemo(() => poolStore.getSnapshot(), [poolStore, view, cue]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: agentRows and cue are the triggers
+  const poolRows = useMemo(() => poolStore.getSnapshot(), [poolStore, agentRows, cue]);
   return { agentRows, poolRows };
 }
 

@@ -3,6 +3,7 @@ import { useContext, useEffect, useState } from 'react';
 import { deliveryUncertain, heldSendableNow, type PendingPromptItem } from './conversation-prompt-items';
 import { t } from './i18n';
 import { isPhoneSurfaceMarked } from './mobile-surface';
+import { RoutineGlyph } from './routine-glyph';
 import { SteerContext } from './steer-actions';
 import { touchPrimaryPointer } from './surface-input-focus';
 import './desktop/composer-queue.css';
@@ -15,7 +16,7 @@ export function ComposerQueueTray({ items }: { items: PendingPromptItem[] }) {
   useEffect(() => {
     if (items.length < 2) setExpanded(false);
   }, [items.length]);
-  // Touch has no hover or Ctrl: every action is a 44px target.
+  // Touch has no hover or Ctrl: every action fills its row.
   const touch = touchPrimaryPointer() || isPhoneSurfaceMarked();
   const open = expanded && items.length > 1;
   const actions = steer?.actions;
@@ -30,7 +31,16 @@ export function ComposerQueueTray({ items }: { items: PendingPromptItem[] }) {
         const id = String(item.id);
         // Not in the session queue yet (or a command the composer holds): nothing to send, edit or take back.
         const published = !item.steerLocal;
-        const body = <span className="composer-queue-body">{item.text || t('Attached prompt')}</span>;
+        const routine = item.routineTrigger;
+        const body = routine ? (
+          <span className="composer-queue-body">
+            <RoutineGlyph kind={routine.kind} />
+            {routine.name}
+            {routine.event && <span className="composer-queue-event">{routine.event}</span>}
+          </span>
+        ) : (
+          <span className="composer-queue-body">{item.text || t('Attached prompt')}</span>
+        );
         return (
           <div key={id} className="composer-queue-row" data-queue-id={id}>
             <span className="composer-queue-n" aria-hidden="true">
@@ -56,7 +66,7 @@ export function ComposerQueueTray({ items }: { items: PendingPromptItem[] }) {
               </button>
             )}
             {/* The collapsed row of several stands for the list ("N more"); a row that is the whole list edits. */}
-            {(open || items.length === 1) && actions && published && (
+            {(open || items.length === 1) && actions && published && !item.appAuthored && (
               <button type="button" className="composer-queue-action" onClick={() => actions.edit(id)}>
                 {t('Edit')}
               </button>

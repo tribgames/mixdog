@@ -680,7 +680,8 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     ghPrCreate: (cwd, input) => call('ghPrCreate', [cwd, input]),
     ghPrView: (cwd, number) => call('ghPrView', [cwd, number]),
     ghPrCheckout: (cwd, number) => call('ghPrCheckout', [cwd, number]),
-    ghPrMerge: (cwd, number, method) => call('ghPrMerge', [cwd, number, method]),
+    ghPrMerge: (cwd, number, method, expectedHead) =>
+      call('ghPrMerge', expectedHead === undefined ? [cwd, number, method] : [cwd, number, method, expectedHead]),
     ghPrDiff: (cwd, number) => call('ghPrDiff', [cwd, number]),
   };
   for (const key of Object.keys(gated) as GatedKey[]) {

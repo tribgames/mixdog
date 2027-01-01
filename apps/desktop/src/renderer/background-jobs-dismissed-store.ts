@@ -91,8 +91,11 @@ function stillHides(key: string, listing: DismissedListing, dismissed: readonly 
  *  not by a count. */
 export function dismissShellJobs(sessionId: string, keys: readonly string[], listing: DismissedListing = {}): void {
   if (!sessionId || keys.length === 0) return;
-  const earlier = [...dismissedShellJobs(sessionId)].filter((key) => stillHides(key, listing, keys));
+  const held = dismissedShellJobs(sessionId);
+  const earlier = [...held].filter((key) => stillHides(key, listing, keys));
   const kept = new Set([...earlier, ...keys]);
+  // Every surface of a session clears the same concluded rows: the first has done it.
+  if (!unsaved.has(sessionId) && kept.size === held.size && keys.every((key) => held.has(key))) return;
   cache.set(sessionId, kept);
   try {
     globalThis.localStorage?.setItem(STORAGE_PREFIX + sessionId, JSON.stringify([...kept]));
@@ -115,12 +118,6 @@ export function subscribeDismissedJobs(listener: () => void): () => void {
 
 export function dismissedJobsRevision(): number {
   return revision;
-}
-
-/** Re-renders on a dismissal in ANY session: for surfaces that read the
- *  dismissed sets of many sessions at once. */
-export function useDismissedJobsRevision(): number {
-  return useSyncExternalStore(subscribeDismissedJobs, dismissedJobsRevision, () => 0);
 }
 
 export function useDismissedShellJobs(sessionId: string): ReadonlySet<string> {

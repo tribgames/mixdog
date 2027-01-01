@@ -1627,6 +1627,13 @@ html[data-mixdog-mobile-tabs] .sidebar-diff-column {
      height or applying the strip offset a second time. */
   inset: 0;
 }
+/* A diff behind another tab keeps its rendering state, scroll places included,
+   but its rows are left out of style, layout and every frame's walk. Editors,
+   terminals and browsers measure themselves while hidden: they keep their
+   geometry. */
+.diff-tab-pane[data-surface-active="false"] {
+  content-visibility: hidden;
+}
 .pane-surface-body {
   position: relative;
   display: flex;

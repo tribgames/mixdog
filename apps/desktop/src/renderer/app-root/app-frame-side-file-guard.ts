@@ -17,6 +17,7 @@ export function bindAppFrameSideFileGuard({
   paneWorkspace,
   dirtyFileKeys,
   handleFileDirty,
+  askEdits,
   confirmSideFileExit,
   openFileTabRaw,
   singleTabLeaf,
@@ -26,6 +27,7 @@ export function bindAppFrameSideFileGuard({
   paneWorkspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves'>;
   dirtyFileKeys: ReadonlySet<string>;
   handleFileDirty(key: string, dirty: boolean): void;
+  askEdits: SideFileGuardDeps['askEdits'];
   confirmSideFileExit: SideFileGuardDeps['confirm'];
   openFileTabRaw: SideFileGuardDeps['openMainTab'];
   singleTabLeaf?: SideFileGuardDeps['singleTabLeaf'];
@@ -53,6 +55,7 @@ export function bindAppFrameSideFileGuard({
         )
       ),
     isDirty: (key) => dirtyFileKeys.has(key),
+    askEdits,
     clearDirty: (key) => handleFileDirty(key, false),
     confirm: confirmSideFileExit,
     dockOpenFile: paneSideDocks.openFile,

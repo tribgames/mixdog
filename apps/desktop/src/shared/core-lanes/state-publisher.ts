@@ -5,7 +5,12 @@ import {
   type ProtocolClient,
   type SessionFold,
 } from '../../../../../packages/protocol-client/src/index.ts';
-import type { DesktopSessionStateUpdate, DesktopStreamPosition, SessionSnapshot } from '../contract';
+import type {
+  DesktopSessionStateUpdate,
+  DesktopShellJobsState,
+  DesktopStreamPosition,
+  SessionSnapshot,
+} from '../contract';
 import type { ProtocolConnection } from '../../main/protocol/connection';
 import { advanceSnapshotRevision, snapshotRevisionFor } from './snapshot-revision';
 
@@ -38,6 +43,21 @@ function sameProjectionInputs(before: SessionFold, after: SessionFold): boolean 
       return false;
   }
   return true;
+}
+
+/** The host's commands by the thread each belongs to, as text to compare, and under '' the ones of no open thread; null
+ *  when a list or a row does not say (an older core). */
+function jobsByThread(value: unknown): Map<string, string> | null {
+  const { jobs, finished, orphaned } = (value ?? {}) as Partial<DesktopShellJobsState> & { orphaned?: unknown };
+  if (!jobs) return null;
+  const byThread = new Map([['', JSON.stringify(orphaned ?? [])]]);
+  for (const [list, rows] of Object.entries({ jobs, finished: finished ?? [] })) {
+    for (const row of rows) {
+      if (!row.threadId) return null;
+      byThread.set(row.threadId, `${byThread.get(row.threadId) ?? ''}${list}${JSON.stringify(row)}\n`);
+    }
+  }
+  return byThread;
 }
 
 export function createStatePublisher({
@@ -138,12 +158,22 @@ export function createStatePublisher({
   // The threads a state was published of: a state also changes with what is not the thread's own (the host's shell jobs,
   // the remote channel's session).
   const shown = new Set<string>();
-  const republishShown = (): void => {
+  const republishShown = (concerned: (threadId: string) => boolean = () => true): void => {
     for (const threadId of [...shown]) {
       // Membership ends with the subscription: a thread the client no longer folds leaves, shown or not.
       if (!held()?.store.thread(threadId)) shown.delete(threadId);
-      else if (interested(threadId)) publish(threadId);
+      else if (concerned(threadId) && interested(threadId)) publish(threadId);
     }
+  };
+  let hostJobs: Map<string, string> | null = null;
+  const republishJobOwners = (): void => {
+    const before = hostJobs;
+    const after = jobsByThread(held()?.store.section('hostShellJobs')?.value);
+    hostJobs = after;
+    const changed = (threadId: string): boolean => before?.get(threadId) !== after?.get(threadId);
+    // With no owner's rows changed, what did change (the count) is every thread's.
+    const owned = before && after && !changed('') && [...before.keys(), ...after.keys()].some(changed);
+    republishShown(owned ? changed : undefined);
   };
   const offStore = protocol.onStoreChange((change) => {
     if (change.type === 'thread' && change.threadId) {
@@ -165,10 +195,9 @@ export function createStatePublisher({
     ) {
       const origin = held()?.store.thread(change.feedId)?.state.origin;
       if (origin) advanceSnapshotRevision(origin);
-    } else if (
-      change.type === 'section' &&
-      (change.section === 'hostShellJobs' || (change.section === 'hostState' && change.key === 'remoteSession'))
-    ) {
+    } else if (change.type === 'section' && change.section === 'hostShellJobs') {
+      republishJobOwners();
+    } else if (change.type === 'section' && change.section === 'hostState' && change.key === 'remoteSession') {
       republishShown();
     } else if (change.type === 'subscription' && change.state === 'lost' && change.feedId && change.feedId !== 'app') {
       // The core no longer has the thread for this connection (deleted, or it refused to restore the subscription).

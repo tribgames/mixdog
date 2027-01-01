@@ -3,6 +3,7 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { PaneKeyContext } from './pane-key-context.ts';
+import { SurfaceActiveContext } from './surface-activity.ts';
 import { setHistoryPositions } from '../../../../packages/protocol-client/src/rows.ts';
 import { createSessionLaneStore, HIDDEN_SESSION_ROW_BUDGET } from './session-lane-store.ts';
 import {
@@ -73,6 +74,60 @@ test('a list that follows its end is read at the end of its rows while the offse
   const view = readerRows(viewport.current);
   assert.equal(view?.to, 199, 'the last row is in view');
   assert.ok(view.from > 150, `the view is the end's, not the rows at the old offset (from ${view.from})`);
+});
+
+test('a place still owed as its pane goes out of the layout is landed at again on the return', (t) => {
+  const { root, document } = installTestDom(t, {
+    html: '<!doctype html><div id="root"></div><div id="viewport"></div>',
+    rootId: 'root',
+  });
+  const element = document.getElementById('viewport');
+  let height = 600;
+  Object.defineProperty(element, 'clientHeight', { configurable: true, get: () => height });
+  const landed = [];
+  const host = {
+    isFollowing: () => false,
+    getViewportHeight: () => 600,
+    getScrollInset: () => 0,
+    findRowEndingAfter: () => -1,
+    landReaderPlace: (_index, key, top) => landed.push([key, top]) && top,
+    owesReaderPlace: () => true,
+  };
+  const rowsRef = { current: rows(20).map((item, at) => ({ _tag: 'AssistantPart', key: `r${at}`, item })) };
+  const props = {
+    sessionKey: 's',
+    viewport: { current: element },
+    rowsRef,
+    hostRef: { current: host },
+    placedRowRef: { current: undefined },
+    deviation: { amount: () => 0 },
+    syncDockInset: () => false,
+  };
+  function Harness() {
+    const { landPendingPlace } = useFlowReaderPlace(props);
+    React.useLayoutEffect(() => void landPendingPlace());
+    return null;
+  }
+  const show = (active) =>
+    act(() =>
+      root.render(
+        React.createElement(
+          PaneKeyContext.Provider,
+          { value: 'one' },
+          React.createElement(SurfaceActiveContext.Provider, { value: active }, React.createElement(Harness))
+        )
+      )
+    );
+  keepReaderPlaces(tabs({ one: ['s'] }));
+  openReaderPlace('one', 's', { position: 'p:r18', top: -40 });
+  show(true);
+  height = 0;
+  show(false);
+  height = 600;
+  landed.length = 0;
+  show(true);
+  assert.deepEqual(landed, [['r18', -40]]);
+  keepReaderPlaces(tabs({}));
 });
 
 test('a read of a shown session (its newest rows, no window) never takes the place of the window its subscription held', () => {

@@ -124,7 +124,10 @@ export function leasePrefix(url: string): string {
 /** Whether a frame of `window` still shows one of these pane addresses, on screen or not. */
 export function paneLoadedIn(window: BrowserWindow, urls: readonly string[]): boolean {
   const starts = urls.filter(Boolean).map((url) => (url.startsWith('http') ? leasePrefix(url) : url));
-  return window.webContents.mainFrame.framesInSubtree.some(
+  const { mainFrame } = window.webContents;
+  // A window whose process ended has no frames until it loads again.
+  if (mainFrame.isDestroyed()) return false;
+  return mainFrame.framesInSubtree.some(
     (frame) => !frame.isDestroyed() && starts.some((start) => frame.url.startsWith(start))
   );
 }

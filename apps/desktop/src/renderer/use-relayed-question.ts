@@ -2,6 +2,7 @@ import { useCallback, useRef, type RefObject } from 'react';
 import type { DesktopPromptContent, DesktopSubmitOptions, ToolApprovalDecision } from '../shared/contract';
 import { useHandoffTarget } from './agent-task-line';
 import { takeHandedOver, useHandedOver } from './conversation-handed-over';
+import { useConversationReleaseHold } from './conversation-release';
 import type { ConversationView } from './desktop-snapshot-store';
 import { t } from './i18n';
 import {
@@ -26,16 +27,16 @@ export function useRelayedQuestion(
   const relayQuestion = hasOwnApproval ? undefined : relayPending[0];
   const relayId = String(relayQuestion?.id ?? '');
   const relayDrafts = useRef<QuestionDraft[]>([]);
-  useUnsentInput(() => relayDrafts.current.some(questionDraftAnswered));
+  const picked = () => relayDrafts.current.some(questionDraftAnswered);
+  useUnsentInput(picked);
+  useConversationReleaseHold(picked, true);
   const relayDraftsId = useRef('');
   const chatSessionId = String(snapshot.sessionId || '');
   if (relayDraftsId.current !== relayId) {
     relayDraftsId.current = relayId;
     relayDrafts.current = takeHandedOver<QuestionDraft[]>(chatSessionId, `question:${relayId}`) ?? [];
   }
-  useHandedOver(chatSessionId, `question:${relayId}`, () =>
-    relayDrafts.current.some(questionDraftAnswered) ? relayDrafts.current : undefined
-  );
+  useHandedOver(chatSessionId, `question:${relayId}`, () => (picked() ? relayDrafts.current : undefined));
   const relayHandoff = (relayQuestion?.handoff ?? {}) as { title?: unknown; agentId?: unknown };
   const relayName = useHandoffTarget(
     String(relayQuestion?.sessionId || ''),

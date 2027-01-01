@@ -14,6 +14,7 @@ import { AGENT_GROUP_EXPANSION_EVENT } from './agent-group-visibility.tsx';
 import i18n from './i18n.ts';
 import { publishAgentModeSessions } from './agent-chat-mode.ts';
 import * as orderStore from './bot-order-store.ts';
+import { SurfaceActiveContext } from './surface-activity.ts';
 
 // The pane lists agent-mode sessions' work only; these owners are agent chats
 // (`internal-control` stays an ordinary session on purpose).
@@ -321,6 +322,73 @@ test('the Agents pane paints a pooled agent blocked on approval as waiting for i
     // The released wait returns the row to its working timer.
     await act(async () => push([row('worker-asking'), row('worker-busy')]));
     assert.equal(elapsedOf('worker-asking').dataset.state, 'running');
+  } finally {
+    await act(async () => dom.root.unmount());
+    dom.close();
+  }
+});
+
+test('a hidden Agents pane is not drawn as agents and sessions change, and is current as it is shown', async () => {
+  const dom = installDom();
+  let push = () => {};
+  window.mixdogDesktop = {
+    async listAgentPool() {
+      return [];
+    },
+    subscribeAgentPool(listener) {
+      push = listener;
+      return () => {};
+    },
+  };
+  // Every draw of the pane looks through its sessions.
+  let draws = 0;
+  const sessionsTitled = (title) =>
+    Object.defineProperty([{ id: 'lead-a', title, preview: '', updatedAt: 1, messageCount: 1 }], 'filter', {
+      value(keep) {
+        draws += 1;
+        return [...this].filter(keep);
+      },
+    });
+  const show = (active, title = 'Lead A') =>
+    act(async () =>
+      dom.root.render(
+        React.createElement(
+          SurfaceActiveContext.Provider,
+          { value: active },
+          React.createElement(AgentActivityPane, { active, sessions: sessionsTitled(title) })
+        )
+      )
+    );
+  const worker = (round) => ({
+    tag: 'worker',
+    agent: 'reviewer',
+    stage: 'running',
+    status: 'running',
+    title: `Round ${round}`,
+    sessionId: 'worker-a',
+    ownerSessionId: 'lead-a',
+    turnStartedAt: Date.now() - 65_000,
+  });
+  const change = (...rows) => act(async () => push(rows));
+  try {
+    await show(true);
+    await change(worker(0));
+    await expandAllAgentGroups();
+    const state = () =>
+      document.querySelector('[data-agent-session-id="worker-a"] .agent-activity-elapsed')?.dataset.state;
+    assert.equal(state(), 'running');
+    await show(false);
+    assert.ok(draws > 0);
+    draws = 0;
+    for (let round = 1; round <= 5; round += 1) {
+      await change(worker(round));
+      await show(false, `Lead ${round}`);
+    }
+    await change({ ...worker(6), awaitingUser: 'approval' });
+    assert.equal(draws, 0);
+    await show(true, 'Lead renamed');
+    assert.equal(state(), 'needs-user');
+    assert.match(document.body.textContent, /Lead renamed/);
   } finally {
     await act(async () => dom.root.unmount());
     dom.close();

@@ -13,6 +13,7 @@ interface BrowserBackgroundPagesHost {
   /** A background page mid-command must not be reclaimed as idle. */
   isBackgroundBusy(sessionId: string, name: string): boolean;
   isShown?(guest: WebContents): boolean;
+  lastActiveAt?(guest: WebContents, now: number): number;
   /** Runs before the popup's debugger attaches (e.g. inherit agent drive). */
   beforePopupInit?(opener: WebContents, popup: WebContents, selected: boolean): void;
   /** `selected`: a person's gesture opened it, and it is now their selected tab. */
@@ -86,6 +87,7 @@ export function createBrowserBackgroundPages(
     sessions,
     isBackgroundBusy: host.isBackgroundBusy,
     isShown: host.isShown,
+    lastActiveAt: host.lastActiveAt,
     holdsUnfinishedWork: (sessionId, guest) => state.holdsUnfinishedWork(guest, sessions.turnLive(sessionId)),
     close: (sessionId, name, entry) => closeBackgroundPage(sessions, state, sessionId, name, entry),
   });
@@ -145,8 +147,15 @@ export function createBrowserBackgroundPages(
       return;
     }
     const popupName = nextPopupTabName(sessions, nextPopupIdsBySession, ownerSessionId);
+    // A navigation forgets the opener's actor, so an agent page nobody claimed still counts as the agent's.
+    const actor = state.peek(opener)?.actor;
+    const parent = sessions.backgroundPageForGuest(ownerSessionId, opener);
+    const byAgent =
+      !select &&
+      (actor === 'agent' ||
+        (actor === undefined && !parent?.keepAlive && (parent?.kind === 'agent' || parent?.byAgent === true)));
     host.beforePopupInit?.(opener, popup.guest, select);
-    trackBackgroundPage(ownerSessionId, popupName, popup, 'popup', opener);
+    trackBackgroundPage(ownerSessionId, popupName, popup, 'popup', opener).byAgent = byAgent;
     pushBounded(state.for(opener).openedPopups, popupName);
     // The facts of the opener list the popup: an engine lane publishes them when this fires.
     state.changed(opener, 'popup');

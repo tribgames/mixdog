@@ -37,6 +37,59 @@ test('only session cookies are kept and a stored cookie is recreated without an 
   assert.equal(cookieSetDetails({ ...records[0], domain: 'bad domain' }), null);
 });
 
+test('the autosave reads the jar only after a session cookie changed or when the daily refresh is due', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const directory = await mkdtemp(join(tmpdir(), 'mixdog-session-idle-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  let clock = 1_000;
+  let reads = 0;
+  let sealable = true;
+  let during = () => {};
+  let running;
+  const store = createBrowserSessionStore({
+    cookies: {
+      get: async () => {
+        reads += 1;
+        // The save under way, which a second `save()` returns.
+        running = store.save();
+        during();
+        return [sessionCookie()];
+      },
+      set: async () => {},
+    },
+    directory,
+    encrypt: async (text) => (sealable ? Buffer.from(text) : null),
+    now: () => clock,
+    autosaveMs: 10,
+  });
+  t.after(store.startAutosave());
+  const tick = async () => {
+    const before = reads;
+    t.mock.timers.tick(10);
+    for (let turn = 0; turn < 20 && reads === before; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+    if (reads > before) await running;
+    return reads > before;
+  };
+  assert.equal(await tick(), true, 'the first pass after a start');
+  reads = 0;
+  assert.equal(await tick(), false);
+  sealable = false;
+  clock += 24 * 60 * 60 * 1_000;
+  assert.equal(await tick(), true, 'the daily refresh');
+  assert.equal(await tick(), true, 'a save that did not reach the file is tried again');
+  sealable = true;
+  assert.equal(await tick(), true);
+  assert.equal(await tick(), false);
+  store.noteChange();
+  during = () => {
+    during = () => {};
+    store.noteChange();
+  };
+  assert.equal(await tick(), true);
+  assert.equal(await tick(), true, 'a change made while the jar was read is saved by the next pass');
+  assert.equal(await tick(), false);
+});
+
 test('a save issued before restore finishes waits and never wipes the stored sign-ins', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mixdog-session-store-'));
   try {

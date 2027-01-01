@@ -10,6 +10,7 @@ import {
 import { useBootFailure, useBootProgress, useBootUpdating } from './boot-progress';
 import { isSshConnectionWindow } from './desktop-connection';
 import { useLocalCoreLink, useLocalCoreLinkFailure } from './local-core-link';
+import { moveInPage } from './move-in-page';
 import { ownScrollWrites } from './own-scroll-writes';
 import { noteScrollJumpEvent } from './transcript-scroll-jump-log';
 import { useStoredViewShown } from './RemoteConnectionBanner';
@@ -582,26 +583,14 @@ export class PersistentScrollOffsets {
  * depend on. `appendChild` detaches the subtree first, which resets every
  * scroller inside it to 0 and drops DOM focus — a moved pane's virtualized
  * transcript then painted blank, because the viewport snapped to 0 while the
- * virtual core kept rendering rows at its previous offset. `moveBefore` moves
+ * virtual core kept rendering rows at its previous offset. `moveInPage` moves
  * the subtree atomically where available; the explicit restore covers the
  * fallback path and anything the atomic move does not carry.
  */
 function movePersistentPaneHost(host: HTMLElement, target: HTMLElement, scrollOffsets: PersistentScrollOffsets): void {
   const focused = document.activeElement;
   const refocus = focused instanceof HTMLElement && host.contains(focused) ? focused : null;
-  const mover = target as HTMLElement & {
-    moveBefore?: (node: Node, child: Node | null) => void;
-  };
-  let moved = false;
-  if (host.isConnected && typeof mover.moveBefore === 'function') {
-    try {
-      mover.moveBefore(host, null);
-      moved = true;
-    } catch {
-      // State-preserving moves are a fast path only.
-    }
-  }
-  if (!moved) target.appendChild(host);
+  moveInPage(host, target);
   for (const [element, offset] of scrollOffsets.entries()) {
     if (!host.contains(element)) continue;
     // The saved offset trails by up to a frame: a transcript that pinned its end since must not read it as its reader's.

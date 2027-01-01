@@ -359,7 +359,7 @@ export function BrowserApprovalCard({
   const [sendText, setSendText] = useState(() => takeHandedOver<string>(hostSessionId, draft) ?? prompt.sendText ?? '');
   const edited = prompt.sendTextEditable && sendText !== prompt.sendText ? sendText : undefined;
   useHandedOver(hostSessionId, draft, () => edited);
-  useConversationReleaseHold(() => edited !== undefined);
+  useConversationReleaseHold(() => edited !== undefined, true);
   const openPage = page.available ? () => void page.show('') : undefined;
   // A request that cannot be remembered offers no 항상 허용.
   const buttons: ApprovalButton[] = [
