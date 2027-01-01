@@ -81,6 +81,7 @@ Questo aggiornamento ricorda meglio quanto detto in precedenza quando si compatt
 - Risolto il problema dei tocchi accidentali su telefoni, tablet e PC con schermo touch che attivavano pulsanti nascosti o annullavano un’attività di Studio in corso.
 - Risolto il problema di alcuni piani mancanti in Statistiche e di alcune attività conteggiate due volte.
 - Risolto il problema del selettore dei modelli che non mostrava né lasciava scegliere i modelli in Dirama sessione e si allargava per tutta la finestra scegliendo il modello di un agente.
+- Risolto il problema per cui «Riassumi e dirama» su una conversazione lunga falliva dopo circa un minuto.
 - Risolto il problema delle immagini rifiutate da Dreamina che restavano in corso bloccando le successive; ora falliscono con il motivo di Dreamina e mettono brevemente in pausa le nuove richieste.
 - Risolto il fallimento degli aggiornamenti quando la versione precedente si stava ancora chiudendo, incluso su Linux dopo un cambio dell’orologio di sistema e su server remoti occupati.
 - Risolto il problema degli avvisi sopra il campo di input sul telefono, come il limite di utilizzo, che restavano staccati anziché appoggiati subito sopra.

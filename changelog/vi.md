@@ -81,6 +81,7 @@ Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi k
 - Sửa lỗi chạm nhầm trên điện thoại, máy tính bảng và máy tính màn hình cảm ứng kích hoạt các nút đang ẩn hoặc hủy một tác vụ Studio đang chạy.
 - Sửa lỗi một số gói bị thiếu trong Thống kê và một số công việc bị tính hai lần.
 - Sửa lỗi bộ chọn mô hình không hiển thị hoặc không chọn được mô hình trong Tách phiên, và bị kéo giãn khắp cửa sổ khi chọn mô hình cho agent.
+- Sửa lỗi “Tóm tắt rồi tách nhánh” trên cuộc trò chuyện dài bị thất bại sau khoảng một phút.
 - Sửa lỗi ảnh bị Dreamina từ chối vẫn ở trạng thái đang chạy và chặn các yêu cầu sau; nay chúng báo lỗi kèm lý do từ Dreamina và tạm dừng ngắn các yêu cầu mới.
 - Sửa lỗi cập nhật thất bại do phiên bản cũ vẫn đang đóng, bao gồm trên Linux sau khi đổi đồng hồ hệ thống và trên các máy chủ từ xa đang bận.
 - Sửa lỗi các thông báo phía trên ô nhập trên điện thoại, như giới hạn sử dụng, bị nổi cách một khoảng thay vì nằm sát ngay trên ô nhập.

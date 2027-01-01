@@ -81,6 +81,7 @@ Esta atualização lembra melhor do que foi conversado ao compactar chats longos
 - Corrigidos toques acidentais em celulares, tablets e PCs com tela sensível ao toque que acionavam botões ocultos ou cancelavam uma tarefa em andamento no Studio.
 - Corrigidos alguns planos ausentes em Estatísticas e alguns trabalhos contados duas vezes.
 - Corrigido o seletor de modelos que não exibia nem selecionava modelos em Ramificar sessão e se esticava por toda a janela ao escolher o modelo de um agente.
+- Corrigido o problema em que “Resumir e ramificar” em uma conversa longa falhava após cerca de um minuto.
 - Corrigido o problema em que imagens recusadas pelo Dreamina continuavam em andamento e bloqueavam as seguintes; agora falham com o motivo do Dreamina e pausam brevemente novas solicitações.
 - Corrigidas falhas em atualizações porque a versão anterior ainda estava fechando, inclusive no Linux após uma mudança no relógio do sistema e em servidores remotos ocupados.
 - Corrigidos avisos acima do campo de mensagem no celular, como o de limite de uso, flutuando com um espaço em vez de ficarem encostados nele.

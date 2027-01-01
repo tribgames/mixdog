@@ -83,6 +83,7 @@ This update keeps more of what was discussed when compacting long chats, lets yo
 - Fixed accidental taps on phones, tablets and touch-screen PCs triggering hidden buttons or cancelling a running Studio job.
 - Fixed some plans missing from Statistics and some work being counted twice.
 - Fixed the model picker not showing or selecting models in Fork session, and stretching across the window when choosing an agent's model.
+- Fixed “Summarize and fork” on a long conversation failing after about a minute.
 - Fixed refused Dreamina images staying running and blocking later ones; they now fail with Dreamina's reason and pause new requests briefly.
 - Fixed updates failing because the old version was still closing, including on Linux after a system clock change and on busy remote servers.
 - Fixed notices above the input on your phone, such as the usage limit, floating with a gap instead of sitting right on it.

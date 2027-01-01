@@ -81,6 +81,7 @@ Mit diesem Update merkt sich das Komprimieren langer Unterhaltungen mehr vom bis
 - Versehentliches Tippen auf Smartphones, Tablets und PCs mit Touchscreen löste ausgeblendete Schaltflächen aus oder brach eine laufende Studio-Aufgabe ab.
 - Einige Pläne fehlten in den Statistiken und manche Arbeiten wurden doppelt gezählt.
 - In „Sitzung abzweigen“ zeigte die Modellauswahl keine Modelle an und ließ keine Auswahl zu, und beim Wählen eines Agenten-Modells dehnte sie sich über das gesamte Fenster aus.
+- „Zusammenfassen und abzweigen“ brach bei einer langen Unterhaltung nach etwa einer Minute mit einem Fehler ab.
 - Von Dreamina abgelehnte Bilder blieben aktiv und blockierten weitere; sie enden jetzt mit dem Grund von Dreamina als fehlgeschlagen, und neue Anfragen pausieren kurz.
 - Updates schlugen fehl, weil die alte Version sich noch beendete, unter anderem unter Linux nach einer Änderung der Systemzeit und auf stark ausgelasteten Remote-Servern.
 - Hinweise über dem Eingabefeld auf dem Smartphone – etwa zum Nutzungslimit – schwebten mit einem Abstand darüber, statt direkt anzuliegen.

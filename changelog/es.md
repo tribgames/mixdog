@@ -82,6 +82,7 @@ Esta actualización conserva mejor lo conversado al compactar chats largos, perm
 - Se corrigió que los toques accidentales en teléfonos, tabletas y PC con pantalla táctil activaran botones ocultos o cancelaran un trabajo de Studio en curso.
 - Se corrigió que faltaran algunos planes en Estadísticas y que algunos trabajos se contaran dos veces.
 - Se corrigió que el selector de modelos no mostrara ni permitiera elegir modelos en Bifurcar sesión, y que se estirara por toda la ventana al elegir el modelo de un agente.
+- Se corrigió que «Resumir y bifurcar» en una conversación larga fallara al cabo de aproximadamente un minuto.
 - Se corrigió que las imágenes rechazadas por Dreamina quedaran en curso y bloquearan las siguientes; ahora fallan con el motivo de Dreamina y pausan brevemente las nuevas solicitudes.
 - Se corrigió que las actualizaciones fallaran porque la versión anterior seguía cerrándose, incluso en Linux tras un cambio de hora del sistema y en servidores remotos ocupados.
 - Se corrigió que los avisos sobre el editor de mensajes en el teléfono, como el límite de uso, flotaran separados en lugar de quedar pegados a él.

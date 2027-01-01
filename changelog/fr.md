@@ -82,6 +82,7 @@ Cette mise à jour retient mieux ce qui a été dit lors de la compaction des lo
 - Correction des appuis accidentels sur téléphone, tablette et PC à écran tactile qui déclenchaient des boutons masqués ou annulaient une tâche Studio en cours.
 - Correction de certains forfaits manquants dans Statistiques et de certains travaux comptés deux fois.
 - Correction du sélecteur de modèle qui n’affichait ou ne sélectionnait aucun modèle dans Bifurquer la session, et s’étirait sur toute la fenêtre lors du choix du modèle d’un agent.
+- Correction de « Résumer et bifurquer » sur une longue conversation qui échouait au bout d’environ une minute.
 - Correction des images refusées par Dreamina qui restaient en cours et bloquaient les suivantes ; elles échouent désormais avec le motif de Dreamina et les nouvelles requêtes patientent brièvement.
 - Correction des mises à jour qui échouaient parce que l’ancienne version était encore en train de se fermer, notamment sous Linux après un changement d’heure système et sur les serveurs distants chargés.
 - Correction des bandeaux au-dessus de la zone de saisie sur téléphone, comme la limite d’utilisation, qui flottaient avec un écart au lieu d’y être collés.
