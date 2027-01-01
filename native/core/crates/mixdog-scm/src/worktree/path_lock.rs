@@ -17,7 +17,9 @@ use sha2::Digest;
 use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
 
+use crate::engine::Repo;
 use crate::error::ScmFailure;
+use crate::locks::RepoGuard;
 use crate::repo::on_lane;
 use crate::worktree::ownership::pid_alive_or_unknown;
 
@@ -204,13 +206,46 @@ impl PathLock {
 
     /// `withAdvisoryLocks([target])`: waits for a live holder (up to Node's 5 s), reclaims a dead one's.
     pub(crate) async fn acquire(lane: MaintenanceIo, target: &Path, cancel: &CancellationToken) -> Result<Self, ScmFailure> {
-        Self::acquire_in(lane, &lock_directory(), target, TIMEOUT, cancel).await
+        Self::acquire_in(lane, &lock_directory(), target, Some(TIMEOUT), cancel).await
+    }
+
+    /// [`Self::acquire`] that waits as long as the holder lives.
+    pub(crate) async fn acquire_patiently(lane: MaintenanceIo, target: &Path, cancel: &CancellationToken) -> Result<Self, ScmFailure> {
+        Self::acquire_in(lane, &lock_directory(), target, None, cancel).await
+    }
+
+    /// The lock of `target` if nobody holds it now.
+    async fn acquire_free(lane: MaintenanceIo, target: &Path, cancel: &CancellationToken) -> Result<Option<Self>, ScmFailure> {
+        let token = new_token();
+        match try_create(lane, &lock_directory(), target, &token, cancel).await? {
+            Attempt::Taken(file) => Ok(Some(Self { file, token })),
+            Attempt::Held(..) => Ok(None),
+        }
+    }
+
+    /// The lock of `repo` and then that of `target` in it. While another process holds `target`, for as long as it lives, `repo` stays
+    /// free; what was read before the call is to be read again.
+    pub(crate) async fn acquire_with_repository(
+        repo: &Repo,
+        lane: MaintenanceIo,
+        target: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<(RepoGuard, Self), ScmFailure> {
+        loop {
+            let repository = repo.lock_repository().await?;
+            if let Some(path) = Self::acquire_free(lane, target, cancel).await? {
+                return Ok((repository, path));
+            }
+            drop(repository);
+            drop(Self::acquire_patiently(lane, target, cancel).await?);
+        }
     }
 
     /// `acquireAdvisoryLock`, step for step (`advisory-lock.mjs:124-199`).
-    async fn acquire_in(lane: MaintenanceIo, dir: &Path, target: &Path, timeout: Duration, cancel: &CancellationToken) -> Result<Self, ScmFailure> {
+    async fn acquire_in(lane: MaintenanceIo, dir: &Path, target: &Path, timeout: Option<Duration>, cancel: &CancellationToken) -> Result<Self, ScmFailure> {
         let token = new_token();
-        let deadline = std::time::Instant::now() + timeout;
+        let started = std::time::Instant::now();
+        let too_late = || timeout.is_some_and(|timeout| started.elapsed() >= timeout);
         let mut stale_retry_used = false;
         let timed_out =
             |file: &Path, pid: i64| ScmFailure::git(format!("Error: advisory lock timeout: {} ({}) held by pid {pid}", target.display(), file.display()));
@@ -232,7 +267,7 @@ impl PathLock {
                 let again = file.clone();
                 let second = on_lane(lane, cancel, move || read_token(&again)).await?;
                 if second != held {
-                    if std::time::Instant::now() >= deadline {
+                    if too_late() {
                         let second_pid = holder_pid(&second);
                         return Err(timed_out(&file, if second_pid != 0 { second_pid } else { pid }));
                     }
@@ -247,7 +282,7 @@ impl PathLock {
                     })
                     .await?;
                     mixdog_rt::time::sleep(Duration::from_millis(1 + u64::from(std::process::id()) % 5)).await;
-                    if std::time::Instant::now() < deadline {
+                    if !too_late() {
                         continue;
                     }
                     // Past the deadline exactly one more attempt is granted.
@@ -258,7 +293,7 @@ impl PathLock {
                     return Err(timed_out(&file, pid));
                 }
             }
-            if std::time::Instant::now() >= deadline {
+            if too_late() {
                 return Err(timed_out(&file, pid));
             }
             mixdog_rt::time::sleep(POLL).await;
@@ -280,15 +315,15 @@ mod tests {
         let (locks, target) = (dir.path().join("locks"), dir.path().join("folder"));
         std::fs::create_dir_all(&target).unwrap();
         let cancel = CancellationToken::new();
-        let held = PathLock::acquire_in(lane(), &locks, &target, Duration::from_millis(100), &cancel).await.unwrap();
+        let held = PathLock::acquire_in(lane(), &locks, &target, Some(Duration::from_millis(100)), &cancel).await.unwrap();
         let file = lock_file_for(&locks, &target);
         assert!(file.exists());
-        let refused = PathLock::acquire_in(lane(), &locks, &target, Duration::from_millis(30), &cancel).await.err().expect("a held path is not shared");
+        let refused = PathLock::acquire_in(lane(), &locks, &target, Some(Duration::from_millis(30)), &cancel).await.err().expect("a held path is not shared");
         assert!(refused.to_string().contains("advisory lock timeout"), "{refused}");
         drop(held);
         assert!(!file.exists(), "released with the guard");
         // A holder that is not a live process (no pid at all) never wedges the path.
         std::fs::write(&file, "0.stale").unwrap();
-        drop(PathLock::acquire_in(lane(), &locks, &target, Duration::from_millis(100), &cancel).await.expect("a dead holder's lock is reclaimed"));
+        drop(PathLock::acquire_in(lane(), &locks, &target, Some(Duration::from_millis(100)), &cancel).await.expect("a dead holder's lock is reclaimed"));
     }
 }

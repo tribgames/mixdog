@@ -29,6 +29,7 @@ use crate::worktree::merge::MergeResult;
 use crate::worktree::names;
 use crate::worktree::now_ms;
 use crate::worktree::ownership::Owner;
+use crate::worktree::registry::ARCHIVING;
 use crate::worktree::registry::Registry;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::settings::SettingsSource;
@@ -152,6 +153,9 @@ pub struct Worktrees {
     /// How many checkouts the idle limits had git and the files asked of.
     #[cfg(test)]
     pub(crate) looks: std::sync::atomic::AtomicUsize,
+    /// What a test does at a step of an archive.
+    #[cfg(test)]
+    pub(crate) steps: std::sync::Mutex<Option<Arc<dyn Fn(&str) + Send + Sync>>>,
 }
 
 /// The public shape of a record.
@@ -165,7 +169,8 @@ pub fn entry_json(record: &WorktreeRecord) -> Value {
         "baseCommit": record.base_commit,
         "createdAt": record.created_at,
         "ownerSessionId": record.owner_session_id,
-        "state": record.state,
+        // To a list one that is being archived is one that goes.
+        "state": if record.state == ARCHIVING { "deleting" } else { record.state.as_str() },
         "projectSubdir": record.extra.get("projectSubdir").cloned().unwrap_or_else(|| json!("")),
         "mergeTarget": record.merge_target,
         "warnings": record.extra.get("warnings").cloned().unwrap_or_else(|| json!([])),
@@ -309,8 +314,10 @@ fn process_runtime_token() -> &'static str {
 
 impl Worktrees {
     pub fn new(scm: Arc<Scm>, data_dir: PathBuf) -> Self {
+        let registry = Arc::new(Registry::new(&data_dir));
+        let _ = scm.registry.set(registry.clone());
         Self {
-            registry: Arc::new(Registry::new(&data_dir)),
+            registry,
             ledger: SnapshotLedger::new(),
             settings: None,
             activity: None,
@@ -322,6 +329,8 @@ impl Worktrees {
             looked: Default::default(),
             #[cfg(test)]
             looks: Default::default(),
+            #[cfg(test)]
+            steps: Default::default(),
             scm,
             data_dir,
         }
@@ -581,6 +590,9 @@ impl Worktrees {
             }
             if request.branch.is_some() && !request.existing_branch && branches.contains(&branch.to_lowercase()) {
                 return Err(errors::branch_occupied(branch, None, None, None));
+            }
+            if request.existing_branch {
+                self.assert_branch_not_archived(&facts.common_dir, &branch, cancel).await?;
             }
             let path = names::managed_path(&self.data_dir, &facts.common_dir, &slug);
             // A new checkout at this path: no size measured for an earlier one counts.

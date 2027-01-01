@@ -2,13 +2,17 @@
 //! New task default or an explicit choice) or by `requestWorktree`, and provisioned at the
 //! start of the next turn (or at once, for a New Task's first send); plus `selectBranch`.
 
+use mixdog_scm::worktree::archive::ARCHIVE_REFS;
 use mixdog_scm::worktree::restore;
 
 use super::*;
 
-/// The refusal of a turn whose worktree is gone: Node's gate throws its own text here, not the code's default.
+/// The refusal of a turn whose worktree is gone: Node's gate throws its own text here, not the code's default. Where its work was
+/// saved it also tells why it did not come back and where that work is.
 fn recovery_refusal(missing: ScmFailure) -> ScmFailure {
+    let saved = missing.message().filter(|why| why.contains(ARCHIVE_REFS)).map(|why| format!("{RECOVERY_TURN_REFUSAL} {why}"));
     match missing.detail().cloned() {
+        Some(detail) if let Some(text) = saved => ScmFailure::coded_with_message(errors::WORKTREE_MISSING, detail, text),
         Some(detail) => ScmFailure::coded_with_message(errors::WORKTREE_MISSING, detail, RECOVERY_TURN_REFUSAL),
         None => missing,
     }
@@ -74,6 +78,11 @@ impl Inner {
                 self.ops.make_dir(cwd, cancel).await?;
                 self.identify_restored(&record, cwd).await;
                 self.host.checkout_restored(session).await;
+                // Who looked at the folder while it was gone looks again.
+                if let Some(mut workspace) = self.live_workspace(session).await.filter(JsonValue::is_object) {
+                    workspace["restoredAt"] = record.extra.get("restoredAt").cloned().unwrap_or_default();
+                    self.host.publish_workspace(session, Some(workspace)).await;
+                }
                 Ok(())
             }
             Ok(_) => Ok(()),
@@ -83,6 +92,21 @@ impl Inner {
             }
             Err(failure) => Err(failure),
         }
+    }
+
+    /// Brings the worktree back that the cleanup saved and took from the conversation, where that is its folder. Turns wait for it; one
+    /// that runs there already has brought it back itself.
+    pub(super) async fn restore_archived(self: &Arc<Self>, session: &str, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let Some(taken) = self.ops.wt.retired_of_session(session, cancel).await?.filter(|taken| taken.saved.is_some()) else { return Ok(()) };
+        // Neither a removal nor another move of the conversation runs meanwhile; where one does, its folder is not this one any more.
+        let Ok(_moving) = self.gate.begin_transition(session, "restore") else { return Ok(()) };
+        let Some(view) = self.host.session(session).filter(|view| view.agent_since.is_none()) else { return Ok(()) };
+        let cwd = if view.runtime_cwd.is_empty() { view.cwd.as_deref().unwrap_or_default() } else { &view.runtime_cwd };
+        if !is_within(&taken.record.path, cwd) {
+            return Ok(());
+        }
+        let Ok(_held) = self.gate.hold_checkout_folder("", &taken.record.path, true) else { return Ok(()) };
+        self.ensure_checkout(session, &view, cancel).await
     }
 
     pub(super) async fn prepare_turn_workspace(

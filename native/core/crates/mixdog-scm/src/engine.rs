@@ -31,6 +31,9 @@ use crate::locks::RepoLocks;
 use crate::repo;
 use crate::repo::RepoIdentity;
 use crate::repo::on_lane;
+use crate::worktree::paths::same_path;
+use crate::worktree::registry::Registry;
+use crate::worktree::registry::Retired;
 
 pub struct Scm {
     pub git: Git,
@@ -49,6 +52,8 @@ pub struct Scm {
     pub(crate) cli_probes: std::sync::Mutex<CliProbes>,
     /// The lane of the requests a caller waits for ([`Self::serving`]); without one they run on `lane`.
     request_lane: std::sync::OnceLock<InteractiveIo>,
+    /// The registry of the managed worktrees, whose archived ones hold their branch though git knows no checkout of it.
+    pub(crate) registry: std::sync::OnceLock<Arc<Registry>>,
 }
 
 #[derive(Default)]
@@ -90,7 +95,19 @@ impl Scm {
             gh_program,
             cli_probes: Default::default(),
             request_lane: std::sync::OnceLock::new(),
+            registry: std::sync::OnceLock::new(),
         })
+    }
+
+    /// The archived worktree of the repository at `common_dir` that comes back on `branch`.
+    pub(crate) async fn archived_on(&self, common_dir: &Path, branch: &str, cancel: &CancellationToken) -> Result<Option<Retired>, ScmFailure> {
+        let Some(registry) = self.registry.get().cloned() else { return Ok(None) };
+        let (common, branch) = (common_dir.to_string_lossy().into_owned(), branch.to_owned());
+        on_lane(self.lane, cancel, move || {
+            let holds = |entry: &Retired| entry.saved.is_some() && entry.branch == branch && same_path(&entry.record.repo_common_dir, &common);
+            Ok(registry.retired()?.into_iter().find(holds))
+        })
+        .await?
     }
 
     /// The lane [`Self::serving`] runs a request's jobs on (the first one set holds).

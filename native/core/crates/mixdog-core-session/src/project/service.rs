@@ -387,8 +387,12 @@ impl ProjectService {
             && rows.iter().all(|row| row["id"].as_str() != Some(id))
             && let Some(retired) = self.worktrees.retired_entry_of(id, cancel).await?
         {
+            let _admitted = self.workspaces.folder_admission(None).admit(&[PathBuf::from(&retired.record.path)], true).await?;
+            Worktrees::assert_given_up(&retired, flag(&input, "force"))?;
             // Its folder went already: it is only no longer made again, and its branch stays.
-            self.worktrees.forget_retired(&retired, false, cancel).await?;
+            if !self.worktrees.forget_retired(&retired, false, cancel).await? {
+                return Err(errors::busy_with("folder-in-use", None, entry_id, None));
+            }
             return Ok(json!({ "removed": { "removed": true }, "entryId": entry_id, "path": retired.record.path }));
         }
         let row = rows

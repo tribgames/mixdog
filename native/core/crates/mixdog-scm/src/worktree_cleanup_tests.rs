@@ -41,6 +41,9 @@ use crate::worktree::removal::RootCleanup;
 use crate::worktree::restore::Checkout;
 use crate::worktree::settings::WorktreeSettings;
 
+#[path = "worktree_archive_tests.rs"]
+mod worktree_archive_tests;
+
 const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
@@ -160,7 +163,7 @@ async fn world<const N: usize>(owners: [(&str, &str); N]) -> (World, [WorktreeRe
     let world = World { _guard: guard, data, repo, worktrees, users, known, cancel, began: now_ms() };
     // The notice before the first removal was given long ago.
     std::fs::create_dir_all(world.store()).unwrap();
-    std::fs::write(world.store().join("first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
+    std::fs::write(world.store().join("first-cleanup.json"), r#"{"toldAt":0,"rule":3}"#).unwrap();
     (world, records)
 }
 
@@ -278,6 +281,12 @@ fn sized(path: &Path, bytes: u64) {
     std::fs::File::create(path).unwrap().set_len(bytes).unwrap();
 }
 
+/// Puts `draft.txt` into the checkout in a way git cannot give back: announced, its bytes not added.
+fn unsaved(record: &WorktreeRecord) {
+    std::fs::write(Path::new(&record.path).join("draft.txt"), "mine").unwrap();
+    git(Path::new(&record.path), &["add", "-N", "draft.txt"]);
+}
+
 fn commit(at: &Path, message: &str) {
     git(at, &["add", "-A"]);
     git(at, &["commit", "-q", "--allow-empty", "-m", message]);
@@ -369,12 +378,12 @@ async fn a_restored_checkout_has_its_folder_links_and_dependency_setup_again() {
     assert_eq!((&made.extra["setup"]["pending"], &made.extra["setup"]["reinstall"]), (&json!(true), &json!(["node_modules"])));
 }
 
-/// Above the limit in all, a day without a use is what it takes, the longest idle goes first, and one with work in it neither goes
-/// nor makes another go.
+/// Above the limit in all, a day without a use is what it takes, the longest idle goes first, and one that cannot go does not make
+/// another go.
 #[tokio::test]
 async fn above_the_limit_the_longest_idle_clean_one_goes_after_a_day() {
     let (world, [first, second, third]) = world([FIRST, SECOND, ("s3", "third")]).await;
-    std::fs::write(Path::new(&third.path).join("draft.txt"), "mine").unwrap();
+    unsaved(&third);
     let began = world.began;
     world.know(|known| {
         known.activity = [("s1", 30), ("s2", 20), ("s3", 10)].map(|(id, at)| (id.to_owned(), began + at * MINUTE)).into();
@@ -465,7 +474,7 @@ async fn an_agent_goes_on_only_in_the_worktree_it_worked_in() {
     assert_eq!(goes_on(&path, worked).await, Ok(()), "its conversation does");
 }
 
-/// Rules 1 and 3: whatever may be work, and every use, keeps the checkout. Each case is undone again, and the checkout that was
+/// Rules 1 and 3: what may be work nobody can save, and every use, keeps the checkout. Each case is undone again, and the checkout that was
 /// kept through all of them goes at the end.
 #[tokio::test]
 async fn work_doubt_and_use_keep_an_idle_worktree() {
@@ -480,12 +489,7 @@ async fn work_doubt_and_use_keep_an_idle_worktree() {
     world.ignore("private/\n");
     let tracked = std::fs::read(path.join("a.txt")).unwrap();
 
-    std::fs::write(path.join("note.txt"), "mine").unwrap();
-    kept("an untracked file").await;
-    std::fs::remove_file(path.join("note.txt")).unwrap();
-
     std::fs::write(path.join("a.txt"), "edited\n").unwrap();
-    kept("an uncommitted edit").await;
     for flag in ["assume-unchanged", "skip-worktree"] {
         git(&path, &["update-index", &format!("--{flag}"), "a.txt"]);
         assert_eq!(git(&path, &["status", "--porcelain"]), "", "git hides the edit");
@@ -544,12 +548,6 @@ async fn work_doubt_and_use_keep_an_idle_worktree() {
     off.settings = Some(WorktreeSettings { auto_cleanup: false, ..a_day() });
     let report = world.worktrees.run_worktree_cleanup(&world.sessions(), &off, &world.cancel).await.unwrap();
     assert_eq!(report["removed"], json!([]), "cleanup turned off");
-
-    let before = rev(&path, "HEAD");
-    std::fs::write(path.join("a.txt"), "work\n").unwrap();
-    commit(&path, "work");
-    kept("commits the target lacks").await;
-    git(&path, &["reset", "-q", "--hard", &before]);
 
     // What another core of the same data directory runs in it keeps it too.
     let mut elsewhere = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" })
@@ -1208,46 +1206,28 @@ async fn an_interrupted_restore_is_ended_by_whoever_comes_next() {
     assert_eq!(world.turn(&path, "s1").await.unwrap(), Checkout::Ready);
 }
 
-/// Changes the base branch's history has at the same path, as they are, do not keep a checkout; a change of its own, the same
-/// content somewhere else, staged content and a stash of its branch do. A list still counts them all as changes.
+/// Uncommitted changes come back with their checkout although the base branch has every one of them, from the cleanup a person asks for
+/// too.
 #[tokio::test]
-async fn changes_the_base_branch_has_already_do_not_keep_a_checkout() {
+async fn changes_the_base_branch_has_already_go_and_come_back_with_their_checkout() {
     let (world, []) = world([]).await;
     let write = |at: &Path, name: &str, text: &str| std::fs::write(at.join(name), text).unwrap();
     write(&world.repo, "known.txt", "one");
     commit(&world.repo, "one");
     let entry = world.worktrees.create(env_request(&world), &world.cancel).await.unwrap();
     let path = PathBuf::from(&entry.path);
-    for text in ["two", "three"] {
-        write(&world.repo, "known.txt", text);
-        write(&world.repo, "new.txt", &format!("new {text}"));
-        commit(&world.repo, text);
+    for at in [&world.repo, &path] {
+        write(at, "known.txt", "two");
+        write(at, "added.txt", "added");
     }
-    let kept = async |why: &str| {
-        let report = world.pass(25 * HOUR).await;
-        assert_eq!(report["removed"], json!([]), "{why}: {report}");
-    };
-    write(&path, "known.txt", "two");
-    git(&path, &["stash"]);
-    write(&path, "known.txt", "two");
-    write(&path, "new.txt", "new two");
-    kept("stashed").await;
-    git(&path, &["stash", "drop", "-q"]);
-    write(&path, "new.txt", "mine");
-    kept("its own").await;
-    write(&path, "new.txt", "new two");
-    write(&path, "copy.txt", "new two");
-    kept("another path").await;
-    std::fs::remove_file(path.join("copy.txt")).unwrap();
-    git(&path, &["add", "new.txt"]);
-    kept("staged").await;
-    git(&path, &["reset", "-q"]);
+    commit(&world.repo, "two");
 
-    assert_eq!(world.pass(23 * HOUR).await["removed"], json!([]));
-    let rows = world.worktrees.list_managed(&HashSet::new(), &HashSet::new(), true, false, &world.cancel).await.unwrap();
-    assert_eq!(rows[0]["dirty"], 2);
-    let report = world.pass(25 * HOUR).await;
-    assert_eq!((&report["removed"], path.exists()), (&json!([entry.id]), false), "{report}");
+    for asked in [false, true] {
+        let report = if asked { world.clean_up_now(25 * HOUR).await } else { world.pass(25 * HOUR).await };
+        assert_eq!((&report["removed"], path.exists()), (&json!([entry.id]), false), "{report}");
+        restored(world.turn(&path, "s1").await.unwrap());
+        assert_eq!(git(&path, &["status", "--porcelain"]), "M known.txt\n?? added.txt", "as git() trims it");
+    }
 }
 
 /// What belongs to a conversation goes only when its worktree is given up.
@@ -1299,7 +1279,9 @@ async fn what_is_left_of_a_folder_deleted_by_hand_goes_alone() {
     assert!(!world.worktrees.drop_leftover(entry, &world.cancel).await.unwrap());
     assert_eq!((world.record(&first.id).await.unwrap(), world.registered()), (before, 5));
     assert!(git(&world.repo, &["worktree", "list", "--porcelain"]).matches("locked mixdog session=").count() == 3);
+    world.users.busy.store(true, Ordering::SeqCst);
     assert_eq!(world.pass(25 * HOUR).await["pruned"], json!([]));
+    world.users.busy.store(false, Ordering::SeqCst);
     assert!(path.join("draft.txt").exists(), "an ordinary worktree with work in it");
 
     std::fs::remove_dir_all(&path).unwrap();
@@ -1682,7 +1664,7 @@ async fn stays(world: &World, record: &WorktreeRecord, agreed: &Option<String>, 
 #[tokio::test]
 async fn the_first_cleanup_is_announced_and_waits_for_a_day() {
     let (world, [first, second]) = world([FIRST, SECOND]).await;
-    std::fs::write(Path::new(&second.path).join("draft.txt"), "mine").unwrap();
+    unsaved(&second);
     let marker = world.store().join("first-cleanup.json");
     std::fs::write(&marker, r#"{"toldAt":0}"#).unwrap();
     let (told, shown): (Arc<Mutex<Vec<usize>>>, Arc<AtomicBool>) = Default::default();
@@ -1865,6 +1847,8 @@ async fn work_that_went_is_not_vouched_for_by_what_stayed_beside_it() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("project.id"), "an-id").unwrap();
     std::fs::write(folder.join("the user's.txt"), "mine").unwrap();
+    // Announced only, which git cannot give back.
+    git(&folder, &["add", "-N", "the user's.txt"]);
     let pass = async |later: i64| {
         let report = world.pass(later).await;
         (report["removed"].clone(), world.worktrees.looks.swap(0, Ordering::SeqCst))
@@ -1872,6 +1856,7 @@ async fn work_that_went_is_not_vouched_for_by_what_stayed_beside_it() {
     assert_eq!(pass(25 * HOUR).await, (json!([]), 1));
     assert_eq!(pass(26 * HOUR).await, (json!([]), 0), "nothing changed");
     std::fs::remove_file(folder.join("the user's.txt")).unwrap();
+    git(&folder, &["reset", "-q"]);
     assert_eq!(pass(27 * HOUR).await, (json!([first.id]), 1));
 }
 

@@ -169,7 +169,7 @@ impl Inner {
     }
 
     /// The session's worktree the idle cleanup took, made again. One that cannot be is given up: the session works
-    /// elsewhere now and asked for a worktree, so it gets a new one.
+    /// elsewhere now and asked for a worktree, so it gets a new one. Not one whose work was saved with it: that is not passed over.
     async fn taken_worktree(
         &self,
         session: &str,
@@ -180,7 +180,7 @@ impl Inner {
         let Some(retired) = self.ops.wt.retired_of_session(session, cancel).await? else { return Ok(None) };
         assert_retained_fits(&retired.record, project, project_path)?;
         match self.ops.wt.restore_session_worktree(&self.ops.owner(session), cancel).await {
-            Err(failure) if failure.code() == Some(errors::WORKTREE_MISSING) => {
+            Err(failure) if failure.code() == Some(errors::WORKTREE_MISSING) && retired.saved.is_none() => {
                 tracing::warn!(id = %retired.record.id, "the worktree cannot be made again, a new one is made: {failure}");
                 self.ops.wt.forget_retired_of_session(session, false, cancel).await?;
                 Ok(None)
@@ -284,6 +284,7 @@ impl Inner {
         let (tx_id, journal) = transaction;
         let (branch, create) = branch_choice;
         let project_path = previous.project_path.clone();
+        self.restore_branch(&project_path, branch, cancel).await?;
         let mut project = self.ops.inspect(&project_path, cancel).await?;
         let resolved = if options.in_place.is_some() {
             self.held_or_switched(session, previous, &mut project, branch_choice, journal, cancel).await?
@@ -388,12 +389,19 @@ impl Inner {
         } else {
             None
         };
+        let mut retired = false;
         let _unused = match &entry {
             Some(entry) => {
                 self.ops.assert_removable(&entry.id, force, session, cancel).await?;
                 Some(self.take_unused(std::path::Path::new(&entry.path), Some(session), true, by_user).await?)
             }
-            None => None,
+            None => {
+                if let Some(taken) = self.ops.wt.retired_of_session(session, cancel).await? {
+                    Worktrees::assert_given_up(&taken, force)?;
+                    retired = true;
+                }
+                None
+            }
         };
         let mut result = json!({ "revision": previous.revision, "workspace": previous.to_value() });
         if previous.is_bound() {
@@ -423,6 +431,10 @@ impl Inner {
         }
         let Some(entry) = entry else {
             let taken = self.ops.wt.forget_retired_of_session(session, false, cancel).await?;
+            if retired && !taken {
+                // Made again meanwhile: an ordinary worktree, which nobody was asked about.
+                return Err(folder_in_use(Vec::new()));
+            }
             return Ok(with_fields(result, vec![("removed", if taken { json!({ "removed": true }) } else { JsonValue::Null })]));
         };
         let revision = result["revision"].as_u64().unwrap_or(previous.revision);

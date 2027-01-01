@@ -36,7 +36,7 @@ use crate::worktree::registry::WorktreeRecord;
 /// The `state` of a listed worktree whose checkout the cleanup took and that is made again when its conversation goes on.
 pub const RETIRED: &str = "retired";
 
-/// A retired worktree as a row of the list: no folder, so nothing to count or measure.
+/// A retired worktree as a row of the list: no folder, so nothing to measure, and only what was saved with it to count.
 fn retired_row(entry: &Retired, live: &HashSet<String>, retained: &HashSet<String>) -> Value {
     let owned_by = |sessions: &HashSet<String>| entry.record.owner_session_id.as_ref().is_some_and(|id| sessions.contains(id));
     let mut row = entry_json(&entry.record);
@@ -48,9 +48,9 @@ fn retired_row(entry: &Retired, live: &HashSet<String>, retained: &HashSet<Strin
         ("retained", json!(owned_by(retained))),
         ("ownerLive", json!(owned_by(live))),
         ("removable", json!(false)),
-        ("dirty", json!(0)),
+        ("dirty", json!(entry.saved.as_ref().map_or(0, |saved| saved.dirty))),
         ("ignored", json!(0)),
-        ("unmerged", json!(0)),
+        ("unmerged", json!(entry.saved.as_ref().map_or(0, |saved| saved.unmerged))),
         ("sizeBytes", json!(0)),
         ("sizeComplete", json!(true)),
         ("pinned", json!(is_pinned(&entry.record))),
@@ -242,10 +242,8 @@ impl Worktrees {
             return self.put_record(cancel, current).await;
         }
         let entry = self.retired_entry_of(entry_id, cancel).await?.ok_or_else(missing)?;
-        let (id, session) = (entry.record.id, entry.record.owner_session_id);
-        let kept =
-            self.with_registry(cancel, move |registry| registry.change_retired(&id, session.as_deref(), |entry| mark(&mut entry.record, pinned))).await?;
-        kept.map(|_| ()).ok_or_else(missing)
+        let kept = self.with_registry(cancel, move |registry| registry.change_retired(&entry, |entry| mark(&mut entry.record, pinned))).await?;
+        if kept { Ok(()) } else { Err(missing()) }
     }
 
     /// The manual list: every managed worktree with its retention; `removable` also says what the idle limits of the cleanup choose,
@@ -280,8 +278,10 @@ impl Worktrees {
             (policy.dirty, policy.unmerged) = (held, unmerged);
         }
         // A repository inside a checkout is told by this alone: the rows do not look for one.
-        for (at, dirty, unmerged) in self.work_that_stands(&records, cancel).await? {
-            (policy[at].dirty, policy[at].unmerged) = (policy[at].dirty.max(dirty), policy[at].unmerged.max(unmerged));
+        for (at, told) in self.work_that_stands(&records, cancel).await? {
+            let policy = &mut policy[at];
+            (policy.dirty, policy.unmerged) = (policy.dirty.max(told.dirty), policy.unmerged.max(told.unmerged));
+            policy.archivable = told.archivable;
         }
         // `None`: the marks could not be read. A row then carries no `ownerArchived` and no `cleanupReason` (both optional in
         // `DesktopManagedWorktreeRow`): unknown is not "not archived" and not "kept".

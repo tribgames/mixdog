@@ -17,6 +17,7 @@ use crate::locks::RepoGuard;
 use crate::repo::on_lane;
 use crate::repo::operation_in_progress;
 use crate::repo::operation_verb;
+use crate::worktree::errors;
 
 /// The reset the pane asks for a dirty work tree to confirm.
 pub const RESET_DIRTY_CODE: &str = "git-reset-dirty-worktree";
@@ -96,6 +97,11 @@ mod tests {
 impl Repo {
     pub async fn write_scope(&self) -> Result<WriteScope<'_>, ScmFailure> {
         Ok(WriteScope { repo: self, _guard: self.lock_work_tree().await? })
+    }
+
+    /// [`Self::write_scope`] of the whole repository, as the archive of a worktree takes it: none begins meanwhile.
+    async fn repository_scope(&self) -> Result<WriteScope<'_>, ScmFailure> {
+        Ok(WriteScope { repo: self, _guard: self.lock_repository().await? })
     }
 
     async fn has_head(&self) -> Result<bool, ScmFailure> {
@@ -568,14 +574,24 @@ impl Repo {
     pub async fn rename_branch(&self, value: &str, next: &str) -> Result<String, ScmFailure> {
         let branch = self.checked_branch(value).await?;
         let next = self.checked_branch(next).await?;
-        let _scope = self.write_scope().await?;
+        let _scope = self.repository_scope().await?;
+        self.assert_not_archived(&branch).await?;
         self.run(&["branch", "-m", &branch, &next]).await
     }
 
     pub async fn delete_branch(&self, value: &str) -> Result<String, ScmFailure> {
         let branch = self.checked_branch(value).await?;
-        let _scope = self.write_scope().await?;
+        let _scope = self.repository_scope().await?;
+        self.assert_not_archived(&branch).await?;
         self.run(&["branch", "-d", &branch]).await
+    }
+
+    /// The branch of an archived worktree stays as it was left: its checkout comes back on it.
+    async fn assert_not_archived(&self, branch: &str) -> Result<(), ScmFailure> {
+        match self.scm.archived_on(&self.identity.common_dir, branch, &self.cancel).await? {
+            Some(_) => Err(errors::branch_retained()),
+            None => Ok(()),
+        }
     }
 
     /// NUL-separated names `git ls-files` prints for a pathspec list.

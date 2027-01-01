@@ -43,13 +43,13 @@ use crate::repo::operation_in_progress;
 use crate::repo::operation_verb;
 use crate::worktree::errors::DirtyDetail;
 use crate::worktree::manager::Worktrees;
+use crate::worktree::no_index_refresh;
 
 const IDENTITY_PATH: &str = ".mixdog/project.id";
 const RECOVERY_REF_PREFIX: &str = "refs/mixdog/carry/";
 /// Untracked files beyond these limits are refused rather than snapshotted.
 pub(crate) const UNTRACKED_MAX_BYTES: u64 = 256 * 1024 * 1024;
 pub(crate) const UNTRACKED_MAX_FILES: usize = 10_000;
-const CHECK_ATTR_CHUNK: usize = 200;
 /// `CE_INTENT_TO_ADD` in an index entry's flags (`git add -N`).
 const INTENT_TO_ADD_FLAG: u64 = 0x2000_0000;
 /// Recovery commits are Mixdog's own, independent of the user's identity config.
@@ -271,7 +271,9 @@ impl Worktrees {
     }
 
     pub(crate) async fn inspect_checkout(&self, top: &Path, subdir: &str, cancel: &CancellationToken) -> Result<Checkout, ScmFailure> {
-        let status = self.gtext(top, &["status", "--porcelain=v2", "-z", "--untracked-files=all"], &RunOptions::read(), cancel).await?;
+        // Without a refresh of the index: the cleanup reads from that file's time when the checkout was last used.
+        let options = RunOptions { read_limit: true, ..no_index_refresh() };
+        let status = self.gtext(top, &["status", "--porcelain=v2", "-z", "--untracked-files=all"], &options, cancel).await?;
         let identity = identity_path(subdir);
         let all = parse_status_v2(&status);
         let rows: Vec<StatusRow> = all.iter().filter(|r| !(r.untracked && r.path == identity)).cloned().collect();
@@ -289,22 +291,14 @@ impl Worktrees {
         Ok(self.inspect_checkout(top, subdir, cancel).await?.files)
     }
 
-    async fn filtered_paths(&self, top: &Path, paths: &[String], cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
-        let mut filtered = Vec::new();
-        for chunk in paths.chunks(CHECK_ATTR_CHUNK) {
-            let mut args = vec!["check-attr", "-z", "filter", "--"];
-            args.extend(chunk.iter().map(String::as_str));
-            let out = self.gtext(top, &args, &RunOptions::read(), cancel).await?;
-            let fields: Vec<&str> = out.split('\0').collect();
-            let mut at = 0;
-            while at + 2 < fields.len() {
-                if !matches!(fields[at + 2], "unspecified" | "unset") {
-                    filtered.push(fields[at].to_owned());
-                }
-                at += 3;
-            }
+    pub(crate) async fn filtered_paths(&self, top: &Path, paths: &[String], cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
+        if paths.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(filtered)
+        let options = RunOptions { input: Some((paths.join("\0") + "\0").into_bytes()), ..RunOptions::read() };
+        let out = self.gtext(top, &["check-attr", "-z", "--stdin", "filter"], &options, cancel).await?;
+        let fields: Vec<&str> = out.split('\0').collect();
+        Ok(fields.chunks_exact(3).filter(|row| !matches!(row[2], "unspecified" | "unset")).map(|row| row[0].to_owned()).collect())
     }
 
     /// Index entries git does not look at (their edits are invisible to status, so a carry
@@ -523,7 +517,8 @@ impl Worktrees {
         built
     }
 
-    async fn keep_recovery_ref(&self, cwd: &Path, snap: &Snap, label: &str, cancel: &CancellationToken) -> Result<String, ScmFailure> {
+    /// A commit of the working tree of `snap` whose first parent is its HEAD and whose second parent is the commit of its index.
+    pub(crate) async fn state_commit(&self, cwd: &Path, snap: &Snap, purpose: &str, cancel: &CancellationToken) -> Result<String, ScmFailure> {
         let options = RunOptions { extra_env: COMMIT_ENV.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), ..RunOptions::default() };
         let commit = |tree: String, parents: Vec<String>, message: String| {
             let options = options.clone();
@@ -537,13 +532,24 @@ impl Worktrees {
                 Ok::<_, ScmFailure>(self.gtext(cwd, &refs, &options, cancel).await?.trim().to_owned())
             }
         };
-        let index_commit = commit(snap.index.clone(), vec![snap.head.clone()], format!("mixdog: staged changes carried into worktree {label}")).await?;
-        let state_commit = commit(
-            snap.tree.clone(),
-            vec![snap.head.clone(), index_commit],
-            format!("mixdog: uncommitted changes (untracked included) carried into worktree {label}"),
-        )
-        .await?;
+        let index_commit = commit(snap.index.clone(), vec![snap.head.clone()], format!("mixdog: staged changes {purpose}")).await?;
+        commit(snap.tree.clone(), vec![snap.head.clone(), index_commit], format!("mixdog: uncommitted changes (untracked included) {purpose}")).await
+    }
+
+    /// What the commit at `reference` holds, as [`Self::state_commit`] made it.
+    pub(crate) async fn snap_at(&self, cwd: &Path, reference: &str, cancel: &CancellationToken) -> Result<Snap, ScmFailure> {
+        let rev = |spec: String| async move {
+            Ok::<_, ScmFailure>(self.gtext(cwd, &["rev-parse", "--verify", &spec], &RunOptions::default(), cancel).await?.trim().to_owned())
+        };
+        Ok(Snap {
+            head: rev(format!("{reference}^1")).await?,
+            index: rev(format!("{reference}^2^{{tree}}")).await?,
+            tree: rev(format!("{reference}^{{tree}}")).await?,
+        })
+    }
+
+    async fn keep_recovery_ref(&self, cwd: &Path, snap: &Snap, label: &str, cancel: &CancellationToken) -> Result<String, ScmFailure> {
+        let state_commit = self.state_commit(cwd, snap, &format!("carried into worktree {label}"), cancel).await?;
         let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let reference = format!("{RECOVERY_REF_PREFIX}{label}-{millis}");
         self.gtext(cwd, &["update-ref", "-m", &format!("mixdog: carry into worktree {label}"), &reference, &state_commit], &RunOptions::default(), cancel)
@@ -694,15 +700,8 @@ impl Worktrees {
     /// ref stays.
     pub async fn restore_from_recovery_ref(&self, top: &Path, subdir: &str, reference: &str, cancel: &CancellationToken) -> Result<String, ScmFailure> {
         Self::assert_recovery_ref(reference)?;
-        let rev = |spec: String| async move {
-            Ok::<_, ScmFailure>(self.gtext(top, &["rev-parse", "--verify", &spec], &RunOptions::default(), cancel).await?.trim().to_owned())
-        };
-        let snap = Snap {
-            head: rev(format!("{reference}^1")).await?,
-            index: rev(format!("{reference}^2^{{tree}}")).await?,
-            tree: rev(format!("{reference}^{{tree}}")).await?,
-        };
-        let head = rev("HEAD^{commit}".into()).await?;
+        let snap = self.snap_at(top, reference, cancel).await?;
+        let head = self.gtext(top, &["rev-parse", "--verify", "HEAD^{commit}"], &RunOptions::default(), cancel).await?.trim().to_owned();
         let checkout = self.inspect_checkout(top, subdir, cancel).await?;
         if head != snap.head || !checkout.files.is_empty() {
             return Err(DirtyDetail {

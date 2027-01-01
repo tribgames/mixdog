@@ -129,10 +129,11 @@ impl Worktrees {
     pub async fn branch_occupancy(&self, project: &Path, session_id: Option<&str>, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
         let facts = self.inspect_repo(project, cancel).await?;
         // The branch list, the worktree list and the registry are read together (Node `listBranchOccupancy`).
-        let (commits, worktrees, records) = tokio::try_join!(
+        let (commits, worktrees, records, retired) = tokio::try_join!(
             self.local_branch_commits(&facts.project_path, cancel),
             self.list_git_worktrees(&facts.project_path, cancel),
             self.all_records(cancel),
+            self.with_registry(cancel, |registry| registry.retired()),
         )?;
         let common = facts.common_dir.to_string_lossy().into_owned();
         let managed: Vec<_> = records.into_iter().filter(|r| same(&r.repo_common_dir, &common)).collect();
@@ -142,7 +143,12 @@ impl Worktrees {
             .map(|(branch, _)| {
                 // A prunable registration (its folder is gone) holds nothing.
                 let Some(holder) = worktrees.iter().find(|w| w.branch.as_deref() == Some(branch) && !w.prunable) else {
-                    return json!({ "branch": branch, "kind": "free" });
+                    let archived =
+                        retired.iter().find(|entry| entry.saved.is_some() && entry.branch == *branch && same(&entry.record.repo_common_dir, &common));
+                    return match archived.map(|entry| &entry.record) {
+                        Some(record) => json!({ "branch": branch, "kind": "session", "sessionId": record.owner_session_id, "path": record.path }),
+                        None => json!({ "branch": branch, "kind": "free" }),
+                    };
                 };
                 if same(&holder.path, &top) {
                     return json!({ "branch": branch, "kind": "current", "path": holder.path });
@@ -329,7 +335,23 @@ impl Worktrees {
             let owner = record.and_then(|r| r.owner_session_id);
             return Err(errors::branch_occupied(branch.to_owned(), Some(holder.path), Some(if owner.is_some() { "session" } else { "external" }), owner));
         }
-        Ok(())
+        self.assert_branch_not_archived(&facts.common_dir, branch, cancel).await
+    }
+
+    /// `WORKTREE_BRANCH_OCCUPIED` for the branch of an archived worktree, which comes back on it as it was left.
+    pub(crate) async fn assert_branch_not_archived(&self, common_dir: &Path, branch: &str, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        match self.scm().archived_on(common_dir, branch, cancel).await? {
+            Some(entry) => Err(errors::branch_occupied(branch.to_owned(), Some(entry.record.path), Some("session"), entry.record.owner_session_id)),
+            None => Ok(()),
+        }
+    }
+
+    /// Refuses, as of a checkout that stands, to merge the branch of a worktree archived with uncommitted changes.
+    async fn assert_archived_clean(&self, facts: &RepoFacts, branch: &str, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        match self.scm().archived_on(&facts.common_dir, branch, cancel).await?.and_then(|entry| entry.saved).filter(|saved| saved.dirty > 0) {
+            Some(saved) => Err(errors::merge_source_dirty("", saved.dirty)),
+            None => Ok(()),
+        }
     }
 
     /// Merges a worktree's branch into the project folder's checked-out `target`. `project_path`
@@ -376,6 +398,7 @@ impl Worktrees {
         let facts = self.inspect_repo(project, cancel).await?;
         let repo = self.scm().open(&facts.project_path, cancel).await?;
         let _lock = repo.lock_repository().await?;
+        self.assert_archived_clean(&facts, source, cancel).await?;
         let result = self.scm().merge_branch_into_checkout(cancel, &facts.project_path, source, Some(target), confirmed, None).await?;
         repo.touched();
         Ok(result.to_json())
@@ -581,7 +604,7 @@ impl Worktrees {
         let common = facts.common_dir.to_string_lossy().into_owned();
         let held =
             self.all_records(cancel).await?.into_iter().any(|r| r.branch.as_deref() == Some(request.branch.as_str()) && same(&r.repo_common_dir, &common));
-        if held {
+        if held || self.scm().archived_on(&facts.common_dir, &request.branch, cancel).await?.is_some() {
             return Err(errors::branch_retained());
         }
         let target_commit = request.target_commit.clone().unwrap_or_default();
@@ -622,6 +645,7 @@ impl Worktrees {
                 return Err(errors::merge_source_dirty(operation.map_or("", crate::repo::operation_verb), dirty.len() as u64));
             }
         }
+        self.assert_archived_clean(facts, &request.branch, cancel).await?;
         let merged = self.scm().merge_branch_into_checkout(cancel, project, &request.branch, Some(target), true, None).await?;
         // A managed worktree remembers where it was merged (its later removal checks against it).
         if merged.merged

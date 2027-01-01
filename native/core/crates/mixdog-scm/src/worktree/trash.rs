@@ -68,6 +68,36 @@ fn holds_foreign_contents(path: &Path, meta: &std::fs::Metadata, volume: u64, mo
     }
 }
 
+/// What is mounted from elsewhere below a folder.
+pub(crate) struct Mounts {
+    volume: u64,
+    /// As they are spelled from the folder; None when they cannot be told.
+    points: Option<HashSet<PathBuf>>,
+}
+
+#[cfg(test)]
+pub(crate) static TEST_MOUNTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+impl Mounts {
+    /// `None`: the folder cannot be looked at.
+    pub(crate) fn below(root: &Path) -> Option<Self> {
+        let real = std::fs::canonicalize(root).ok()?;
+        let volume = volume_of(&std::fs::metadata(&real).ok()?);
+        let points = mixdog_statefile::mount_points();
+        #[cfg(test)]
+        let points = points.map(|points| points.into_iter().chain(TEST_MOUNTS.lock().unwrap().iter().cloned()).collect::<HashSet<_>>());
+        let within = |points: HashSet<PathBuf>| points.iter().filter_map(|point| Some(root.join(point.strip_prefix(&real).ok()?))).collect();
+        Some(Self { volume, points: points.map(within) })
+    }
+
+    /// Whether `path`, a file or folder below the folder, is one of them.
+    pub(crate) fn holds(&self, path: &Path, meta: &std::fs::Metadata) -> bool {
+        // A file of Windows with a reparse point is one all the same.
+        (cfg!(unix) || meta.is_dir()) && holds_foreign_contents(path, meta, self.volume, self.points.as_ref())
+            || self.points.as_ref().is_some_and(|points| points.contains(path))
+    }
+}
+
 fn volume_of(meta: &std::fs::Metadata) -> u64 {
     #[cfg(unix)]
     {
@@ -268,18 +298,31 @@ fn why_it_stays(error: &std::io::Error) -> String {
 /// Renames `folder`, one below `root`, the root of the worktrees, into the trash of `store_root`; the text of the refusal when
 /// it stays. The name it gets is all the record of it there is: a full disk has no room for one of its own.
 pub(crate) fn into_trash(root: &Path, folder: &Path, store_root: &Path, label: &str, last: Last) -> Result<PathBuf, String> {
+    let target = name_in_trash(store_root, label);
+    move_within(root, folder, &target, last).map(|()| target)
+}
+
+/// A name of the trash nothing has: what lies there by it is swept by whatever pass comes next.
+pub(crate) fn name_in_trash(store_root: &Path, label: &str) -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let trash = store_root.join(TRASH_DIR);
-    let target = trash.join(format!("{label}-{}-{}-{}", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    store_root.join(TRASH_DIR).join(format!("{label}-{}-{}-{}", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Renames `folder` to `target`, both below `root`, the root of the worktrees, and nothing at `target`; the text of the refusal
+/// when it stays.
+pub(crate) fn move_within(root: &Path, folder: &Path, target: &Path, last: Last) -> Result<(), String> {
     let mut refused = String::new();
     for attempt in 0..=RETRIES {
-        for path in [folder, &target] {
+        for path in [folder, target] {
             last_check(&Unlaned, root, path, last)?;
         }
+        if std::fs::symlink_metadata(target).is_ok() {
+            return Err("something else is at the place it goes to".into());
+        }
         // Made again for every try: a deletion that ends removes the empty trash.
-        let moved = std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(folder, &target));
+        let moved = std::fs::create_dir_all(target.parent().unwrap_or(root)).and_then(|()| std::fs::rename(folder, target));
         match moved {
-            Ok(()) => return Ok(target),
+            Ok(()) => return Ok(()),
             Err(error) => refused = why_it_stays(&error),
         }
         if attempt < RETRIES {

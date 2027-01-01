@@ -42,6 +42,7 @@ use crate::worktree::manager::is_snapshot;
 use crate::worktree::no_index_refresh;
 use crate::worktree::ownership::Lease;
 use crate::worktree::path_lock::PathLock;
+use crate::worktree::registry::ARCHIVING;
 use crate::worktree::registry::Retired;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::Auto;
@@ -320,6 +321,7 @@ impl Worktrees {
                 final_check_timeout: options.final_check_timeout,
                 idle: options.idle.clone().filter(|_| comes_back),
                 cleanup: options.idle.clone(),
+                archive: comes_back,
                 ..AutoOptions::default()
             };
             let kept_start = report.kept.len();
@@ -368,6 +370,11 @@ impl Worktrees {
         let is_retained = record.owner_session_id.as_ref().is_some_and(|id| options.retained.contains(id));
         if !record.shared_session_ids.is_empty() {
             keep(report, record, "shared");
+            return Ok(None);
+        }
+        if record.state == ARCHIVING {
+            self.settle_archiving(&record.id, None, cancel).await?;
+            keep(report, record, "changed");
             return Ok(None);
         }
         if record.state == "creating" || record.state == "recovery" {

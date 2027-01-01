@@ -15,7 +15,6 @@ use crate::error::ScmFailure;
 use crate::repo::discover;
 use crate::repo::on_lane;
 use crate::repo::resolve_refs;
-use crate::worktree::in_base::Asked;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::measure::GONE;
 use crate::worktree::measure::covered_by;
@@ -66,6 +65,8 @@ struct Work {
     mark: Mark,
     dirty: u64,
     unmerged: u64,
+    /// Git can keep all of it ([`Worktrees::archivable`]).
+    archivable: bool,
     /// Its files and folders as they were, and those of the project they were compared with: the worktree holds work as long as none
     /// of them changed.
     files: Vec<(PathBuf, String)>,
@@ -74,10 +75,11 @@ struct Work {
 impl Work {
     fn stands(&self) -> bool {
         let Some(now) = Mark::read(self.mark.record.clone()) else { return false };
-        if self.unmerged > 0 {
-            return self.mark.same_commits(&now);
+        // Commits alone are work as long as they are the same.
+        if self.files.is_empty() {
+            return self.unmerged > 0 && self.mark.same_commits(&now);
         }
-        self.mark == now && !self.files.is_empty() && self.files.iter().all(|(path, stamp)| stamp_of(path, true).as_ref() == Some(stamp))
+        self.mark == now && self.files.iter().all(|(path, stamp)| stamp_of(path, true).as_ref() == Some(stamp))
     }
 }
 
@@ -87,8 +89,6 @@ struct Known {
     work: Option<Work>,
     /// A write some look found: the last use is no earlier.
     used_at: i64,
-    /// What the base branch's history was last asked for, and whether it has all of it.
-    in_base: Option<(Asked, bool)>,
 }
 
 /// By worktree id, for this process.
@@ -113,14 +113,6 @@ impl Looked {
         self.with(record, |known| known.used_at)
     }
 
-    pub(crate) fn known_in_base(&self, record: &WorktreeRecord, asked: &Asked) -> Option<bool> {
-        self.with(record, |known| known.in_base.as_ref().filter(|(known, _)| known == asked).map(|(_, all)| *all))
-    }
-
-    pub(crate) fn found_in_base(&self, record: &WorktreeRecord, asked: Asked, all: bool) {
-        self.with(record, |known| known.in_base = Some((asked, all)));
-    }
-
     /// A look found no work, and a write at `used_at`.
     pub(crate) fn found_no_work(&self, record: &WorktreeRecord, used_at: i64) {
         self.with(record, |known| {
@@ -128,6 +120,24 @@ impl Looked {
             known.used_at = known.used_at.max(used_at);
         });
     }
+
+    /// A look found a write at `used_at` in one that has work.
+    pub(crate) fn found_use(&self, record: &WorktreeRecord, used_at: i64) {
+        self.with(record, |known| known.used_at = known.used_at.max(used_at));
+    }
+
+    /// The work of `record` turned out to be nothing git gives back as it is: it keeps the checkout while it stands.
+    pub(crate) fn keeps(&self, record: &WorktreeRecord) {
+        self.with(record, |known| known.work.iter_mut().for_each(|work| work.archivable = false));
+    }
+}
+
+/// What a look told of a worktree with work in it.
+#[derive(Clone, Copy)]
+pub(crate) struct Told {
+    pub dirty: u64,
+    pub unmerged: u64,
+    pub archivable: bool,
 }
 
 /// What stands at `at` as it is, with what a folder holds; `None` when that cannot be told.
@@ -173,7 +183,7 @@ impl Worktrees {
     pub(crate) async fn remember_work(
         &self,
         mark: Mark,
-        (dirty, unmerged): (u64, u64),
+        Told { dirty, unmerged, archivable }: Told,
         local: Local,
         nested: Option<String>,
         cancel: &CancellationToken,
@@ -186,14 +196,14 @@ impl Worktrees {
             let own = |rel: &str| !rel.contains('\u{fffd}') && !includes.iter().any(|root| covered_by(root, rel.trim_end_matches('/')));
             let entries = local.dirty.iter().map(|rel| (rel, rel.ends_with('/')));
             let mut files = Vec::new();
-            let whole = unmerged > 0 || entries.filter(|(rel, _)| own(rel)).all(|(rel, folder)| add_entry(&base, rel, folder, &mut files));
+            let whole = entries.filter(|(rel, _)| own(rel)).all(|(rel, folder)| add_entry(&base, rel, folder, &mut files));
             if !whole {
                 files.clear();
             }
             files.extend(local.told_by);
             let nested = nested.map(|rel| below(&base, &rel).join(".git"));
             files.extend(nested.and_then(|at| stamp_of(&at, true).filter(|stamp| stamp != GONE).map(|stamp| (at, stamp))));
-            Work { mark, dirty, unmerged, files }
+            Work { mark, dirty, unmerged, archivable, files }
         })
         .await?;
         let record = work.mark.record.clone();
@@ -201,8 +211,8 @@ impl Worktrees {
         Ok(())
     }
 
-    /// The dirty and unmerged counts of those of `records` whose remembered work still stands, by their place.
-    pub(crate) async fn work_that_stands(&self, records: &[WorktreeRecord], cancel: &CancellationToken) -> Result<Vec<(usize, u64, u64)>, ScmFailure> {
+    /// What was told of those of `records` whose remembered work still stands, by their place.
+    pub(crate) async fn work_that_stands(&self, records: &[WorktreeRecord], cancel: &CancellationToken) -> Result<Vec<(usize, Told)>, ScmFailure> {
         let found: Vec<(usize, Work)> =
             records.iter().enumerate().filter_map(|(at, record)| self.looked().with(record, |known| known.work.clone()).map(|work| (at, work))).collect();
         let found: Vec<(usize, Work)> = found.into_iter().filter(|(at, work)| work.mark.record == records[*at]).collect();
@@ -212,7 +222,7 @@ impl Worktrees {
         on_lane(self.scm().lane, cancel, move || {
             let standing = |(at, work): &(usize, Work)| {
                 mixdog_rt::job_progress();
-                work.stands().then_some((*at, work.dirty, work.unmerged))
+                work.stands().then_some((*at, Told { dirty: work.dirty, unmerged: work.unmerged, archivable: work.archivable }))
             };
             found.iter().filter_map(standing).collect()
         })

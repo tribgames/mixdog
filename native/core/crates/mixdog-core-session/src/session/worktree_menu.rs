@@ -89,6 +89,12 @@ impl Inner {
         if wanted.is_empty() {
             return Ok(json!({ "sessionIds": holding }));
         }
+        // What was saved of a worktree, or is being saved, is its work.
+        for owner in self.ops.wt.archived_owners(cancel).await? {
+            if wanted.contains(&owner) && !holding.contains(&owner) {
+                holding.push(owner);
+            }
+        }
         for row in self.list_rows(cancel).await? {
             if row["kind"] == "snapshot" {
                 continue;

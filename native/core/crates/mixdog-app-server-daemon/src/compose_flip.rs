@@ -4912,10 +4912,14 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                 channel_runtime: channel_runtime.clone(),
                 channel_admin: channel_admin.clone(),
                 hooks: hook_status.clone(),
+                folders: extension_host.clone(),
                 bridge: bridges.clone(),
                 config: config.clone(),
                 live: live_surface.clone(),
                 memory: (!skip_memory).then(|| memory.clone()),
+                main_route: config_hosts.clone(),
+                catalog: b.catalog.clone(),
+                remote: built_remote.runtime.clone(),
             }),
             harness_tools: Arc::new(crate::compose_domains::DaemonHarnessTools::new(
                 &tool_pool,
@@ -5490,6 +5494,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         )),
         mixdog_core_session::session::worktree::AdmissionGate::new(),
     );
+    workspaces.end_with(close_requested.clone());
     late_workspaces.bind(Arc::new(workspaces.clone())).map_err(|_| ComposeError::AlreadyBound("session workspaces"))?;
     let resolver = Arc::new(crate::project_workspaces::SessionProjectWorkspaces::new(
         Arc::new(mixdog_core_session::session::thread_settings::WorkspaceFolders::new(workspace.clone(), session_lanes())),

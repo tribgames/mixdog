@@ -9,6 +9,9 @@
 //! into place. So whatever stands at the path without the signature is somebody else's (another core,
 //! an earlier version, a person) and is left alone, and what carries it is whole: its record is
 //! written then, by whoever comes next if need be.
+//!
+//! One that was archived with its work gets that back first and is compared with what was saved before it is signed. What was saved goes
+//! only once the checkout is in the registry; whatever fails before leaves it where it is and says where that is.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
@@ -29,6 +32,9 @@ use tokio_util::sync::CancellationToken;
 use crate::error::ScmFailure;
 use crate::error::answered;
 use crate::repo::on_lane;
+use crate::worktree::archive::Look;
+use crate::worktree::archive::fingerprint;
+use crate::worktree::archive::look;
 use crate::worktree::errors;
 use crate::worktree::housekeeping;
 use crate::worktree::housekeeping::repo_cwd;
@@ -42,9 +48,11 @@ use crate::worktree::now_ms;
 use crate::worktree::ownership::Owner;
 use crate::worktree::ownership::pid_alive_or_unknown;
 use crate::worktree::path_lock::PathLock;
+use crate::worktree::registry::ARCHIVING;
 use crate::worktree::registry::Retired;
 use crate::worktree::registry::RetiredLink;
 use crate::worktree::registry::STORE_DIR;
+use crate::worktree::registry::Saved;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::below;
 use crate::worktree::settings::WorktreeSettings;
@@ -85,12 +93,12 @@ fn lies_in(folder: &Path, path: &Path) -> bool {
     is_within(folder, path) || is_within(&canonical_path(folder), &canonical_path(path))
 }
 
-fn new_attempt() -> String {
+pub(crate) fn new_attempt(kind: char) -> String {
     use sha2::Digest;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let seed = format!("{}:{nanos}:{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    format!("r{}", &crate::repo::hex(&sha2::Sha256::digest(seed.as_bytes()))[..10])
+    format!("{kind}{}", &crate::repo::hex(&sha2::Sha256::digest(seed.as_bytes()))[..10])
 }
 
 /// Where `attempt` builds the checkout of `record`: short, as the checkout's paths must fit there too, and at the same depth.
@@ -210,10 +218,11 @@ impl Worktrees {
         }
         if let Some(record) = self.record_containing(cwd, cancel).await? {
             let mut current = record;
-            if Self::is_automatic(&current) {
+            if Self::is_automatic(&current) || current.state == ARCHIVING {
                 let opened = self.scm().open(&repo_cwd(&current), cancel).await?;
-                let _lock = opened.lock_repository().await?;
-                if let Some(read) = self.record(cancel, &current.id).await? {
+                let (_lock, held) = PathLock::acquire_with_repository(&opened, self.scm().lane, Path::new(&current.path), cancel).await?;
+                // As it is under the locks; an archive that stopped half way is ended.
+                if let Some(read) = self.settle_archiving(&current.id, Some(held), cancel).await? {
                     current = read;
                 }
                 if Self::is_automatic(&current) && self.settle_automatic(&mut current, cancel).await?.is_none() {
@@ -288,6 +297,21 @@ impl Worktrees {
         Ok(all.into_iter().filter(|entry| entry.record.id == entry_id).max_by_key(|entry| entry.retired_at))
     }
 
+    /// The archived worktree of the repository at `common_dir` that comes back on `branch`.
+    pub async fn archived_on(&self, common_dir: &Path, branch: &str, cancel: &CancellationToken) -> Result<Option<Retired>, ScmFailure> {
+        self.scm().archived_on(common_dir, branch, cancel).await
+    }
+
+    /// The conversations work was saved of with their worktree, or is being saved.
+    pub async fn archived_owners(&self, cancel: &CancellationToken) -> Result<HashSet<String>, ScmFailure> {
+        self.with_registry(cancel, |registry| {
+            let moving = registry.read()?.into_values().filter(|record| record.state == ARCHIVING);
+            let saved = registry.retired()?.into_iter().filter(|entry| entry.saved.is_some()).map(|entry| entry.record);
+            Ok(moving.chain(saved).filter_map(|record| record.owner_session_id).collect())
+        })
+        .await
+    }
+
     /// The worktree the idle cleanup last took from the session.
     pub async fn retired_of_session(&self, session_id: &str, cancel: &CancellationToken) -> Result<Option<Retired>, ScmFailure> {
         let all = self.with_registry(cancel, |registry| registry.retired()).await?;
@@ -315,7 +339,7 @@ impl Worktrees {
         if owner.runtime_token.trim().is_empty() || held(self.read_owner_lease(record, cancel).await?) {
             return Ok(());
         }
-        let _path = PathLock::acquire(self.scm().lane, Path::new(&record.path), cancel).await?;
+        let _path = PathLock::acquire_patiently(self.scm().lane, Path::new(&record.path), cancel).await?;
         if Path::new(&record.path).exists() && !held(self.read_owner_lease(record, cancel).await?) {
             self.write_owner_lease(record, owner, cancel).await?;
         }
@@ -323,6 +347,17 @@ impl Worktrees {
     }
 
     async fn restore(&self, entry: Retired, owner: &Owner, cancel: &CancellationToken) -> Result<WorktreeRecord, ScmFailure> {
+        let (record, branch, saved) = (entry.record.clone(), entry.branch.clone(), entry.saved.clone());
+        match (self.restore_entry(entry, owner, cancel).await, saved) {
+            (Err(error), Some(saved)) if !error.is_unanswered() => {
+                let why = crate::worktree::reconcile::describe(&error);
+                Err(gone(&record, format!("{why} Its uncommitted changes are kept in git, branch {branch}: {}", saved.reference)))
+            }
+            (made, _) => made,
+        }
+    }
+
+    async fn restore_entry(&self, entry: Retired, owner: &Owner, cancel: &CancellationToken) -> Result<WorktreeRecord, ScmFailure> {
         let record = &entry.record;
         if !Path::new(&record.repo_common_dir).exists() {
             return Err(gone(record, "The worktree's repository no longer exists.".into()));
@@ -334,8 +369,7 @@ impl Worktrees {
                 return Err(gone(record, format!("The worktree's project folder cannot be opened: {}", crate::worktree::reconcile::describe(&error))));
             }
         };
-        let _lock = repo.lock_repository().await?;
-        let _path = PathLock::acquire(self.scm().lane, Path::new(&record.path), cancel).await?;
+        let (_lock, _path) = PathLock::acquire_with_repository(&repo, self.scm().lane, Path::new(&record.path), cancel).await?;
         // Read again under the locks: another turn or core may have made it meanwhile.
         let (id, session) = (record.id.clone(), record.owner_session_id.clone());
         let (standing, entry) = self
@@ -351,12 +385,20 @@ impl Worktrees {
         if standing.is_some() {
             return Err(occupied(&entry.record));
         }
+        if let Some(saved) = &entry.saved {
+            self.end_retired(saved).await?;
+        }
         let record = match self.settle_attempt_held(&entry).await? {
             Some(record) => record,
             None => self.build(&entry, &top_level, cancel).await?,
         };
         if !owner.runtime_token.trim().is_empty() && record.owner_session_id.as_deref() == Some(owner.session_id.as_str()) {
             self.write_owner_lease(&record, owner, &CancellationToken::new()).await?;
+        }
+        if let Some(saved) = &entry.saved
+            && let Err(error) = self.end_saved(saved).await
+        {
+            tracing::warn!(id = %record.id, "what was saved of a restored worktree is given up later: {error}");
         }
         repo.touched();
         self.sizes().forget(Path::new(&record.path));
@@ -371,15 +413,22 @@ impl Worktrees {
             return Err(occupied(&entry.record));
         }
         self.assert_branch_as_left(entry, cancel).await?;
+        if let Some(saved) = &entry.saved {
+            let now = self.scm().git.outcome(cancel, top_level, &["rev-parse", "--verify", "--quiet", &saved.reference], &Default::default()).await?;
+            if now.stdout_text().trim() != saved.commit {
+                return Err(gone(&entry.record, "What was saved of the worktree is not there any more.".into()));
+            }
+        }
         let settings = self.current_settings().await;
         let entries = self.read_include_entries(top_level, cancel).await?;
         let env_files = self.untracked_env_files(top_level, cancel).await?;
         let plan = self.plan_includes(top_level, &entries, env_files, cancel).await?;
         let root = Path::new(&entry.record.path).parent().map(Path::to_path_buf).unwrap_or_default();
-        self.assert_checkout_fits(top_level, &entry.head, plan.copy_bytes, &root, settings.size_warn_bytes, true, cancel).await?;
+        let whole_state = entry.saved.as_ref().map_or(&entry.head, |saved| &saved.commit);
+        self.assert_checkout_fits(top_level, whole_state, plan.copy_bytes, &root, settings.size_warn_bytes, true, cancel).await?;
         // From here an attempt is made whole or taken back: a turn stopped meanwhile leaves neither half.
         let whole = CancellationToken::new();
-        let attempt = new_attempt();
+        let attempt = new_attempt('r');
         self.name_attempt(entry, Some(attempt.clone())).await?;
         let made = match self.make_again(entry, &attempt, top_level, plan, &whole).await {
             Ok(record) => self.register(entry, &attempt, record).await,
@@ -394,11 +443,9 @@ impl Worktrees {
     }
 
     async fn name_attempt(&self, entry: &Retired, attempt: Option<String>) -> Result<(), ScmFailure> {
-        let (id, session) = (entry.record.id.clone(), entry.record.owner_session_id.clone());
-        let named = self
-            .with_registry(&CancellationToken::new(), move |registry| registry.change_retired(&id, session.as_deref(), |entry| entry.attempt = attempt))
-            .await?;
-        named.map(|_| ()).ok_or_else(|| gone(&entry.record, "The worktree no longer exists.".into()))
+        let known = entry.clone();
+        let named = self.with_registry(&CancellationToken::new(), move |registry| registry.change_retired(&known, |entry| entry.attempt = attempt)).await?;
+        if named { Ok(()) } else { Err(gone(&entry.record, "The worktree no longer exists.".into())) }
     }
 
     /// Deletes what the attempt that did not finish made; the checkout it had put in place first goes back to where it was built.
@@ -499,14 +546,31 @@ impl Worktrees {
         // A registration whose folder is gone would still claim the path.
         self.prune_registration(&entry.record, true, cancel).await?;
         let there = WorktreeRecord { path: built.to_string_lossy().into_owned(), ..entry.record.clone() };
-        self.scm().git.run(cancel, top_level, &["worktree", "add", &there.path, &entry.branch]).await?;
+        // What was saved is written by itself: no hook of the repository adds to it or changes it.
+        let add: &[&str] = if entry.saved.is_some() { &["worktree", "add", "--no-checkout"] } else { &["worktree", "add"] };
+        self.scm().git.run(cancel, top_level, &[add, &[there.path.as_str(), entry.branch.as_str()]].concat()).await?;
         if self.checkout_head_commit(&there, cancel).await?.as_deref() != Some(entry.head.as_str()) {
             return Err(gone(&entry.record, format!("The worktree's branch {} was moved to another commit.", entry.branch)));
         }
+        let replayed = match &entry.saved {
+            Some(saved) => Some(self.replay(entry, saved, &built, cancel).await?),
+            None => None,
+        };
         let reason = format!("mixdog session={}", entry.record.owner_session_id.as_deref().unwrap_or("undefined"));
         self.scm().git.run(cancel, top_level, &["worktree", "lock", "--reason", &reason, &there.path]).await?;
         let (retired, base) = (entry.clone(), built.clone());
         let (skipped, ledger) = on_lane(self.scm().lane, cancel, move || furnish(&base, &retired, &plan)).await??;
+        if let Some(replayed) = replayed {
+            let base = built.clone();
+            let as_saved = move || {
+                let mut now = look(&base, &HashSet::new(), true)?;
+                now.retain(|rel, _| replayed.contains_key(rel));
+                Ok::<_, ScmFailure>(fingerprint(&now) == fingerprint(&replayed))
+            };
+            if !on_lane(self.scm().lane, cancel, as_saved).await?? {
+                return Err(gone(&entry.record, "Its local files would have replaced what was saved of it.".into()));
+            }
+        }
 
         let mut record = entry.record.clone();
         let made = |mode: &str| ledger.iter().filter(|item| item.status == "created" && item.mode == mode).map(|item| item.rel.clone()).collect::<Vec<_>>();
@@ -519,6 +583,9 @@ impl Worktrees {
         record.extra.shift_remove("disposableReason");
         record.extra.shift_remove("archivedAt");
         record.extra.insert("restoredAt".into(), json!(now_ms()));
+        if let Some(saved) = &entry.saved {
+            record.extra.insert("restoredArchive".into(), json!(saved.token));
+        }
         // A file watcher git started there would hold the folder (Windows).
         self.stop_file_watcher(&built, cancel).await?;
         let signature = Signature { attempt: attempt.to_owned(), record: record.clone() };
@@ -526,6 +593,18 @@ impl Worktrees {
             return Err(if Path::new(&record.path).exists() { occupied(&record) } else { failure });
         }
         Ok(record)
+    }
+
+    /// Writes what was saved into the new checkout at `built` and compares it: its files.
+    async fn replay(&self, entry: &Retired, saved: &Saved, built: &Path, cancel: &CancellationToken) -> Result<Look, ScmFailure> {
+        let snap = self.snap_at(built, &saved.commit, cancel).await?;
+        self.write_snapshot(built, &snap, None, true, cancel).await?;
+        let folder = built.to_path_buf();
+        let files = on_lane(self.scm().lane, cancel, move || look(&folder, &HashSet::new(), true)).await??;
+        if snap.head != entry.head || self.checkout_snapshot(built, None, cancel).await? != snap || fingerprint(&files) != saved.fingerprint {
+            return Err(gone(&entry.record, "The worktree did not come back as it was saved.".into()));
+        }
+        Ok(files)
     }
 
     /// Enters the checkout that stands in the registry, unless its id is another's by now.
@@ -563,7 +642,7 @@ impl Worktrees {
             match self.forget_retired(&entry, settings.auto_cleanup && settings.delete_branch, cancel).await {
                 Err(error) if error.is_unanswered() => return Err(error),
                 Err(error) => tracing::warn!(id = %entry.record.id, "the removed worktree of a deleted conversation was not given up: {error}"),
-                Ok(()) => {}
+                Ok(_) => {}
             }
         }
         Ok(())
@@ -573,17 +652,21 @@ impl Worktrees {
     pub async fn forget_retired_of_session(&self, session_id: &str, delete_branch: bool, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
         let mut found = false;
         while let Some(entry) = self.retired_of_session(session_id, cancel).await? {
-            self.forget_retired(&entry, delete_branch, cancel).await?;
-            found = true;
+            found |= self.forget_retired(&entry, delete_branch, cancel).await?;
         }
         Ok(found)
     }
 
-    pub async fn forget_retired(&self, entry: &Retired, delete_branch: bool, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+    /// `false`: nothing was given up, as it is an ordinary worktree again.
+    pub async fn forget_retired(&self, entry: &Retired, delete_branch: bool, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
         let record = &entry.record;
-        // One an interrupted restore had put in place is an ordinary worktree again.
         if self.settle_attempt(entry, cancel).await? {
-            return Ok(());
+            return Ok(false);
+        }
+        if let Some(saved) = &entry.saved
+            && !self.give_up_saved(entry, saved, cancel).await?
+        {
+            return Ok(false);
         }
         let created = record.extra.get("existingBranch").and_then(Value::as_bool) == Some(false);
         if delete_branch
@@ -607,7 +690,8 @@ impl Worktrees {
         for (name, error) in self.run_root_cleanups(record, |cleanup| cleanup.only_when_given_up()).await {
             tracing::warn!(id = %record.id, "worktree cleanup {name}: {error}");
         }
-        let (id, session) = (record.id.clone(), record.owner_session_id.clone());
-        self.with_registry(cancel, move |registry| registry.forget_retired(&id, session.as_deref())).await
+        let forgotten = entry.clone();
+        let found = self.with_registry(cancel, move |registry| registry.forget_retired(&forgotten)).await?;
+        Ok(found || entry.saved.is_some())
     }
 }

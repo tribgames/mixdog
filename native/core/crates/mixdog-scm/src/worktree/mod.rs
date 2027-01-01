@@ -2,6 +2,7 @@
 //! merge backend, the registry and the manager.
 
 pub mod activity;
+pub mod archive;
 pub mod branches;
 pub mod carry;
 pub mod dependencies;
@@ -9,7 +10,6 @@ pub mod disk;
 pub mod errors;
 pub mod housekeeping;
 pub mod idle;
-pub(crate) mod in_base;
 pub mod include;
 pub mod isolated;
 pub mod listing;

@@ -2,8 +2,9 @@
 //! ([`select_worktree_cleanup`], pure), and the pass itself. A clean worktree whose branch is
 //! merged goes once nothing used it for `unused_days`, or after a day while there are more of
 //! them than the limit allows; use is what happened in its folder, never that the conversation which opened it goes on
-//! elsewhere. A conversation that works in it keeps the branch and makes the checkout again when it goes on. One with work in it stays whole, unless a person who cleans up lets its reproducible folders go. The session layer
-//! supplies activity and favorites. The first removal on a data directory is announced and waits a day.
+//! elsewhere. A conversation that works in it keeps the branch and makes the checkout again when it goes on. One with work in it
+//! goes by the same limits once that is saved ([`Worktrees::archive`]); where git cannot keep all of it, it stays whole, unless a
+//! person who cleans up lets its reproducible folders go. The session layer supplies activity and favorites. The first removal on a data directory is announced and waits a day.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
@@ -22,6 +23,7 @@ use crate::error::answered;
 use crate::locks::path_key;
 use crate::repo::on_lane;
 use crate::worktree::housekeeping::remnant;
+use crate::worktree::looked::Told;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
@@ -51,7 +53,7 @@ const PRUNE_IDLE_MS: i64 = 7 * DAY_MS;
 const DAY_MS: i64 = 24 * 60 * 60_000;
 const NOTICE_FILE: &str = "first-cleanup.json";
 /// What the notice was about: a notice of an earlier rule told of fewer removals and counts as none.
-const NOTICE_RULE: i64 = 2;
+const NOTICE_RULE: i64 = 3;
 
 /// One managed worktree as the policy sees it (an inspected list row, `in_use` added).
 #[derive(Clone, Debug, Default)]
@@ -62,6 +64,8 @@ pub struct CleanupRow {
     pub state: String,
     pub dirty: u64,
     pub unmerged: u64,
+    /// Its uncommitted changes and unmerged commits can be saved, so they do not keep it.
+    pub archivable: bool,
     pub in_use: bool,
     pub owner_session_id: Option<String>,
     pub shared_session_ids: Vec<String>,
@@ -125,22 +129,24 @@ fn pickable_when_clean(row: &CleanupRow, options: &SelectOptions<'_>) -> bool {
         && options.now - row_activity(row) >= options.floor()
 }
 
-/// Whether a row counts towards the limit: one that holds work does not, or it would make others go and stay itself.
-fn counts(row: &CleanupRow) -> bool {
-    row.dirty == 0 && row.unmerged == 0 && !row.is_snapshot && row.state == "ready"
+/// Whether the work in a worktree keeps it.
+fn held(row: &CleanupRow) -> bool {
+    (row.dirty > 0 || row.unmerged > 0) && !row.archivable
 }
 
-/// Ready branch worktrees that are clean, merged, not in use, not kept by the user, not shared, not a favorite
+/// Whether a row counts towards the limit: one its work keeps does not, or it would make others go and stay itself.
+fn counts(row: &CleanupRow) -> bool {
+    !held(row) && !row.is_snapshot && row.state == "ready"
+}
+
+/// Ready branch worktrees that are clean and merged or can be saved, not in use, not kept by the user, not shared, not a favorite
 /// session's and idle, chosen by the unused-days then the count limit, longest idle first.
 pub fn select_worktree_cleanup(rows: &[CleanupRow], settings: &WorktreeSettings, options: &SelectOptions<'_>) -> Vec<Selected> {
     if !settings.auto_cleanup {
         return Vec::new();
     }
-    let mut candidates: Vec<(&CleanupRow, i64)> = rows
-        .iter()
-        .filter(|row| row.dirty == 0 && row.unmerged == 0 && !row.orphaned && pickable_when_clean(row, options))
-        .map(|row| (row, row_activity(row)))
-        .collect();
+    let mut candidates: Vec<(&CleanupRow, i64)> =
+        rows.iter().filter(|row| !held(row) && !row.orphaned && pickable_when_clean(row, options)).map(|row| (row, row_activity(row))).collect();
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| locale_compare(&a.0.id, &b.0.id)));
     let aged_before = (settings.unused_days > 0).then(|| options.now - options.idle_ms.unwrap_or(settings.unused_days as i64 * DAY_MS));
     let counted = rows.iter().filter(|row| counts(row)).count();
@@ -317,7 +323,12 @@ impl IdlePass<'_> {
     /// Whether what earlier passes found is enough where nothing changed since: a person who asks, and a volume that runs out of
     /// space, get a look of their own.
     fn recalls(&self) -> bool {
-        !self.options.explicit && self.idle_ms.is_none()
+        !self.options.explicit && self.archives()
+    }
+
+    /// Whether what holds work goes too, once it is saved: on a volume that runs out of space there is no room for the copies that takes.
+    fn archives(&self) -> bool {
+        self.idle_ms.is_none()
     }
 
     fn removal(&self, before: i64) -> AutoOptions {
@@ -328,6 +339,7 @@ impl IdlePass<'_> {
             final_check_timeout: self.options.final_check_timeout.unwrap_or(FINAL_DIRTY_CHECK_TIMEOUT),
             idle: Some(idle.clone()),
             cleanup: Some(idle),
+            archive: self.archives(),
             ..AutoOptions::default()
         }
     }
@@ -414,6 +426,11 @@ mod tests {
         working[0].dirty = 1;
         working[1].unmerged = u64::MAX;
         assert!(pick(&working, &usual, false, None).is_empty());
+        // What can be saved counts and goes like any other, by its age among them.
+        working[0].archivable = true;
+        assert_eq!(pick(&working, &usual, false, None), [("w16".to_owned(), CleanupReason::Count)]);
+        working[0].created_at -= DAY_MS;
+        assert_eq!(pick(&working, &usual, false, None), [("w00".to_owned(), CleanupReason::Count)]);
         // Turned off by a limit of 0.
         assert!(pick(&over, &settings(0, 0), false, None).is_empty());
     }
@@ -578,8 +595,9 @@ impl Worktrees {
             let select = pass.select(1);
             let Some(pick) = select_worktree_cleanup(&choice.rows, pass.settings, &select).pop() else { return Ok(None) };
             if !std::mem::replace(&mut choice.recalled, true) {
-                for (at, dirty, unmerged) in self.work_that_stands(&choice.records, cancel).await? {
-                    (choice.rows[at].dirty, choice.rows[at].unmerged) = (dirty, unmerged);
+                for (at, told) in self.work_that_stands(&choice.records, cancel).await? {
+                    let row = &mut choice.rows[at];
+                    (row.dirty, row.unmerged, row.archivable) = (told.dirty, told.unmerged, told.archivable);
                 }
                 continue;
             }
@@ -596,23 +614,36 @@ impl Worktrees {
             let Some((other, before)) = look else { return Ok(Some((at, pick))) };
             let id = choice.rows[other].id.clone();
             let Some(record) = choice.records.iter().find(|record| record.id == id) else { return Ok(None) };
-            self.inspect_row(&mut choice.rows[other], record, before, cancel).await?;
+            self.inspect_row(&mut choice.rows[other], record, before, pass.archives(), cancel).await?;
             choice.looked.insert(id, before.is_some());
         }
     }
 
     /// A ready worktree's dirty and unmerged counts (`u64::MAX` both when they cannot be read: work
-    /// to keep) and, when it has neither and `before` asks for it, the last use its files show.
-    async fn inspect_row(&self, row: &mut CleanupRow, record: &WorktreeRecord, before: Option<i64>, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+    /// to keep), with `archives` whether its work can be saved, and, when nothing keeps it and `before` asks for it, the last use
+    /// its files show.
+    async fn inspect_row(
+        &self,
+        row: &mut CleanupRow,
+        record: &WorktreeRecord,
+        before: Option<i64>,
+        archives: bool,
+        cancel: &CancellationToken,
+    ) -> Result<(), ScmFailure> {
         #[cfg(test)]
         self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let checked: Result<(u64, u64, i64), ScmFailure> = async {
+        let checked: Result<(Told, i64), ScmFailure> = async {
             let mark = self.mark(record, cancel).await?;
             let local = self.automatic_keep_paths(record, false, cancel).await?;
-            let mut dirty = self.held_from_cleanup(record, &local, cancel).await?;
+            let mut dirty = local.held();
             let unmerged = u64::from(self.merged_checkout(record, cancel).await?.is_none());
-            let (mut nested, mut used) = (None, 0);
-            if dirty == 0 && unmerged == 0 {
+            let (mut nested, mut used, mut archivable) = (None, 0, false);
+            if (dirty > 0 || unmerged > 0) && archives {
+                let (at, fit) = self.archivable(record, &local, before, cancel).await?;
+                // A use says nothing of the work: once that is long ago it can be saved.
+                (used, archivable) = (at, fit.map_or_else(|keep| keep.reason == KeepReason::Active, |_| true));
+                self.looked().found_use(record, used);
+            } else if dirty == 0 && unmerged == 0 {
                 if let Some(before) = before {
                     let found = self.survey_checkout(record, before, cancel).await?;
                     dirty = u64::from(found.nested.is_some() || found.unreadable.is_some());
@@ -620,19 +651,21 @@ impl Worktrees {
                 }
                 self.looked().found_no_work(record, used);
             }
-            if let Some(mark) = mark.filter(|_| dirty > 0 || unmerged > 0) {
-                self.remember_work(mark, (dirty, unmerged), local, nested, cancel).await?;
+            let told = Told { dirty, unmerged, archivable };
+            // A look that does not ask whether the work can be saved has no answer to that to remember.
+            if let Some(mark) = mark.filter(|_| (dirty > 0 || unmerged > 0) && archives) {
+                self.remember_work(mark, told, local, nested, cancel).await?;
             }
-            Ok((dirty, unmerged, used))
+            Ok((told, used))
         }
         .await;
         match checked {
-            Ok((dirty, unmerged, used)) => {
-                (row.dirty, row.unmerged) = (dirty, unmerged);
+            Ok((told, used)) => {
+                (row.dirty, row.unmerged, row.archivable) = (told.dirty, told.unmerged, told.archivable);
                 row.used_at = row.used_at.max(used);
             }
             Err(error) if error.is_unanswered() => return Err(error),
-            Err(_) => (row.dirty, row.unmerged) = (u64::MAX, u64::MAX),
+            Err(_) => (row.dirty, row.unmerged, row.archivable) = (u64::MAX, u64::MAX, false),
         }
         Ok(())
     }
@@ -659,7 +692,7 @@ impl Worktrees {
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
                 Ok(Auto::Kept(kept)) => {
                     if kept.reason.is_work() {
-                        choice.rows[at].dirty = u64::MAX;
+                        (choice.rows[at].dirty, choice.rows[at].archivable) = (u64::MAX, false);
                     }
                     report.undecided |= kept.reason == KeepReason::Busy;
                     report.kept.push(kept.of(&record.id));
@@ -742,6 +775,7 @@ impl Worktrees {
             let id = folder.file_name().unwrap_or_default().to_string_lossy();
             report.kept.push(json!({ "id": id, "reason": "deleting", "remaining": [left] }));
         }
+        self.settle_archives(cancel).await?;
         self.settle_attempts(cancel).await
     }
 
@@ -824,6 +858,12 @@ impl Worktrees {
             let rules = AutoOptions { cleanup: options.idle.clone(), ..AutoOptions::default() };
             let goes = async {
                 let judged = self.checkout_keep(&record, &rules, cancel).await?;
+                if let Some(idle) = options.idle.as_ref().filter(|_| retained && judged.keep.as_ref().is_none_or(|keep| keep.reason.is_work()))
+                    && (judged.keep.is_some() || self.merged_checkout(&record, cancel).await?.is_none())
+                {
+                    let local = self.automatic_keep_paths(&record, false, cancel).await?;
+                    return Ok(self.archivable(&record, &local, Some(idle.before), cancel).await?.1.is_ok());
+                }
                 Ok::<_, ScmFailure>(
                     judged.keep.is_none()
                         && self.unfit(&record, &rules, judged.ignored, cancel).await?.is_none()
@@ -990,8 +1030,8 @@ impl Worktrees {
     /// "Clean up now". Always the bookkeeping: the reconcile, what earlier removals left behind,
     /// and the retired worktrees of deleted conversations. With autoCleanup on (or `explicit`) the
     /// removal of clean, merged worktrees no stored session retains, and with autoCleanup on the
-    /// archive rules and what the idle limits choose; with both also the reproducible folders of what stays.
-    /// Never removed: dirty or unmerged work, a folder something works in, a favorite's, one the
+    /// archive rules and what the idle limits choose, work in it saved first; with both also the reproducible folders of what stays.
+    /// Never removed: work git cannot keep all of, or that no conversation is kept for, a folder something works in, a favorite's, one the
     /// user keeps, one used within the day, a shared one. Unknown favorites skip the limits
     /// (`limits: favorites-unknown`). The first automatic pass on a data directory that would
     /// remove any only says so, and none goes before a day has passed over that.

@@ -5,6 +5,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use mixdog_scm::worktree::archive::ARCHIVE_REFS;
 use mixdog_scm::worktree::maintenance::CleanupOptions;
 use mixdog_scm::worktree::maintenance::SessionPlace;
 use mixdog_scm::worktree::maintenance::ShellJob;
@@ -46,7 +47,7 @@ impl SessionSource for Stored {
 /// The hourly cleanup as it finds the worktrees after a day, the Lead's conversation still open: the ids it removed.
 async fn a_day_later(rig: &Rig) -> JsonValue {
     // The notice before the first removal was given long ago.
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":3}"#).unwrap();
     let sessions: Arc<dyn SessionSource> = Arc::new(Stored);
     let options = CleanupOptions {
         live: ["lead".to_owned()].into(),
@@ -314,4 +315,123 @@ async fn an_agent_sent_on_after_its_worktree_went_is_refused() {
     let told = agent_folder_refusal(&cwd.to_string_lossy());
     assert_eq!((refused.code(), refused.message()), (Some("WORKTREE_MISSING"), Some(told.as_str())));
     assert!(!cwd.exists());
+}
+
+/// Uncommitted work in the folder the session entered, taken with it by the cleanup a day later.
+async fn taken_with_work(left: bool) -> (Rig, String, PathBuf) {
+    let (rig, id, cwd) = entered().await;
+    std::fs::write(cwd.join("draft.txt"), "mine").unwrap();
+    if left {
+        run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
+    }
+    assert_eq!(a_day_later(&rig).await, json!([id]));
+    assert!(!cwd.exists());
+    (rig, id, cwd)
+}
+
+fn refs(rig: &Rig, below: &str) -> String {
+    git(&rig.repo, &["for-each-ref", "--format=%(refname)", below])
+}
+
+#[tokio::test]
+async fn a_worktree_taken_with_work_is_back_once_its_conversation_is_opened_or_goes_on() {
+    let (rig, id, cwd) = taken_with_work(false).await;
+    let folder = cwd.to_string_lossy().into_owned();
+    let turn = rig.ws.admit_turn("lead", Arc::new(move || folder.clone()), &CancellationToken::new()).await.unwrap();
+    rig.ws.opened("lead").await;
+    assert!(!cwd.exists(), "a turn that runs there brings it back itself");
+    drop(turn);
+    rig.ws.opened("another").await;
+    assert!(!cwd.exists());
+    rig.ws.opened("lead").await;
+    assert_eq!(std::fs::read_to_string(cwd.join("draft.txt")).unwrap(), "mine");
+    assert_eq!(refs(&rig, "refs/mixdog"), "");
+    assert_eq!(a_day_later(&rig).await, json!([id]));
+    next_turn(&rig).await.unwrap();
+    assert_eq!(std::fs::read_to_string(cwd.join("draft.txt")).unwrap(), "mine");
+}
+
+#[tokio::test]
+async fn work_that_cannot_come_back_is_told_and_given_up_only_when_confirmed() {
+    let (rig, _, cwd) = taken_with_work(false).await;
+    let saved = refs(&rig, ARCHIVE_REFS);
+    git(&rig.repo, &["branch", "-D", "feat"]);
+    rig.ws.opened("lead").await;
+    let refused = next_turn(&rig).await.unwrap_err();
+    let text = refused.message().unwrap();
+    assert_eq!(refused.code(), Some("WORKTREE_MISSING"));
+    assert!([RECOVERY_TURN_REFUSAL, "feat no longer exists", saved.as_str()].iter().all(|part| text.contains(part)), "{text}");
+
+    let remove = async |force: bool| run(&rig, SessionOp::Remove { session_id: None, branch: None, force, tx_id: "c2:remove".into() }).await;
+    assert_eq!(remove(false).await.unwrap_err().code(), Some("WORKTREE_DIRTY"));
+    assert_eq!((rig.state.lock().unwrap().cwd.clone(), refs(&rig, "refs/mixdog")), (cwd.to_string_lossy().into_owned(), saved));
+    assert_eq!(remove(true).await.unwrap()["removed"]["removed"], true);
+    assert_eq!(rig.state.lock().unwrap().cwd, rig.repo.to_string_lossy());
+    let recovered = refs(&rig, "refs/mixdog");
+    assert!(recovered.starts_with("refs/mixdog/recovered/"), "{recovered}");
+    assert_eq!(git(&rig.repo, &["show", &format!("{recovered}:draft.txt")]), "mine");
+}
+
+/// No fresh worktree takes the place of one whose work is saved, and no merge passes the work over.
+#[tokio::test]
+async fn a_worktree_left_and_taken_with_work_is_not_replaced_or_merged_without_it() {
+    let (rig, id, cwd) = taken_with_work(true).await;
+    let merge = run(&rig, SessionOp::Merge { session_id: None, tx_id: "c8:merge".into() }).await.unwrap_err();
+    assert_eq!(merge.code(), Some("WORKTREE_DIRTY"));
+    let (head, saved) = (git(&rig.repo, &["rev-parse", "feat"]), refs(&rig, ARCHIVE_REFS));
+    git(&rig.repo, &["branch", "-D", "feat"]);
+    let refused = run(&rig, enter("other", "c6")).await.unwrap_err();
+    assert!(refused.code() == Some("WORKTREE_MISSING") && refused.message().unwrap().contains(&saved), "{refused}");
+    assert_eq!((git(&rig.repo, &["branch", "--list", "other"]), refs(&rig, ARCHIVE_REFS)), (String::new(), saved));
+    git(&rig.repo, &["branch", "feat", &head]);
+    let again = run(&rig, enter("other", "c7")).await.unwrap();
+    assert_eq!(again["workspace"]["worktreeId"], json!(id));
+    assert_eq!(std::fs::read_to_string(cwd.join("draft.txt")).unwrap(), "mine");
+}
+
+/// While the worktree of an opened conversation is made again it is not removed, and who looked at its folder is told once it stands;
+/// nothing comes back while something else moves the conversation, nor once the core stops.
+#[tokio::test]
+async fn a_worktree_made_again_is_not_removed_meanwhile_and_is_told() {
+    let (rig, id, cwd) = taken_with_work(false).await;
+    let moving = rig.ws.inner.gate.begin_transition("lead", "another").unwrap();
+    rig.ws.opened("lead").await;
+    assert!(!cwd.exists());
+    drop(moving);
+
+    rig.state.lock().unwrap().published.clear();
+    let mut opening = std::pin::pin!(rig.ws.opened("lead"));
+    let begun = async {
+        while rig.ws.inner.gate.begin_transition("lead", "probe").is_ok() {
+            assert!(futures::poll!(opening.as_mut()).is_pending(), "it holds the conversation while it works");
+            tokio::task::yield_now().await;
+        }
+    };
+    crate::session::testing::awaiting(|| "the restore to hold the conversation".to_owned(), begun).await;
+    let remove = run(&rig, SessionOp::Remove { session_id: None, branch: None, force: true, tx_id: "c2:remove".into() }).await;
+    assert_eq!(remove.unwrap_err().code(), Some("WORKTREE_BUSY_JOBS"));
+    opening.await;
+    assert!(cwd.join("draft.txt").exists());
+    let published = rig.state.lock().unwrap().published.clone();
+    assert!(published.iter().any(|workspace| workspace["worktreeId"] == json!(id) && workspace["restoredAt"].is_i64()), "{published:?}");
+
+    let stopped = CancellationToken::new();
+    stopped.cancel();
+    rig.ws.end_with(stopped);
+    assert_eq!(a_day_later(&rig).await, json!([id]));
+    rig.ws.opened("lead").await;
+    assert!(!cwd.exists());
+}
+
+/// Work saved of a worktree is work: the conversation is not deleted over it, and its branch brings it back.
+#[tokio::test]
+async fn work_that_was_saved_is_seen_and_comes_back_with_its_branch() {
+    let (rig, id, cwd) = taken_with_work(true).await;
+    let cancel = CancellationToken::new();
+    let work = rig.ws.session_worktree_work(&["lead".to_owned(), "another".to_owned()], &cancel).await.unwrap();
+    assert_eq!(work["sessionIds"], json!(["lead"]));
+    let feat = SelectBranch { branch: "feat".into(), tx_id: "c9:enter".into(), ..SelectBranch::default() };
+    let entered = rig.ws.select_branch("lead", feat, false, &cancel).await.unwrap();
+    assert_eq!(entered["workspace"]["worktreeId"], json!(id));
+    assert_eq!(std::fs::read_to_string(cwd.join("draft.txt")).unwrap(), "mine");
 }

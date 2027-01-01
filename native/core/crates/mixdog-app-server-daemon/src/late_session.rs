@@ -837,6 +837,10 @@ impl mixdog_core_session::session::worktree::TurnAdmission for LateTurnAdmission
         self.admission().prepare(thread, start, cancel).await
     }
 
+    async fn opened(&self, thread: &str) {
+        self.admission().opened(thread).await;
+    }
+
     fn settled_move(&self, thread: &str, pending: serde_json::Value) -> Option<futures::future::BoxFuture<'static, Result<(), mixdog_core_api::CoreError>>> {
         self.0.get()?.settled_move(thread, pending)
     }

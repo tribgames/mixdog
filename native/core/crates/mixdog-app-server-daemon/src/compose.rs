@@ -1356,9 +1356,10 @@ impl ComposedCore {
         self.real.restore_remote_intent();
     }
 
-    /// After the stop: closes the core's SQLite files, for a process that removes the data directory and lives on (`mixdogd exec`).
-    /// The daemon never calls it; its process exit closes them.
+    /// After the stop: closes the core's SQLite files and the model catalog's, which a download still running would write, for a
+    /// process that removes the data directory and lives on (`mixdogd exec`). The daemon never calls it; its process exit closes them.
     pub fn close_data_files(&self) {
+        self.catalog.service().close_files();
         self.real.close_data_files();
     }
 

@@ -295,7 +295,7 @@ async fn the_next_turn_after_a_restore_says_once_that_the_checkout_is_new() {
     let again = "checkout was made again from its branch; its local state";
     assert!(!note().await.unwrap().contains(again));
 
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":3}"#).unwrap();
     let sessions = Arc::new(Sessions::default());
     sessions.stored.lock().unwrap().insert("lead".into());
     let options = mixdog_scm::worktree::maintenance::CleanupOptions {
@@ -569,7 +569,7 @@ async fn a_full_volume_gets_an_open_conversations_idle_worktree() {
     mixdog_fsio::space::testing::set_space(&rig.data, Some(low));
     assert_eq!(maintenance.reclaim_for_space(&cancel).await, Some(0), "it was used just now");
     aged(&rig, 25);
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":3}"#).unwrap();
     assert_eq!(maintenance.run_cleanup(&cancel).await.unwrap()["removed"], json!([]));
     assert!(maintenance.reclaim_for_space(&cancel).await.unwrap() > 0);
     assert!(!folder.exists());
@@ -586,7 +586,7 @@ async fn the_daemon_jobs_reconcile_at_start_and_clean_up_on_the_hour() {
     run(&rig, enter("feat", "c1")).await.unwrap();
     run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
     // No stored session keeps the returned, merged worktree: the reconcile removes it, its notice given long ago.
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":3}"#).unwrap();
     let maintenance = Arc::new(open_maintenance(&rig, Arc::default()));
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = lines.clone();

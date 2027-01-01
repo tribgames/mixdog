@@ -174,7 +174,14 @@ impl Inner {
             // The branch is what a merge needs: a checkout the idle cleanup took is not made again for it.
             let entry = match entry {
                 Some(entry) => Some(entry),
-                None => self.ops.wt.retired_of_session(session, cancel).await?.map(|retired| retired.record),
+                None => {
+                    let retired = self.ops.wt.retired_of_session(session, cancel).await?;
+                    // As a checkout that stands refuses it: the branch has not what was saved of it.
+                    if let Some(saved) = retired.as_ref().and_then(|retired| retired.saved.as_ref()).filter(|saved| saved.dirty > 0) {
+                        return Err(errors::merge_source_dirty("", saved.dirty));
+                    }
+                    retired.map(|retired| retired.record)
+                }
             };
             let entry = entry.ok_or_else(|| errors::missing(None, None, None))?;
             assert_retained_fits(&entry, &project, &workspace.project_path)?;

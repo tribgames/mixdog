@@ -226,7 +226,7 @@ async fn a_retired_worktree_is_listed_kept_made_again_and_given_up() {
         let record = rig.worktrees.record(&cancel, &id).await.unwrap().unwrap();
         git(&rig.repo, &["worktree", "remove", "--force", "--force", &record.path]);
         let head = git(&rig.repo, &["rev-parse", "feat"]);
-        let entry = Retired { record, branch: "feat".into(), head, retired_at: 1, installed: Vec::new(), links: Vec::new(), attempt: None };
+        let entry = Retired { record, branch: "feat".into(), head, retired_at: 1, installed: Vec::new(), links: Vec::new(), attempt: None, saved: None };
         rig.worktrees.registry().retire(entry).unwrap();
     };
     take().await;
@@ -246,6 +246,10 @@ async fn a_retired_worktree_is_listed_kept_made_again_and_given_up() {
     assert!(call("project/restoreWorktree", json!({ "entryId": id })).await.is_err(), "it stands");
 
     take().await;
+    // As a restore that runs holds it.
+    let held = rig.ws.hold_project_folder(made["path"].as_str().unwrap()).unwrap();
+    assert!(call("project/deleteWorktree", json!({ "entryId": id })).await.is_err(), "not reported done while it is made again");
+    drop(held);
     let gone = call("project/deleteWorktree", json!({ "entryId": id })).await.unwrap();
     assert_eq!(gone["removed"]["removed"], true);
     assert!(rig.worktrees.retired_entry_of(&id, &cancel).await.unwrap().is_none());

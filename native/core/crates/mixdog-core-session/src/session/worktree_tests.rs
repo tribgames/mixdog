@@ -378,6 +378,8 @@ pub struct HostState {
     pub unfinished: Vec<String>,
     /// The session is a sub-agent that last worked in its folder then.
     pub agent_since: Option<i64>,
+    /// The live workspaces published, oldest first.
+    pub published: Vec<Value>,
 }
 struct FakeHost {
     state: Arc<Mutex<HostState>>,
@@ -476,6 +478,10 @@ impl WorkspaceHost for FakeHost {
 
     async fn run_pending_setup(&self, _session_id: &str, _cancel: &CancellationToken) -> Result<(), ScmFailure> {
         Ok(())
+    }
+
+    async fn publish_workspace(&self, _session_id: &str, workspace: Option<Value>) {
+        self.state.lock().unwrap().published.extend(workspace);
     }
 }
 pub struct Rig {

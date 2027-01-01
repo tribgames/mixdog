@@ -120,6 +120,7 @@ impl Inner {
             }
         }
         let tx = tx_or_new(tx_id);
+        self.restore_branch(&workspace.project_path, branch, cancel).await?;
         let resolved = self
             .ops
             .resolve_branch(&workspace.project_path, branch, create, start_point, TxScope { session: caller, tx_id: &tx }, confirm_large, cancel)

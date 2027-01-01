@@ -760,6 +760,9 @@ impl SessionHandle {
         // The resume's release drains what an earlier process left queued (`resume.mjs:72`) and restarts the idle clock, a full
         // control lane or not.
         self.cell.deliver(super::control::Ctl::Resumed);
+        let (admission, id) = (self.deps.turn_admission.clone(), self.id.clone());
+        // The transcript does not wait for the checkout.
+        drop(mixdog_rt::spawn("worktree.opened", mixdog_rt::TaskClass::Work, async move { admission.opened(id.as_str()).await }));
         Ok(Reply::Subscribe(Subscribe { result: json!({ "thread": *view.summary }), feed, window, resume_from }))
     }
 
