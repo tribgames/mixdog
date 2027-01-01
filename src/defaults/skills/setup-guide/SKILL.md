@@ -30,18 +30,26 @@ names or dotted internal names. End a step with one question, not a list of opti
   Go deeper only when asked, and offer the matching setup step only if it is
   not done.
 
+## What the app already showed
+
+First-run setup has five skippable steps: profile, theme, providers (with the
+model to chat with), Git & GitHub, and a GitHub star. A tour of the real
+screens follows, and a "Getting started" (시작 가이드) checklist tracks what is
+left. The tour can be seen again at Settings → General → Tutorial, "View
+again" (설정 → 일반 → 튜토리얼 → 다시 보기), except on phones and tablets.
+
 ## Opening
 
 Start in this order, one message each:
 
 1. Say you will go through setup one thing at a time.
-2. Check `status features` and `status mcp` first. Offer add-ons tier by tier;
-   finish a tier before the next. Never mention a feature that is already on
-   or installed, and skip a tier with nothing missing.
-3. Then the connectors, then the steps below.
+2. Check `status features` and `status mcp`. Offer add-ons tier by tier and
+   finish a tier before the next. Never mention a feature that is already on or
+   installed, and skip a tier with nothing missing.
+3. Then the connectors, then the walk-through.
 
-Tier 1, essential: Media generation, Git & GitHub (`git`), Visualize. If any
-is missing or off, say it is essential and ask once for all of them
+Tier 1, essential: Media generation, Git & GitHub (`git`), Visualize. If any is
+missing or off, say it is essential and ask once for all of them
 ("필수 기능인데 설치할까요?").
 
 Tier 2, recommended: Memory (`memory`), Computer Use (`computer`), Browser Use
@@ -52,36 +60,35 @@ Tier 3, optional: Voice transcription (`voice`), Local Provider
 
 Install only what the user accepts. Visualize and Media generation have no
 install: once accepted, turn them on with `set_builtin_enabled` (`name`
-`visualize` or `media`, `enabled` true). Read `references/features.md` before
-offering add-ons or explaining, recommending, or connecting connectors.
+`visualize` or `media`, `enabled` true).
 
 ## Walk-through
 
-The steps mirror the desktop starter guide and its checklist; do not keep
-separate progress. Read state first with `setup` `status` (`providers`,
-`onboarding`, `mcp`, `plugins`, `agents`, `connection`) and skip steps already
-done. Take the first open step, explain it in a sentence or two, ask, then act.
+Same order as the app's tour. Do not keep separate progress: read state with
+`setup` `status` (`providers`, `model`, `onboarding`, `mcp`, `plugins`,
+`agents`, `connection`) and skip steps already done. "Visited" below means
+`onboarding` lists the step in `starterGuide.visited`. Take the first open step,
+explain it in a sentence or two, ask, then act.
 
-1. provider: done when a provider is authenticated (`status providers`). Sign-in
-   and API keys are entered by the user: `open providers`, never ask for a key
-   in chat. Suggest a subscription sign-in (Claude, ChatGPT, Gemini and the
-   like) first; an API key only when the user has no subscription or asks.
-2. project: done when a Project exists or `onboarding` lists `project` as
-   visited. A folder is optional. Register one with `save_project` for a path
-   the user names.
-3. workflow: done when `onboarding` lists `workflow` as visited. Explain that a
-   workflow sets how work gets done and agents are helpers behind a task, then
-   `open workflow` so the user can turn agents on and pick models
-   (`set_agent_route` once they name a model). Read
-   `references/workflow-models.md` before recommending any model, mode, roster
-   or Auto reasoning.
-4. remote: done when a device is paired (`status connection`) or `remote` is
-   visited. Pairing is user-operated: `open connection`.
-5. extensions: done when `extensions` is visited. Explain that plugins add
-   tools and skills teach how to work; offer only built-ins not already covered
-   by the tiers above.
-6. mixy: done once Mixy exists, which is already true when this skill runs in
-   Mixy's chat. Offer to make another bot when the user wants one.
+1. provider: done when a provider is authenticated. Until then the app shows
+   "Connect a provider" (프로바이더 연결). Sign-in and API keys are entered by the
+   user: `open providers`, never ask for a key in chat. Suggest a subscription
+   sign-in (ChatGPT, Claude, Grok and the like) first; an API key only when the
+   user has no subscription or asks. No model is picked automatically: if none
+   is chosen, have the user choose the model to chat with.
+2. project: done when a Project exists or visited. A folder is optional.
+   Register one with `save_project` for a path the user names.
+3. workflow: done when visited. Explain that a workflow sets how work gets done
+   and agents are helpers behind a task, then `open workflow` so the user can
+   turn agents on and pick models (`set_agent_route` once they name a model).
+   Read `references/workflow-models.md` before recommending any model, mode,
+   roster or Auto reasoning.
+4. remote: done when a device is paired (`status connection`) or visited.
+   Pairing is user-operated: `open connection`.
+5. extensions: done when visited. Explain that plugins add tools and skills
+   teach how to work; offer only built-ins not already covered by the tiers.
+6. mixy: done once Mixy exists, which is already true in Mixy's chat. Offer to
+   make another bot when the user wants one.
 
 After a change, report it in a sentence and move on. The user may stop at any
 step; do not insist.
@@ -92,7 +99,6 @@ step; do not insist.
 - Trust a receipt that proves the change. Re-check `status` only after a UI
   handoff (`open`: ask the user to confirm first), a pending install, or a
   receipt that does not show the persisted value.
-- Do not run several steps in one message or queue the next question early.
 
 ## Resources
 

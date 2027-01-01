@@ -145,7 +145,7 @@ pub fn validate(args: &Value, schema: &Value) -> Result<(), ToolError> {
     if let Some(route) = object.get("route").and_then(Value::as_object) {
         check_route(action, route)?;
     }
-    for field in ["desktop", "appearance", "webhook", "compaction", "providerAccount", "worktree", "networkProxy", "notifications"] {
+    for field in ["desktop", "appearance", "webhook", "compaction", "autoEffortJudge", "providerAccount", "worktree", "networkProxy", "notifications"] {
         if object.get(field).and_then(Value::as_object).is_some_and(Map::is_empty) {
             return Err(refuse(format!("{field} requires at least one setting")));
         }
