@@ -5,7 +5,7 @@ import { type CSSProperties, Fragment, type PointerEvent, useId, useState } from
 import { t } from '../i18n';
 import { byFinger } from '../touch-gestures';
 import { cut } from './stats-charts';
-import { curved, dated, runsOf, useDayPointing } from './stats-curves';
+import { curved, dated, runsOf, useDayPointing, waysOf } from './stats-curves';
 import { type CurveDay, type EffortLine, EFFORTS, figureOn, type StatsFigures } from './stats-figures';
 import { spanName } from './stats-format';
 import { inked, ModelMark, modelEffort, penned, useStatsLayout, Word } from './stats-parts';
@@ -139,7 +139,7 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
   const first = Math.max(1, ...lines.map(({ days }) => days[0]?.ago ?? 0));
   const x = (ago: number) => cut(1 + (1 - ago / first) * (wide - 6));
   const y = (value: number) => cut(high - 5 - ((value - from) / (to - from)) * (high - 11));
-  const way = (run: readonly CurveDay[]) => curved(run.map(({ ago, value }) => [x(ago), y(value)] as const));
+  const placed = ({ ago, value }: CurveDay) => [x(ago), y(value)] as const;
   const shown = day?.value ?? front.value;
   const point = (event: PointerEvent<HTMLElement>) => {
     const at = event.clientX - event.currentTarget.getBoundingClientRect().left;
@@ -234,24 +234,26 @@ function TrendCard({ model, look }: { model: TrendModel; look: Look }) {
                 begin &&
                 close &&
                 begin !== close && (
-                  <path key={begin.ago} fill={`url(#${under})`} d={`${way(run)}V${high}H${x(begin.ago)}Z`} />
+                  <path
+                    key={begin.ago}
+                    fill={`url(#${under})`}
+                    d={`${curved(run.map(placed))}V${high}H${x(begin.ago)}Z`}
+                  />
                 )
               );
             })}
             {day && <path className="pubstats-at" d={`M${x(day.ago)} 0V${high}`} />}
             {/* The one in front over the others. */}
             {[...others, front].map((line) => {
-              const runs = runsOf(line.days);
-              const over = runs.slice(1).map((run, at) => way([...(runs[at]?.slice(-1) ?? []), ...run.slice(0, 1)]));
+              const { known, over, alone } = waysOf(line.days, placed);
               const here = day ? line.days.find(({ ago }) => ago === day.ago) : line.days.at(-1);
               return (
                 <g key={line.effort ?? ''} data-front={line === front ? '' : undefined} style={inked(inkOf(line))}>
-                  <path className="pubstats-line" d={runs.map(way).join('')} />
-                  {/* Over days without a figure. */}
-                  {over.length > 0 && <path className="pubstats-line" strokeDasharray="1 6" d={over.join('')} />}
-                  {runs.flatMap(([only, next]) =>
-                    only && !next ? [<circle key={only.ago} cx={x(only.ago)} cy={y(only.value)} r="3" />] : []
-                  )}
+                  <path className="pubstats-line" d={known} />
+                  {over && <path className="pubstats-line" strokeDasharray="1 6" d={over} />}
+                  {alone.map(({ ago, value }) => (
+                    <circle key={ago} cx={x(ago)} cy={y(value)} r="3" />
+                  ))}
                   {here && <circle cx={x(here.ago)} cy={y(here.value)} r={line === front ? 4.5 : 3.5} />}
                 </g>
               );

@@ -1,5 +1,13 @@
 // Figures over the days as curves: the names over them, one of them in front, and a day's figures where one points.
-import { type CSSProperties, Fragment, type PointerEvent, useEffect, useLayoutEffect, useRef } from 'react';
+import {
+  type CSSProperties,
+  Fragment,
+  type MouseEvent,
+  type PointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from 'react';
 
 import { t, uiFormatLocale } from '../i18n';
 import { TOUCH_SLOP_PX } from '../remote-touch-gestures';
@@ -31,6 +39,8 @@ export function useDayPointing(end: () => void) {
   const chart = useRef<HTMLDivElement>(null);
   /** The one finger that may point here, from where it came down; `along`: it went past the slop, sideways. */
   const finger = useRef<{ x: number; y: number; along: boolean } | null>(null);
+  /** The press that ends now went along the chart. */
+  const slid = useRef(false);
   const leave = () => {
     finger.current = null;
     end();
@@ -47,6 +57,7 @@ export function useDayPointing(end: () => void) {
   return (point: (event: PointerEvent<HTMLElement>) => void) => ({
     ref: chart,
     onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      slid.current = false;
       if (!byFinger(event)) point(event);
       else if (event.isPrimary) finger.current = { x: event.clientX, y: event.clientY, along: false };
     },
@@ -61,6 +72,7 @@ export function useDayPointing(end: () => void) {
           return;
         }
         from.along = true;
+        slid.current = true;
       }
       point(event);
     },
@@ -70,6 +82,10 @@ export function useDayPointing(end: () => void) {
       point(event);
     },
     onPointerCancel: leave,
+    // No press on what the chart stands in.
+    onClick: (event: MouseEvent<HTMLElement>) => {
+      if (slid.current) event.stopPropagation();
+    },
   });
 }
 
@@ -188,6 +204,21 @@ export function runsOf(days: readonly CurveDay[]): CurveDay[][] {
     else runs.push([day]);
   }
   return runs;
+}
+
+/** A line by where `at` puts its days: through those in a row, over the ones between them without a figure, and the days
+ *  that stand alone. */
+export function waysOf(days: readonly CurveDay[], at: (day: CurveDay) => readonly [number, number]) {
+  const way = (run: readonly CurveDay[]) => curved(run.map(at));
+  const runs = runsOf(days);
+  return {
+    known: runs.map(way).join(''),
+    over: runs
+      .slice(1)
+      .map((run, index) => way([...(runs[index]?.slice(-1) ?? []), ...run.slice(0, 1)]))
+      .join(''),
+    alone: runs.flatMap(([day, next]) => (day && !next ? [day] : [])),
+  };
 }
 
 /** The room a date takes under a chart, and the first one, which begins where the chart does. */
@@ -346,7 +377,7 @@ export function CurveChart({
     const value = valueOn(days, ago);
     return value === null ? null : y(value);
   };
-  const way = (run: readonly CurveDay[]) => curved(run.map(({ ago, value }) => [x(ago), y(value)] as const));
+  const at = ({ ago, value }: CurveDay) => [x(ago), y(value)] as const;
   const steps = Array.from({ length: PARTS + 1 }, (_, index) => index * step);
   const ticks = daysTold(span, right - left);
 
@@ -383,6 +414,7 @@ export function CurveChart({
     </ol>
   );
   if (!curves.some(({ days }) => days.length > 1)) return names;
+  const ways = curves.map((curve) => ({ curve, ...waysOf(curve.days, at) }));
   return (
     <>
       {names}
@@ -420,24 +452,17 @@ export function CurveChart({
           <path
             fill={`url(#pubstats-under-${id})`}
             d={runsOf(front.days)
-              .map((run) => `${way(run)}V${foot}H${x(run[0]?.ago ?? 0)}Z`)
+              .map((run) => `${curved(run.map(at))}V${foot}H${x(run[0]?.ago ?? 0)}Z`)
               .join('')}
           />
-          {[...curves]
-            .sort((a, b) => Number(a === front) - Number(b === front))
-            .map((curve) => {
-              const runs = runsOf(curve.days);
-              const over = runs
-                .slice(1)
-                .map((run, index) => way([...(runs[index]?.slice(-1) ?? []), ...run.slice(0, 1)]));
-              return (
-                <g key={curve.id} className="pubstats-way" data-front={lead(curve)} style={own(curve)}>
-                  <path d={runs.map(way).join('')} />
-                  {/* Over days without a figure. */}
-                  {over.length > 0 && <path strokeDasharray="2 5" d={over.join('')} />}
-                </g>
-              );
-            })}
+          {[...ways]
+            .sort((a, b) => Number(a.curve === front) - Number(b.curve === front))
+            .map(({ curve, known, over }) => (
+              <g key={curve.id} className="pubstats-way" data-front={lead(curve)} style={own(curve)}>
+                <path d={known} />
+                {over && <path strokeDasharray="2 5" d={over} />}
+              </g>
+            ))}
           {notes.flatMap(({ ago, x: at, line }) => {
             const there = on(front, ago);
             const from = (line + 1) * NOTE_LINE;
@@ -451,14 +476,10 @@ export function CurveChart({
                 ];
           })}
           {/* A single day makes no line. */}
-          {curves.flatMap((curve) =>
-            runsOf(curve.days).flatMap(([day, next]) =>
-              day && !next ? (
-                <circle key={`${curve.id} ${day.ago}`} style={own(curve)} cx={x(day.ago)} cy={y(day.value)} r="3.5" />
-              ) : (
-                []
-              )
-            )
+          {ways.flatMap(({ curve, alone }) =>
+            alone.map(({ ago, value }) => (
+              <circle key={`${curve.id} ${ago}`} style={own(curve)} cx={x(ago)} cy={y(value)} r="3.5" />
+            ))
           )}
         </svg>
         <ChartWords steps={steps} tick={tick} y={y} days={ticks} span={span} x={x} told={told} />

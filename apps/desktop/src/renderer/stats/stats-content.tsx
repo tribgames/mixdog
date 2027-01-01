@@ -37,7 +37,15 @@ import {
   SpeedTrendPage,
   type StatsView,
 } from './stats-pages';
-import { Empty, LayoutContext, LoadingContext, NoFigures, type StatsLayout, StatsScroller } from './stats-parts';
+import {
+  Empty,
+  LayoutContext,
+  LoadingContext,
+  NoFigures,
+  type StatsLayout,
+  StatsScroller,
+  useRoomOf,
+} from './stats-parts';
 import { placeholderFigures } from './stats-placeholder';
 import { advised, dayAfter, daysIn, rangeAnswer, SWEET_PERIOD } from './stats-range';
 import { type DayBounds, PeriodPick } from './stats-range-picker';
@@ -100,20 +108,7 @@ function StatsRoom({
   children: ReactNode;
 }) {
   const room = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
-  useLayoutEffect(() => {
-    const box = room.current;
-    if (!box) return undefined;
-    const read = () => {
-      const { clientWidth: width, clientHeight: height } = box;
-      setSize((now) => (now.width === width && now.height === height ? now : { width, height }));
-    };
-    read();
-    if (typeof ResizeObserver === 'undefined') return undefined;
-    const resized = new ResizeObserver(read);
-    resized.observe(box);
-    return () => resized.disconnect();
-  }, []);
+  const size = useRoomOf(room);
   // Windows of about 800 and 990 px: the menu beside the page takes 240 of them.
   const tight = phone || (size.width > 0 && size.width < 660);
   const slim = !tight && size.width < 780;

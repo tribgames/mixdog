@@ -1,16 +1,30 @@
-import { type CSSProperties, Fragment, type PointerEvent, type ReactNode, useContext, useState } from 'react';
+import {
+  type CSSProperties,
+  Fragment,
+  type HTMLAttributes,
+  type PointerEvent,
+  type ReactNode,
+  useContext,
+  useRef,
+  useState,
+} from 'react';
 
 import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { byFinger } from '../touch-gestures';
 import { connectorName, extensionName } from './stats-addon-names';
 import { cut } from './stats-charts';
+import { dated, useDayPointing, waysOf } from './stats-curves';
 import {
   type AddonKind,
+  type CurveDay,
+  figureOn,
   makerMark,
+  partedNames,
   planLines,
   plansOf,
   risingOf,
+  shareCurves,
   sharesOf,
   type SpeedFact,
   speedsOf,
@@ -21,7 +35,18 @@ import {
 } from './stats-figures';
 import { people, points, sharePercent, times } from './stats-format';
 import { AddonMark, speedFacts, type StatsView } from './stats-pages';
-import { Big, hinted, inked, LoadingContext, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
+import {
+  Big,
+  hinted,
+  inked,
+  LoadingContext,
+  ModelMark,
+  modelEffort,
+  told,
+  useRoomOf,
+  useStatsLayout,
+  Word,
+} from './stats-parts';
 import { worthRow } from './stats-value';
 
 type Target = 'picks' | 'share' | 'plans' | 'value' | 'extensions' | 'connectors';
@@ -36,6 +61,7 @@ function Tile({
   missing,
   onPress,
   children,
+  ...keys
 }: {
   name: string;
   title: string;
@@ -45,7 +71,7 @@ function Tile({
   missing?: ReactNode;
   onPress(): void;
   children: ReactNode;
-}) {
+} & Pick<HTMLAttributes<HTMLElement>, 'onKeyDown' | 'onBlur'>) {
   const loading = useContext(LoadingContext);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the button in its head answers to the keys
@@ -55,6 +81,7 @@ function Tile({
       data-empty={known ? undefined : ''}
       data-loading={loading ? '' : undefined}
       onClick={known ? onPress : undefined}
+      {...keys}
     >
       <h3>
         {known ? (
@@ -166,6 +193,217 @@ function FactTile({
           )}
         </b>
       )}
+    </Tile>
+  );
+}
+
+/** The colours of the models by their places: far apart, most of all where the curves run close to each other. */
+const SHARE_INKS = [2, 1, 3, 5, 4].map((line) => `var(--stats-line-${line})`);
+interface ShareLine {
+  model: string;
+  maker: string;
+  share: number;
+  days: readonly CurveDay[];
+  ink: string;
+}
+
+/** A model that was not used on a day has nothing of it. */
+const shareOn = (line: ShareLine, ago: number) => figureOn(line.days, ago) ?? 0;
+
+/** The maker's logo in the model's colour, or the model's letter. */
+function ShareMark({ line: { maker, model, ink } }: { line: ShareLine }) {
+  const icon = makerMark(maker);
+  return icon ? (
+    <ProviderIcon provider={icon} width={16} height={16} />
+  ) : (
+    <ModelMark maker={maker} model={model} size={16} ink={ink} />
+  );
+}
+
+/** From a name beside the curves to the next. */
+const NAME_LINE = 20;
+/** Each name level with the end of its curve; where these lie close, a line apart and within `high`. */
+function namesPlaced(ends: readonly number[], high: number): number[] {
+  const names = ends.map((top, index) => ({ top, index })).sort((a, b) => a.top - b.top);
+  let edge = NAME_LINE / 2 - 1;
+  for (const name of names) {
+    name.top = Math.max(name.top, edge);
+    edge = name.top + NAME_LINE;
+  }
+  edge = high - NAME_LINE / 2 + 1;
+  for (const name of names.toReversed()) {
+    name.top = Math.min(name.top, edge);
+    edge = name.top - NAME_LINE;
+  }
+  return names.sort((a, b) => a.index - b.index).map(({ top }) => top);
+}
+
+/** The shares over the days, and where each curve ends its model with the last one, or with that of the day pointed at. */
+function ShareCurves({
+  lines,
+  days,
+  day,
+  onDay,
+}: {
+  lines: readonly ShareLine[];
+  days: readonly number[];
+  day: number | null;
+  onDay(day: number | null): void;
+}) {
+  const plot = useRef<HTMLDivElement>(null);
+  const { width, height } = useRoomOf(plot);
+  const pointing = useDayPointing(() => onDay(null));
+  const [first = 0, last = 0] = [days[0], days.at(-1)];
+  const most = Math.max(...lines.flatMap((line) => line.days.map(({ value }) => value))) || 1;
+  const foot = height - 5;
+  const x = (ago: number) => cut(1 + ((first - ago) / (first - last)) * (width - 1));
+  // By the square root: else the many small shares are one line on the ground.
+  const y = (value: number) => cut(foot - Math.sqrt(value / most) * (foot - 6));
+  const places = namesPlaced(
+    lines.map((line) => y(shareOn(line, last))),
+    height
+  );
+  const names = partedNames(lines.map(({ model }) => model));
+  const point = (event: PointerEvent<HTMLElement>) => {
+    const spot = event.clientX - event.currentTarget.getBoundingClientRect().left;
+    const ago = first - ((spot - 1) / (width - 1)) * (first - last);
+    onDay([...days].sort((a, b) => Math.abs(a - ago) - Math.abs(b - ago))[0] ?? null);
+  };
+  // The largest lies over the others.
+  const drawn = lines.toReversed();
+  return (
+    <div
+      className="pubstats-courses"
+      {...pointing(point)}
+      onPointerLeave={(event) => {
+        if (!byFinger(event)) onDay(null);
+      }}
+    >
+      <div ref={plot}>
+        {width > 0 && (
+          <svg width={width} height={height} aria-hidden="true">
+            <path className="is-ground" d={`M0 ${foot + 0.5}H${width}`} />
+            {drawn.map((line) => {
+              const { known, over, alone } = waysOf(line.days, ({ ago, value }) => [x(ago), y(value)]);
+              return (
+                <g key={line.model} style={inked(line.ink)}>
+                  <path d={known} />
+                  {over && <path strokeDasharray="1 6" d={over} />}
+                  {alone.map(({ ago, value }) => (
+                    <circle key={ago} className="is-day" cx={x(ago)} cy={y(value)} r="3" />
+                  ))}
+                  <circle className="is-end" cx={x(last)} cy={y(shareOn(line, last))} r="4" />
+                </g>
+              );
+            })}
+            {day !== null && (
+              <>
+                <path className="is-at" d={`M${x(day)} 0V${foot}`} />
+                {drawn.map((line) => (
+                  <circle
+                    key={line.model}
+                    className="is-day"
+                    style={inked(line.ink)}
+                    cx={x(day)}
+                    cy={y(shareOn(line, day))}
+                    r="4.5"
+                  />
+                ))}
+              </>
+            )}
+          </svg>
+        )}
+      </div>
+      <ol>
+        {lines.map((line, index) => {
+          const { family, own } = names[index] ?? { family: '', own: line.model };
+          return (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the ranking
+            <li key={index} style={{ ...inked(line.ink), top: places[index] }}>
+              <ShareMark line={line} />
+              <span>
+                {family && <span className="sr-only">{family}</span>}
+                <Word>{own}</Word>
+              </span>
+              <b data-word={sharePercent(88.8)}>
+                <Word>{sharePercent(shareOn(line, day ?? last))}</Word>
+              </b>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+/** The shares of a single day make no curves: each has a bar. Where no day has any, they are those of all days. */
+function ShareBars({ lines }: { lines: readonly ShareLine[] }) {
+  const shares = lines.map(({ days, share }) => days[0]?.value ?? share);
+  const most = Math.max(...shares) || 1;
+  return (
+    <ol>
+      {lines.map((line, index) => {
+        const share = shares[index] ?? 0;
+        return (
+          // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the ranking
+          <li key={index} style={inked(line.ink, { '--h': (share / most).toFixed(4) })}>
+            <span>
+              <ShareMark line={line} />
+            </span>
+            <span>
+              <Word>{statsModelName(line.model)}</Word>
+            </span>
+            <i className="pubstats-whole" />
+            <b>
+              <Word>{sharePercent(share)}</Word>
+            </b>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** The models most used, with the day their shares are of: the last one, or the one pointed at. */
+function ShareTile({ figures, onPress }: { figures: StatsFigures; onPress(): void }) {
+  const [pointed, setDay] = useState<number | null>(null);
+  const all = shareCurves(figures);
+  const lines = SHARE_INKS.flatMap((ink, index) => {
+    const row = all[index];
+    return row ? [{ ...row, ink }] : [];
+  });
+  const days = (lines[0]?.days ?? []).map(({ ago }) => ago);
+  const isDrawn = days.length > 1;
+  // Newer figures may not have it.
+  const day = pointed !== null && days.includes(pointed) ? pointed : null;
+  const shown = day ?? days.at(-1);
+  return (
+    <Tile
+      name="share"
+      title={t('Model share')}
+      tip={t('Of all requests')}
+      known={lines.length > 0}
+      onPress={onPress}
+      onKeyDown={(event) => {
+        if (!isDrawn || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+        event.preventDefault();
+        const at = day === null ? days.length : days.indexOf(day);
+        setDay(days[at + (event.key === 'ArrowLeft' ? -1 : 1)] ?? day);
+      }}
+      onBlur={() => setDay(null)}
+    >
+      {shown !== undefined && (
+        <p className="pubstats-share-day">
+          <Word>{dated(figures, shown)}</Word>
+        </p>
+      )}
+      {isDrawn ? <ShareCurves lines={lines} days={days} day={day} onDay={setDay} /> : <ShareBars lines={lines} />}
+      <p className="sr-only" role="status">
+        {day !== null &&
+          `${dated(figures, day)}: ${lines
+            .map((line) => `${statsModelName(line.model)} ${sharePercent(shareOn(line, day))}`)
+            .join(', ')}`}
+      </p>
     </Tile>
   );
 }
@@ -380,8 +618,6 @@ export function DashboardPage({
     );
   };
   const rising = risingOf(figures);
-  const models = sharesOf(figures).slice(0, 5);
-  const most = models[0]?.share || 1;
   return (
     <div className="pubstats-page is-full">
       <div className="pubstats-board">
@@ -399,32 +635,7 @@ export function DashboardPage({
             onPress={() => onPage('share')}
           />
         </div>
-        <Tile
-          name="share"
-          title={t('Model share')}
-          tip={t('Of all requests')}
-          known={models.length > 0}
-          onPress={() => onPage('share')}
-        >
-          <ol>
-            {models.map(({ model, maker, share }, index) => {
-              const icon = makerMark(maker);
-              return (
-                // biome-ignore lint/suspicious/noArrayIndexKey: a row is its place in the ranking
-                <li key={index} style={{ '--h': (share / most).toFixed(4) } as CSSProperties}>
-                  <span>{icon && <ProviderIcon provider={icon} width={16} height={16} />}</span>
-                  <span>
-                    <Word>{statsModelName(model)}</Word>
-                  </span>
-                  <i className="pubstats-whole" />
-                  <b>
-                    <Word>{sharePercent(share)}</Word>
-                  </b>
-                </li>
-              );
-            })}
-          </ol>
-        </Tile>
+        <ShareTile figures={figures} onPress={() => onPage('share')} />
         <div className="pubstats-strip">
           <AddonsTile
             kind="extensions"

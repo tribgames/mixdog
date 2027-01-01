@@ -491,7 +491,7 @@ test('a model and a plan have one figure, place and rounding on every page and c
   const MODEL = 'GPT-6.3 Astra';
   assert.equal(wordsOf('.is-fact', 'Best kept code'), `Best kept code 91 % ${MODEL} High`);
   assert.equal(wordsOf('.is-fact', 'Rising'), `Rising +4.3 pts ${MODEL}`);
-  assert.equal(wordsOf('.is-share li', MODEL), `${MODEL} 39.0%`);
+  assert.equal(wordsOf('.is-share li', MODEL), `${MODEL} 39.0%`, 'of the last day');
   assert.equal(placeOf('.is-share li', MODEL), 1);
   const amounts = '$129 a week $561 a month';
   assert.equal(wordsOf('.is-value li', 'ChatGPT'), `28× ChatGPT Plus ${amounts}`);
@@ -629,6 +629,91 @@ test('a field of the dashboard opens its page on the same period, of all agents 
   await press('Recommended');
   assert.deepEqual(texts('.pubstats-picks .pubstats-big'), ['0.2%']);
   assert.equal(pickNamed(all, 'Period').textContent, 'Last 30 days');
+});
+
+/** The model share of the dashboard, and the ways to a day of it. */
+async function openShare(t, courses, more) {
+  const rows = courses.map((course, at) => ({ model: `m-${at}`, maker: 'x', share: 40 - at, rank: at + 1, course }));
+  const answers = { 7: { figures: sharedFigures(7, { share: { all: { rows } } }) } };
+  const opened = await open(t, { answers, ...more });
+  const { window, all, texts } = opened;
+  const [chart] = all('.pubstats-courses');
+  const on = (element, kind, name, init) =>
+    act(async () => {
+      const event = new window[kind](name, { bubbles: true, cancelable: true, ...init });
+      const { pointerType } = init;
+      if (pointerType)
+        Object.defineProperties(event, { pointerType: { value: pointerType }, isPrimary: { value: true } });
+      element.dispatchEvent(event);
+    });
+  return {
+    ...opened,
+    point: (name, clientX, pointerType = 'mouse') =>
+      on(chart, 'MouseEvent', name, { clientX, clientY: 40, pointerType }),
+    press: (key) => on(all('.is-share .pubstats-to')[0], 'KeyboardEvent', 'keydown', { key }),
+    told: () => [texts('.pubstats-share-day')[0], texts('.is-share li > b').join(' ')],
+    inks: () => all('.is-share li').map((one) => one.getAttribute('style').match(/--ink: ?([^;]+)/)[1]),
+  };
+}
+
+test('the model share tells the last day, or the one that is pointed at or reached by the arrow keys', async (t) => {
+  const { point, press, told, inks, texts } = await openShare(t, [
+    [10, 20, 30, 40, 50, 60, 70],
+    [70, 60, 50, 40, 30, null, 10],
+  ]);
+  assert.deepEqual(told(), ['Dec 24', '70.0% 10.0%']);
+  const own = inks();
+  assert.equal(new Set(own).size, 2);
+  await point('pointermove', 0);
+  assert.deepEqual([told(), inks()], [['Dec 18', '10.0% 70.0%'], own], 'another order changes no colour');
+  assert.deepEqual(texts('.is-share [role="status"]'), ['Dec 18: M 0 10.0%, M 1 70.0%']);
+  await point('pointerout', 0);
+  assert.deepEqual([told(), texts('.is-share [role="status"]')], [['Dec 24', '70.0% 10.0%'], ['']]);
+  for (const key of ['ArrowLeft', 'ArrowLeft']) await press(key);
+  assert.deepEqual(told(), ['Dec 23', '60.0% <0.1%'], 'a model nobody used on a day has nothing of it');
+  for (const key of ['ArrowRight', 'ArrowRight']) await press(key);
+  assert.equal(told()[0], 'Dec 24');
+});
+
+test('a finger that goes along the model share points at its days, and a tap on it opens the page', async (t) => {
+  const course = [10, 20, 30, 40, 50, 60, 70];
+  const { point, told, all } = await openShare(t, [course, course.toReversed()], { phone: true, width: 380 });
+  await point('pointerdown', 300, 'touch');
+  await point('pointermove', 0, 'touch');
+  await point('pointerup', 0, 'touch');
+  await point('click', 0, 'touch');
+  assert.deepEqual([told()[0], all('.pubstats-board').length], ['Dec 18', 1]);
+  await point('pointerdown', 300, 'touch');
+  await point('pointerup', 300, 'touch');
+  await point('click', 300, 'touch');
+  assert.equal(all('.pubstats-board').length, 0);
+});
+
+test('the model share goes over days without a file, and the names of curves that end together stand apart', async (t) => {
+  const gone = [10, 20, null, null, 50, 60, 70];
+  const { all } = await openShare(t, [gone, gone, gone, gone, gone, gone]);
+  assert.deepEqual(
+    ['.is-share li', '.is-share .is-end', '.is-share [stroke-dasharray]'].map((one) => all(one).length),
+    [5, 5, 5]
+  );
+  const tops = all('.is-share li').map(({ style }) => Number.parseFloat(style.top));
+  const sorted = tops.toSorted((a, b) => a - b);
+  assert.ok(
+    sorted.every((top, at) => !at || top - sorted[at - 1] >= 20),
+    `names on one another: ${tops}`
+  );
+});
+
+test('the model share of a file with a single day has bars with the shares of that day, and its date', async (t) => {
+  const only = (value) => [null, null, null, null, null, value, null];
+  const { all, texts, told, press } = await openShare(t, [only(15), only(30)]);
+  await press('ArrowLeft');
+  assert.deepEqual([all('.pubstats-courses').length, told()], [0, ['Dec 23', '15.0% 30.0%']]);
+  assert.deepEqual(
+    all('.is-share li').map(({ style }) => style.getPropertyValue('--h')),
+    ['0.5000', '1.0000']
+  );
+  assert.deepEqual(texts('.is-share .pubstats-tile'), ['M', 'M'], 'a maker without a logo has a letter');
 });
 
 test('of a model stand the figures of its recommended effort, or of the one that keeps most, until another is pressed', async (t) => {

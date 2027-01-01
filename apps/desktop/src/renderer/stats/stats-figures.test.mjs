@@ -4,6 +4,7 @@ import test from 'node:test';
 import { figuresOfDay, sharedFigures } from '../test-support/shared-stats-fixture.mjs';
 import {
   modelLines,
+  partedNames,
   planCurve,
   plansOf,
   readStatsFigures,
@@ -256,6 +257,22 @@ test('a plan has the published figure of each day, and a change where its new le
     [...level, 129],
   ])
     assert.deepEqual(planOf(...odd).changes, [], `${odd}`);
+});
+
+test('a name is parted from its family, but not where two would then be called the same', () => {
+  const parted = (...models) => partedNames(models).map(({ family, own }) => [family, own]);
+  assert.deepEqual(parted('claude-opus-5-6', 'gpt-6.3-astra', 'gemini-4-neon', 'gemini-2.5-pro', 'glm-5.4'), [
+    ['Claude ', 'Opus 5.6'],
+    ['GPT-6.3 ', 'Astra'],
+    ['Gemini 4 ', 'Neon'],
+    ['Gemini 2.5 ', 'Pro'],
+    ['', 'GLM-5.4'],
+  ]);
+  assert.deepEqual(parted('gemini-2.5-pro', 'gemini-4-pro', 'gemini-4-neon'), [
+    ['', 'Gemini 2.5 Pro'],
+    ['', 'Gemini 4 Pro'],
+    ['Gemini 4 ', 'Neon'],
+  ]);
 });
 
 test('no name in the figures or of an agent is one an object has', () => {

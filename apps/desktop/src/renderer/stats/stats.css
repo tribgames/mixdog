@@ -81,7 +81,8 @@ button.pubstats-title,
   --stats-gold: oklch(0.78 0.095 85);
   --stats-blue: oklch(0.74 0.095 250);
   --stats-grey: oklch(0.6 0 0);
-  /* The lines of a model's efforts: here a colour stands for an effort, those most used side by side far apart. */
+  /* Here a colour stands for an effort of a model, or on the dashboard for a model: those most used side by side far
+     apart. */
   --stats-line-1: oklch(0.74 0.12 300);
   --stats-line-2: oklch(0.78 0.1 180);
   --stats-line-3: oklch(0.82 0.12 88);
@@ -101,7 +102,7 @@ button.pubstats-title,
   --stats-grey: oklch(0.65 0 0);
   --stats-line-1: oklch(0.56 0.16 300);
   --stats-line-2: oklch(0.6 0.11 180);
-  --stats-line-3: oklch(0.68 0.14 80);
+  --stats-line-3: oklch(0.65 0.14 80);
   --stats-line-4: oklch(0.6 0.18 350);
   --stats-line-5: oklch(0.55 0.15 255);
   --stats-line-6: oklch(0.62 0.15 145);
@@ -1702,20 +1703,22 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template: repeat(5, minmax(0, 25px)) / 16px minmax(0, 1fr) minmax(24px, 1fr) 44px;
+  grid-template: repeat(5, minmax(0, 25px)) / 16px fit-content(136px) minmax(24px, 1fr) 44px;
   column-gap: 8px;
   margin-top: 8px;
 }
-.is-share li {
-  --ink: color-mix(in srgb, var(--mx-text) 44%, var(--mx-popup-bg));
+.is-share > ol > li {
   grid-column: 1 / -1;
   display: grid;
   grid-template-columns: subgrid;
   align-items: center;
   white-space: nowrap;
 }
-.is-share li:first-child {
-  --ink: var(--mx-accent);
+.is-share li :is(svg, .pubstats-tile) {
+  color: var(--ink);
+}
+.is-share .pubstats-tile {
+  font-size: 10px;
 }
 .is-share li > i {
   width: calc(var(--h) * 100%);
@@ -1726,6 +1729,81 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-window .is-share li > b {
   font-weight: var(--mx-weight-medium);
   text-align: end;
+}
+/* The names have the room of the longest, and the curves the rest. */
+.pubstats-courses {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto;
+  column-gap: 11px;
+  margin-top: 8px;
+  touch-action: pan-y;
+}
+.pubstats-courses > div {
+  position: relative;
+  min-width: 0;
+}
+.pubstats-courses > div > svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.pubstats-courses > div :is(path, circle) {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.pubstats-courses > div :is(.is-ground, .is-at) {
+  stroke: var(--stats-line);
+  stroke-width: 1;
+}
+.pubstats-courses > div .is-at {
+  stroke: color-mix(in srgb, var(--mx-text) 34%, transparent);
+}
+.pubstats-courses > div .is-end {
+  fill: var(--mx-popup-bg);
+}
+.pubstats-tilefield:hover .pubstats-courses > div .is-end {
+  fill: color-mix(in srgb, var(--mx-text) 3%, var(--mx-popup-bg));
+}
+.pubstats-courses > div .is-day {
+  fill: var(--ink);
+  stroke: var(--mx-popup-bg);
+}
+.pubstats-courses > ol {
+  display: grid;
+  grid-template: minmax(0, 1fr) / auto;
+}
+.pubstats-courses li {
+  grid-area: 1 / 1;
+  position: relative;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  translate: 0 -50%;
+}
+.pubstats-courses li > span:not(.pubstats-tile) {
+  flex: 1;
+  max-width: 96px;
+}
+.pubstats-window .pubstats-courses li > b {
+  flex: none;
+  margin-inline-start: 2px;
+  font-weight: var(--mx-weight-semibold);
+}
+/* The room of a wide figure: with another day the curves stay as they are. */
+.pubstats-courses li > b::after {
+  content: attr(data-word);
+  display: block;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
 }
 .is-plans > div {
   flex: 1;
@@ -1830,7 +1908,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   text-align: center;
   white-space: nowrap;
 }
-.pubstats-window .is-value > p:not(.pubstats-wait) {
+.pubstats-window :is(.is-value > p:not(.pubstats-wait), .pubstats-share-day) {
   position: absolute;
   top: 14px;
   inset-inline-end: 16px;
@@ -1869,9 +1947,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 /* ── a window of about 990 px ── */
 .pubstats-window [data-slim] .is-fact strong {
   font-size: calc(40px * var(--mx-content-scale, 1));
-}
-.pubstats-window [data-slim] .is-share > ol {
-  grid-template-columns: 16px minmax(0, 120px) minmax(24px, 1fr) 44px;
 }
 [data-slim] .is-plans > div {
   gap: 12px;
@@ -2029,6 +2104,11 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 [data-tight] .is-picks li b {
   line-height: 19px;
 }
+/* As high as the five bars of a single day. */
+[data-tight] .pubstats-courses {
+  flex: none;
+  height: 125px;
+}
 .pubstats-window [data-tight] .is-value > ol {
   flex: none;
   height: 176px;
@@ -2114,10 +2194,14 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 [data-loading] .pubstats-ring circle {
   stroke: var(--mx-hover);
 }
-[data-loading] .pubstats-chart::before {
+[data-loading] .pubstats-chart::before,
+[data-loading] .pubstats-courses > div::before {
   content: "";
   position: absolute;
   inset: 8px 12px 24px 38px;
   border-radius: 4px;
   background: var(--mx-hover);
+}
+[data-loading] .pubstats-courses > div::before {
+  inset: 0 0 4px;
 }

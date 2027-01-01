@@ -375,17 +375,27 @@ export function sharesOf(figures: StatsFigures, filter?: ModelFilter, agent = 'a
   return filter ? rows.filter(filter).map((row, index) => ({ ...row, rank: index + 1 })) : rows;
 }
 
+/** The models by all requests, with their shares on each day that has any, where one that was not used has 0. */
+export function shareCurves(figures: StatsFigures): Array<ShareRow & { days: CurveDay[] }> {
+  const rows = sharesOf(figures);
+  const told = Array.from({ length: figures.period }, (_, at) => at).filter((at) =>
+    rows.some(({ course }) => course?.[at] != null)
+  );
+  return rows.map((row) => ({
+    ...row,
+    days: told.map((at) => ({ ago: figures.period - 1 - at, value: row.course?.[at] ?? 0 })),
+  }));
+}
+
 /** The model whose share rose the most from the first to the last day that has shares, in points; null: none did; undefined:
  *  no day has any. */
 export function risingOf(figures: StatsFigures): { model: string; rise: number } | null | undefined {
-  const rows = sharesOf(figures).map(({ model, course = [] }) => ({ model, course }));
-  const days = rows[0]?.course.flatMap((_, at) => (rows.some(({ course }) => course[at] != null) ? at : [])) ?? [];
-  const [first, last] = [days[0], days.at(-1)];
-  if (first === undefined || last === undefined) return undefined;
-  const on = (course: ReadonlyArray<number | null>, at: number) => course[at] ?? 0;
-  const [most] = rows
-    .map(({ model, course }) => ({ model, rise: Math.round((on(course, last) - on(course, first)) * 10) / 10 }))
-    .sort((a, b) => b.rise - a.rise);
+  const rows = shareCurves(figures).flatMap(({ model, days }) => {
+    const [first, last] = [days[0], days.at(-1)];
+    return first && last ? [{ model, rise: Math.round((last.value - first.value) * 10) / 10 }] : [];
+  });
+  if (!rows.length) return undefined;
+  const [most] = rows.sort((a, b) => b.rise - a.rise);
   return most && most.rise > 0 ? most : null;
 }
 
@@ -794,4 +804,20 @@ export function statsModelName(model: string): string {
   return (name === model ? titled(model) : name)
     .replace(/(\d)-(?=[A-Z][a-z])/g, '$1 ')
     .replace(/([a-z])-(?=[A-Z]\d)/g, '$1 ');
+}
+
+/** The family a name begins with, which the mark of its maker tells as well. */
+const FAMILY = /^(?:Claude|GPT-[\d.]+|Gemini [\d.]+|DeepSeek V[\d.]+) /;
+/** The names of models that stand together, each parted into its family and what is its own: where two would be called the
+ *  same without it, the family is a part of that. */
+export function partedNames(models: readonly string[]): Array<{ family: string; own: string }> {
+  const names = models.map((model) => {
+    const name = statsModelName(model);
+    return { name, own: name.replace(FAMILY, '') };
+  });
+  return names.map(({ name, own }) =>
+    names.filter((other) => other.own === own).length > 1
+      ? { family: '', own: name }
+      : { family: name.slice(0, name.length - own.length), own }
+  );
 }

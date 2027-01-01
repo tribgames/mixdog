@@ -42,6 +42,25 @@ export const LayoutContext = createContext<StatsLayout>({
 });
 export const useStatsLayout = () => useContext(LayoutContext);
 
+/** The room in a box, read before it is painted, and again whenever it changes. */
+export function useRoomOf(box: RefObject<HTMLElement | null>): { width: number; height: number } {
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element) return undefined;
+    const read = () => {
+      const { clientWidth: width, clientHeight: height } = element;
+      setSize((now) => (now.width === width && now.height === height ? now : { width, height }));
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const resized = new ResizeObserver(read);
+    resized.observe(element);
+    return () => resized.disconnect();
+  }, [box]);
+  return size;
+}
+
 /** While the figures load the page stands as it will, its words as bars. */
 export const LoadingContext = createContext(false);
 
@@ -62,10 +81,20 @@ export const inked = (ink: string, more?: Record<string, string | number>) =>
 
 export const modelEffort = (effort: string) => modelRouteDisplayParts('', effort).effort;
 
-export function ModelMark({ maker, model, size = 28 }: { maker: string; model: string; size?: number }) {
+export function ModelMark({
+  maker,
+  model,
+  size = 28,
+  ink = statsInk(maker),
+}: {
+  maker: string;
+  model: string;
+  size?: number;
+  ink?: string;
+}) {
   const icon = makerMark(maker);
   return (
-    <span className="pubstats-tile" style={inked(statsInk(maker), { '--s': `${size}px` })} aria-hidden="true">
+    <span className="pubstats-tile" style={inked(ink, { '--s': `${size}px` })} aria-hidden="true">
       {icon ? <ProviderIcon provider={icon} width={size} height={size} /> : <b>{statsModelName(model).charAt(0)}</b>}
     </span>
   );
