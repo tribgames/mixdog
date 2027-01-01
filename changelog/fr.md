@@ -25,56 +25,57 @@ alt: De petites pièces venues de plusieurs personnes s’assemblant pour former
 open: site:stats
 -->
 
-Cette mise à jour retient mieux ce qui a été dit lors de la compaction des longues discussions, Doctor détecte et corrige les problèmes en un clic, et les ralentissements après une longue utilisation sont corrigés.
+Cette mise à jour retient mieux ce qui a été dit lors de la compaction des longues discussions, permet de corriger en une fois les problèmes détectés par Doctor, et corrige le ralentissement progressif de l’application de bureau après une longue utilisation.
 
 ### Nouvelles fonctionnalités
 
-- **Répondre directement sur les cartes** — Ajout de la réponse libre sur les cartes de question, d’approbation, de shell et de secrets ; jetons et mots de passe restent dans la carte, même sur téléphone, hors de la discussion.
+- **Répondre directement sur les cartes** — Ajout de la réponse libre sur les cartes d’approbation, de shell et de secrets également ; les secrets comme les jetons restent dans la carte, même sur téléphone, hors de la discussion.
 - **Largeur de la conversation** — Ajout du choix entre Par défaut, Large ou Pleine largeur pour les conversations dans Réglages → Thème (#711).
-- **`localhost` sur votre téléphone** — Ajout de l’ouverture des liens `localhost` de votre PC dans le panneau navigateur du téléphone. Les pages que le téléphone ne peut pas afficher s’ouvrent sous forme de vue du navigateur du PC.
+- **`localhost` sur votre téléphone** — Ajout de l’ouverture directe des pages `localhost` de votre PC dans le panneau navigateur du téléphone. Les pages que le téléphone ne peut pas afficher continuent de s’ouvrir en vue du navigateur du PC.
 - **Formules dans les phrases et tableaux** — Ajout de l’affichage de `$...$` sous forme de formules mathématiques dans les phrases et les tableaux. Les prix comme `$10` et les variables comme `$PATH` restent du texte (#712).
 - **Réparer les conversations endommagées** — Ajout d’un bandeau au-dessus de la zone de saisie avec « Réparer » pour conserver tout ce qui précède le problème, ou « Continuer dans une nouvelle session » lorsque la réparation est impossible (#702).
-- **Doctor** — Ajout du bouton « Tout corriger » dans Réglages → Système → Diagnostic pour résoudre en un clic les problèmes de connexion, de connecteurs, de stockage, de fichier de réglages et autres.
-- **Part quotidienne des modèles** — Ajout dans Statistiques des cinq modèles les plus utilisés et de l’évolution de leur part jour après jour.
-- **Tutoriel** — Ajout sur PC d’une visite guidée présentant les zones clés de l’écran après la configuration initiale ; rouvrez-la dans Réglages → Général → Tutoriel (« Afficher à nouveau »).
+- **Doctor** — Ajout d’un bouton de correction par problème et de « Tout corriger » pour les problèmes corrigibles automatiquement dans Doctor (ouvert via « Lancer le diagnostic » dans Réglages → Système → Diagnostic).
+- **Part quotidienne des modèles** — Ajout dans Statistiques d’une courbe montrant l’évolution jour après jour de la part des cinq modèles les plus utilisés.
+- **Tutoriel** — Le guide après l’onboarding sur PC présente désormais les écrans principaux étape par étape, avec « Afficher à nouveau » dans Réglages → Général → Tutoriel pour le rouvrir à tout moment.
 
 ### Modifications
 
-- Les bots affichent désormais toute la publication, le commentaire ou l’e-mail dans la carte pour que vous puissiez le modifier avant l’envoi ; joindre des fichiers, se connecter et les formulaires simples ne demandent plus de confirmation.
-- Les fichiers sur votre téléphone s’ouvrent désormais quelle que soit leur taille ; les vidéos se lisent en streaming avec saut à tout moment, et les fichiers Office se téléchargent en version originale.
-- Le panneau latéral enregistre désormais les fichiers en version originale, permet de faire glisser les images zoomées pour les déplacer et ouvre les images hautes à la largeur du panneau.
+- Dans les discussions avec un bot, celui-ci affiche désormais dans une carte toute la publication, le commentaire ou l’e-mail qu’il s’apprête à envoyer via le navigateur afin de le modifier avant l’envoi ; joindre des fichiers et se connecter ne demandent plus de confirmation.
+- Sur téléphone, les fichiers volumineux s’ouvrent désormais aussi, les vidéos se lisent et se parcourent pendant le téléchargement, et les fichiers Office dans Visualiser se téléchargent en version originale.
+- Dans Visualiser, les fichiers s’enregistrent désormais en version originale, les images zoomées se déplacent par glisser-déposer et les images hautes s’ouvrent à la largeur du panneau.
 - La vue du navigateur du PC sur votre téléphone est désormais plus nette et plus fluide.
-- Statistiques prend désormais en charge les périodes de 7 jours, 30 jours et les dates personnalisées, et Performances liste les modèles par niveau de raisonnement.
+- Statistiques prend désormais en charge des périodes personnalisées jusqu’à 90 jours, et Performances liste les modèles par niveau de raisonnement.
 - Dans Statistiques, le niveau recommandé s’appuie désormais toujours sur les 30 derniers jours et ne s’affiche que s’il économise nettement votre quota.
-- La page Sponsors dans Réglages charge désormais les sponsors et contributeurs actuels à chaque ouverture, et affiche la dernière liste hors ligne.
+- La page Sponsors dans Réglages charge désormais les sponsors et contributeurs actuels, et affiche la dernière liste hors ligne.
 - Les commandes en arrière-plan, comme les serveurs, ne marquent plus une conversation comme en cours, sauf si l’agent les attend.
 - Sous Windows, l’application ralentit désormais moins lorsque les builds ou les tests occupent tout le processeur.
 - Les réponses et conversations très longues s’ouvrent désormais plus vite, en commençant par la fin (#709).
-- Les pages, vidéos et Visualiser masqués se mettent désormais en veille pour consommer moins de mémoire ; les appels, les enregistrements, la lecture audio et l’image dans l’image continuent.
+- Les pages, vidéos et Visualiser masqués dans l’application de bureau se mettent désormais en veille pour consommer moins de mémoire ; les appels, les enregistrements, la lecture audio et l’image dans l’image continuent.
 - L’icône de l’application n’a plus de bordure argentée et reste désormais plus nette en petite taille.
-- Les boutons ont été ajustés : en bas sur téléphone ils partagent la largeur, les boutons d’ajout des listes utilisent une icône plus, et Supprimer/Retirer confirment en rouge plein.
+- Les boutons ont été ajustés : en bas sur téléphone ils partagent la largeur, les boutons d’ajout des listes utilisent une icône plus, et Supprimer/Retirer utilisent un texte rouge et un bouton de confirmation rouge plein.
 - Sur PC, les menus déroulants s’adaptent désormais à la largeur de leur texte au lieu de s’étirer sur toute la colonne, afin que la flèche reste juste à côté du texte.
-- Sur tablette et PC à écran tactile, les boutons visibles uniquement au survol apparaissent désormais au toucher, comme retirer une pièce jointe ou ouvrir et annuler un fichier modifié ; les branches disposent d’un menu `⋯`.
-- Sur PC et téléphone, le bouton de modèle affiche désormais « Connecter un fournisseur » pour ouvrir la connexion lorsqu’aucun fournisseur n’est connecté, et applique aussitôt le premier modèle choisi à Lead.
+- Sur tablette et PC à écran tactile, les boutons visibles uniquement au survol apparaissent désormais au toucher, comme retirer une pièce jointe ou ouvrir et annuler un fichier modifié ; la liste des branches dans Contrôle de code source dispose d’un menu `⋯`.
+- Sur PC et téléphone, le bouton de modèle affiche désormais « Connecter un fournisseur » lorsqu’aucun fournisseur n’est connecté. Appuyer dessus ouvre les réglages Fournisseurs, et si Lead n’a pas encore de modèle, le premier modèle choisi lui est aussitôt appliqué.
 - Sur PC et téléphone, envoyer un message avec un modèle indisponible ouvre désormais le sélecteur de modèle au lieu d’échouer, tout en conservant ce que vous avez saisi.
 - Les messages d’une autre session ou d’un bot affichent désormais le nom de l’expéditeur sous forme d’étiquette au-dessus du message ; appuyez dessus pour ouvrir cette conversation.
 - Les images et vidéos qu’un agent lance ensemble ne renvoient désormais un compte rendu qu’une seule fois lorsque tout est terminé, ce qui économise des jetons ; chacune continue d’apparaître dès qu’elle est prête.
 - La compaction des conversations retient désormais davantage d’échanges précédents dans les longues discussions. Choisir un modèle plus léger comme Maintainer permet de limiter le coût de la compaction.
 - Les instructions par défaut et les descriptions d’outils sont désormais plus courtes, ce qui économise des jetons dans chaque conversation.
 - Dans Visualiser sur téléphone, appuyer sur une option la sélectionne désormais et appuyer à nouveau la désélectionne.
-- La configuration initiale est désormais raccourcie à cinq étapes, toutes facultatives.
+- La page d’onboarding affiche désormais ChatGPT, Claude, Antigravity et Grok en premier et replie les autres. Dès qu’un fournisseur est connecté, vous pouvez y choisir directement le modèle pour discuter.
 - Le nettoyage automatique des worktrees prend désormais aussi en charge ceux contenant des modifications non validées ou des commits non fusionnés : il les sauvegarde d’abord et les restaure à l’identique à la réouverture de la conversation.
 - Sur téléphone ou fenêtre étroite, appuyer sur « Terminé » après une étape déléguée au navigateur ramène directement à la conversation.
-- Sur les cartes d’approbation, un message trop long indique désormais combien de caractères sont masqués.
+- Sur la carte de confirmation d’un texte qu’un bot s’apprête à envoyer via le navigateur, un contenu trop long indique désormais combien de caractères sont masqués.
+- Les bots peuvent désormais répondre ou reposer une question au bot qui leur a confié la tâche, et la Limite de relais entre bots par défaut passe de 3 à 10. La valeur que vous avez choisie reste inchangée (#553).
 
 ### Corrections de bugs
 
-- Correction d’une faille de sécurité pouvant faire planter l’application ou exécuter un autre code lors de la lecture de données spécialement conçues (CVE-2026-143945).
+- Mise à jour d’Electron pour corriger une faille de sécurité connue lors de l’analyse JSON (CVE-2026-143945).
 - Correction de la fermeture inopinée de Mixdog lorsqu’une page comme une fenêtre de connexion se fermait pendant qu’un agent utilisait le navigateur de l’application (#676).
 - Correction des projets situés sur un lecteur réseau mappé comme `P:` qui étaient enregistrés avec leur chemin `\\server`, les rendant introuvables par la suite et faisant échouer les builds (#713).
-- Correction des redémarrages ou plantages en cours de travail qui faisaient perdre les réponses partielles, les rapports d’agents ou de tâches en arrière-plan et les commandes en attente ; les conversations marquent désormais la coupure et livrent les rapports après redémarrage.
+- Correction des redémarrages ou plantages en cours de travail qui faisaient perdre les rapports d’agents ou de tâches en arrière-plan et empêchaient les réponses en attente d’une commande de reprendre ; les réponses interrompues indiquent désormais le point de coupure et les rapports sont livrés après redémarrage.
 - Correction de la position de lecture qui sautait à l’ouverture d’une discussion, au repliement d’appels d’outils, au chargement d’images ou pendant la diffusion d’une réponse.
-- Correction des refus liés aux limites de débit provoquant des erreurs répétées ou erronées ou bloquant d’autres modèles ; le compte ou le modèle concerné se met désormais en pause jusqu’à l’heure indiquée.
+- Correction des refus liés aux limites de débit provoquant des erreurs répétées ou erronées ou bloquant d’autres modèles ; le compte ou le modèle concerné se met désormais en pause jusqu’à la réinitialisation de la limite.
 - Correction des réponses d’Antigravity qui échouaient lorsqu’un message était envoyé pendant son travail.
 - Correction du terminal d’une conversation qui s’ouvrait dans un autre dossier que son dossier de travail.
 - Correction de la vue du navigateur du PC sur votre téléphone qui passait de la vidéo à des images fixes ou affichait la page précédente.
@@ -85,22 +86,24 @@ Cette mise à jour retient mieux ce qui a été dit lors de la compaction des lo
 - Correction des images refusées par Dreamina qui restaient en cours et bloquaient les suivantes ; elles échouent désormais avec le motif de Dreamina et les nouvelles requêtes patientent brièvement.
 - Correction des mises à jour qui échouaient parce que l’ancienne version était encore en train de se fermer, notamment sous Linux après un changement d’heure système et sur les serveurs distants chargés.
 - Correction des bandeaux au-dessus de la zone de saisie sur téléphone, comme la limite d’utilisation, qui flottaient avec un écart au lieu d’y être collés.
-- Correction des messages envoyés en cours de travail qui n’étaient pas enregistrés en mémoire ou manquaient dans la recherche de conversations.
+- Correction des messages envoyés pendant qu’un agent travaillait qui n’étaient pas enregistrés en mémoire, ainsi que des conversations compactées ou interrompues absentes de la recherche de conversations.
 - Correction des instructions modifiées en cours de conversation qui ne prenaient pas effet dans cette conversation.
 - Correction des pages du panneau latéral qui volaient le focus à la zone de saisie.
-- Correction du remplacement de texte dans les gros documents ou feuilles de calcul qui prenait plusieurs minutes.
-- Correction des cartes de confirmation d’e-mail qui n’affichaient pas Copie cachée (Cci), et de Maj+clic pour désélectionner une plage dans le nettoyage du stockage qui sélectionnait tout à la place (#722).
+- Correction du remplacement de texte par un agent dans les gros documents ou feuilles de calcul qui prenait plusieurs minutes.
+- Correction des cartes de confirmation d’e-mail qui n’affichaient pas Copie cachée (Cci), et de Maj+clic pour désélectionner une plage dans le nettoyage du stockage qui sélectionnait cette plage à la place (#722).
 - Correction de la suppression de pages PDF, du remplacement de texte dans Word ou Excel et de l’exportation PDF avec LibreOffice qui pouvaient altérer d’autres contenus ou fichiers (#722).
 - Correction de `mixdog exec` qui restait ouvert jusqu’à une heure après sa réponse lorsqu’un serveur qu’il avait démarré tournait encore ; il se termine désormais aussitôt tout en laissant le serveur actif.
 - Correction des programmes ouverts par Mixdog qui se fermaient tout seuls quelques minutes plus tard sous Windows, ou lorsque Mixdog se fermait ou se mettait à jour sous Windows et Linux (#726).
-- Correction des programmes lancés par une commande terminée qui se fermaient et des serveurs laissés ouverts par un agent qui s’arrêtaient à leur sortie suivante lorsque Mixdog se fermait ou se mettait à jour ; les commandes encore en cours restent arrêtées comme avant.
+- Correction des programmes lancés par une commande terminée qui se fermaient et des serveurs laissés ouverts par un agent qui s’arrêtaient lors de leur prochaine sortie lorsque Mixdog se fermait ou se mettait à jour ; les commandes encore en cours restent arrêtées comme avant.
 - Correction de la fenêtre PC ou du téléphone qui se déconnectait sans cesse lorsque plusieurs cartes d’approbation attendaient.
 - Correction de la perte de compaction d’une conversation lorsque l’enregistrement échouait brièvement au même moment.
 - Correction de `mixdog exec` qui laissait parfois des dossiers temporaires derrière lui.
-- Correction des ralentissements de saisie, de défilement et d’ouverture de discussions après une longue utilisation ou après avoir parcouru de nombreuses images Studio.
-- Correction de la fenêtre qui devenait soudainement blanche et se rechargeait après de nombreux passages entre des conversations ayant une page Visualiser ouverte.
+- Correction de la saisie, du défilement et de l’ouverture de discussions dans l’application de bureau qui ralentissaient peu à peu après une longue utilisation ou après avoir parcouru de nombreuses images Studio.
+- Correction de la fenêtre de l’application de bureau qui devenait soudainement blanche et se rechargeait après de nombreux passages entre des conversations ayant une page Visualiser ouverte.
 - Correction d’une planification ou d’un webhook démarrant pendant la réponse d’un bot qui affichait un texte interne au-dessus de la zone de saisie ; il apparaît désormais sous son propre nom et s’arrête aussitôt lorsqu’on l’annule.
 - Correction d’une planification ou d’un webhook en attente qui s’exécutait avec des autorisations plus larges que prévu après un redémarrage de l’application.
+- Correction d’un bot en cours de travail qui restait bloqué à la Limite de relais entre bots même après votre réponse dans la conversation d’origine ; votre réponse lui permet désormais de continuer (#728).
+- Correction d’un bot qui ne recevait jamais le résultat en retour lorsqu’une planification ou un webhook lui faisait confier une tâche à un autre bot (#529).
 - Correction de l’approbation ou de la fusion dans l’onglet Pull requests qui pouvait s’appliquer à des commits plus récents que ceux affichés à l’écran.
 - Correction de la fermeture d’un onglet de fichier non ouvert depuis le redémarrage qui se fermait sans demander pour les modifications non enregistrées ou n’enregistrait pas en cliquant sur « Enregistrer ».
 - Correction de la perte du texte saisi sur une carte ou de la position de lecture lors du passage entre conversations ou volets divisés.

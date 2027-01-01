@@ -26,56 +26,57 @@ alt: Small pieces from several people coming together to form one chart
 open: site:stats
 -->
 
-This update keeps more of what was discussed when compacting long chats, adds one-click fixes in Doctor, and fixes slowdowns after long use.
+This update keeps more of what was discussed when compacting long chats, lets you fix problems Doctor finds in one go, and fixes the desktop app slowing down little by little over long use.
 
 ### New features
 
-- **Answer cards directly** — Added typing your own reply on question, approval, shell and secret cards; tokens and passwords stay in the card, on phones too, not in chat.
+- **Answer cards directly** — Added typing your own reply on approval, shell and secret cards too; secrets like tokens stay in the card, on phones as well, not in chat.
 - **Conversation width** — Added a choice of Default, Wide or Full width for conversations in Settings → Theme (#711).
-- **`localhost` on your phone** — Added opening your PC's `localhost` links in the phone's browser panel; pages the phone cannot show open as a PC browser view.
+- **`localhost` on your phone** — Added opening your PC's `localhost` pages directly in the phone's browser panel; pages the phone cannot show still open as a PC browser view.
 - **Math in sentences and tables** — Added showing `$...$` as math inside sentences and tables, while prices like `$10` and variables like `$PATH` stay text (#712).
-- **Repair damaged conversations** — Added a notice above the input with Repair to keep everything up to the damage, or Continue in new session when unrepairable (#702).
-- **Doctor** — Added “Fix all” in Settings → System → Diagnostics to fix sign-in, connector, storage, settings file and similar problems in one click.
-- **Model share by day** — Added daily model share in Statistics showing the five most-used models and how each one's share changed day by day.
-- **Tutorial** — Added a walkthrough on PC pointing out key areas on the screen after setup; reopen it under Settings → General → Tutorial (“View again”).
+- **Repair damaged conversations** — Added a notice above the input with “Repair” to keep everything up to the damage, or “Continue in new session” when unrepairable (#702).
+- **Doctor** — Added per-problem fix buttons and “Fix all” for automatically fixable problems inside Doctor (opened from “Run diagnostics” in Settings → System → Diagnostics).
+- **Model share by day** — Added a curve in Statistics showing how each of the five most-used models' share changed day by day.
+- **Tutorial** — Added stepping through the main screens in the post-onboarding guide on PC, plus “View again” under Settings → General → Tutorial to reopen it anytime.
 
 ### Changes
 
-- Changed bots to show the whole post, comment or email on the card so you can edit it before sending; attaching files, signing in and plain forms no longer ask.
-- Changed files on your phone to open at any size, stream and seek videos, and download Office files as originals.
-- Changed the side panel to save files as originals, drag zoomed pictures to pan, and open tall pictures at panel width.
+- Changed bot conversations so bots show the full post, comment or email they are about to send through the browser on a card for editing first; attaching files and signing in no longer ask.
+- Changed phones to open large files, stream and seek videos while downloading, and download Office files in Visualize as originals.
+- Changed Visualize to save files as originals, drag zoomed images to pan, and open tall images at panel width.
 - Adjusted the PC browser view on your phone to look sharper and move more smoothly.
-- Changed Statistics to support 7-day, 30-day and custom date ranges, and Performance to list models by reasoning effort.
+- Changed Statistics to support custom date ranges up to 90 days, and Performance to list models by reasoning effort.
 - Changed Statistics' recommended effort to always use the last 30 days and appear only when it clearly saves limit.
-- Changed the sponsors page in Settings to load current sponsors and contributors each time it opens, showing the last list offline.
+- Changed the Sponsors page in Settings to load current sponsors and contributors, showing the last list offline.
 - Changed background commands like servers so they no longer mark a conversation as working unless the agent is waiting on them.
-- Changed the app on Windows to slow down less while builds or tests take up the whole processor.
+- Changed the app on Windows to slow down less while builds or tests use all of the CPU.
 - Changed very long replies and conversations to open faster, starting from the end (#709).
-- Changed hidden pages, videos and Visualize to rest and use less memory, while calls, recordings, audio playback and picture-in-picture continue.
+- Changed hidden pages, videos and Visualize in the desktop app to rest and use less memory, while calls, recordings, audio playback and picture-in-picture continue.
 - Adjusted the app icon to drop the silver rim and look clearer at small sizes.
-- Adjusted buttons so phone bottom buttons share width, list add buttons use a plus icon, and Delete/Remove confirm in solid red.
-- Changed dropdowns on the PC to fit their text instead of stretching across the column, so the arrow sits next to the text.
-- Changed mouse-only buttons on tablets and touch-screen PCs to show on touch—removing attachments, opening or discarding changed files—with a `⋯` menu for branches.
-- Changed the model button on PC and phone to open sign-in (“Connect a provider”) with no provider, and apply your first picked model to Lead immediately.
+- Adjusted buttons so phone bottom buttons share width, list add buttons use a plus icon, and Delete/Remove use red text and a solid red confirm button.
+- Changed dropdowns on PC to fit their text instead of stretching across the column, so the arrow sits next to the text.
+- Changed mouse-only buttons on tablets and touch-screen PCs to show on touch—removing attachments, opening or discarding changed files—with a `⋯` menu on the branch list in Source Control.
+- Changed the model button on PC and phone to show “Connect a provider” when no provider is connected. Pressing it opens Providers settings, and when Lead has no model yet, the first model you pick is applied right away.
 - Changed sending with an unavailable model on PC and phone to open the model picker instead of failing, keeping what you typed.
 - Changed messages from another session or bot to show the sender's name as a tag above the message; tap it to open that conversation.
-- Changed pictures and videos an agent starts together to report back once when all finish, saving tokens; each still appears as soon as it is ready.
+- Changed images and videos an agent starts together to report back once when all finish, saving tokens; each still appears as soon as it is ready.
 - Changed conversation compaction to remember more of earlier messages in long chats. Picking a lighter model as Maintainer keeps compaction costs down.
 - Changed default instructions and tool descriptions to be shorter, saving tokens in every conversation.
 - Changed Visualize on your phone so tapping an option selects it and tapping again deselects it.
-- Changed first-run setup to five steps, and made every step skippable.
+- Changed the onboarding page to list ChatGPT, Claude, Antigravity and Grok first and fold the rest. Once one is connected, you can pick the model to chat with right there.
 - Changed automatic worktree cleanup to save and remove worktrees with uncommitted or unmerged work, restoring them as they were when you reopen the chat.
 - Changed pressing “Done” after a browser handoff step on a phone or narrow window to return straight to the conversation.
-- Changed approval cards to show how many characters are hidden when a message is too long to fit.
+- Changed the confirmation card for text a bot is about to send through the browser to show how many characters are hidden when it is too long to fit.
+- Changed bots to reply or ask back the bot that assigned them work, and raised the default Bot handoff limit from 3 to 10. Any limit you set yourself stays (#553).
 
 ### Bug fixes
 
-- Fixed a security flaw that could crash the app or run other code when it read crafted data (CVE-2026-143945).
+- Fixed a known security flaw in JSON parsing by updating Electron (CVE-2026-143945).
 - Fixed Mixdog closing by itself when a page like a sign-in popup closed while an agent was using the in-app browser (#676).
 - Fixed projects on a mapped network drive like `P:` being saved by their `\\server` path, making them unfindable and breaking builds (#713).
-- Fixed restarts or crashes mid-work losing partial replies, agent or background-task reports, or waiting commands; conversations now mark the cut and deliver reports after restart.
-- Fixed what you are reading jumping when opening a chat, folding tool calls, loading images or streaming a reply.
-- Fixed rate-limit refusals causing repeated or wrong errors or blocking other models; the affected account or model now rests until the stated time.
+- Fixed restarts or crashes mid-work losing agent or background-task reports and stopping replies waiting on a command; cut replies are now marked where they stopped, and reports are delivered after restart.
+- Fixed your reading position jumping when opening a chat, folding tool calls, loading images or streaming a reply.
+- Fixed rate-limit refusals causing repeated or wrong errors or blocking other models; the affected account or model now pauses until the limit resets.
 - Fixed Antigravity replies failing when you sent a message while it was working.
 - Fixed a conversation's terminal opening in a folder other than its working folder.
 - Fixed the PC browser view on your phone switching from video to still images or showing the previous page.
@@ -83,14 +84,14 @@ This update keeps more of what was discussed when compacting long chats, adds on
 - Fixed accidental taps on phones, tablets and touch-screen PCs triggering hidden buttons or cancelling a running Studio job.
 - Fixed some plans missing from Statistics and some work being counted twice.
 - Fixed the model picker not showing or selecting models in Fork session, and stretching across the window when choosing an agent's model.
-- Fixed refused Dreamina pictures staying running and blocking later ones; they now fail with Dreamina's reason and pause new requests briefly.
+- Fixed refused Dreamina images staying running and blocking later ones; they now fail with Dreamina's reason and pause new requests briefly.
 - Fixed updates failing because the old version was still closing, including on Linux after a system clock change and on busy remote servers.
 - Fixed notices above the input on your phone, such as the usage limit, floating with a gap instead of sitting right on it.
-- Fixed messages sent mid-work not being saved to memory or missing from conversation search.
+- Fixed messages sent while an agent is working not being saved to memory, and compacted or interrupted conversations missing from conversation search.
 - Fixed instructions edited mid-conversation not taking effect in that conversation.
 - Fixed pages in the side panel stealing focus from the input.
-- Fixed replacing text in large documents or spreadsheets taking several minutes.
-- Fixed email confirmation cards not showing Bcc, and Shift-clicking to deselect a range in Storage Cleanup selecting everything instead (#722).
+- Fixed an agent replacing text in large documents or spreadsheets taking several minutes.
+- Fixed email confirmation cards not showing Bcc, and Shift-clicking to deselect a range in Storage Cleanup selecting that range instead (#722).
 - Fixed deleting PDF pages, replacing text in Word or Excel, and exporting PDFs with LibreOffice potentially altering other content or files (#722).
 - Fixed `mixdog exec` staying open for up to an hour after its answer when a server it started was still running; it now ends right away and leaves the server running.
 - Fixed programs Mixdog opened for you closing by themselves a few minutes later on Windows, or when Mixdog quit or updated on Windows and Linux (#726).
@@ -98,13 +99,15 @@ This update keeps more of what was discussed when compacting long chats, adds on
 - Fixed the PC window or phone repeatedly disconnecting while several approval cards were waiting.
 - Fixed a conversation's compaction being lost if saving briefly failed at the same time.
 - Fixed `mixdog exec` sometimes leaving temporary folders behind.
-- Fixed typing, scrolling and opening chats slowing down after long use or browsing many Studio images.
-- Fixed the window going blank and reloading after switching many times between conversations with a Visualize page open.
+- Fixed typing, scrolling and opening chats in the desktop app slowing down little by little after long use or browsing many Studio images.
+- Fixed the desktop app window going blank and reloading after switching many times between conversations with a Visualize page open.
 - Fixed a schedule or webhook that started while a bot was replying showing internal text above the input; it now appears under its own name and ends immediately when cancelled.
 - Fixed a queued schedule or webhook running with broader permissions than intended after an app restart.
+- Fixed a working bot staying blocked at the Bot handoff limit even after you replied in the assigning conversation; your reply now lets it continue (#728).
+- Fixed a bot never receiving the result back when a schedule or webhook had it hand work to another bot (#529).
 - Fixed approving or merging in the pull request tab potentially applying to newer commits than the ones shown on screen.
 - Fixed closing a file tab not opened since restart discarding unsaved edits without asking, or failing to save when you pressed “Save”.
-- Fixed text typed on a card or your reading place being lost when switching between conversations or split panes.
+- Fixed text typed on a card or your reading position being lost when switching between conversations or split panes.
 
 ## v1.5.10 - 2026-12-28
 

@@ -25,56 +25,57 @@ alt: Pequeñas piezas de varias personas uniéndose para formar un solo gráfico
 open: site:stats
 -->
 
-Esta actualización conserva mejor lo conversado al compactar chats largos, permite que Doctor encuentre y resuelva problemas con un clic y corrige la lentitud tras un uso prolongado.
+Esta actualización conserva mejor lo conversado al compactar chats largos, permite resolver de una vez los problemas que encuentra Doctor y corrige que la aplicación de escritorio se vuelva poco a poco más lenta tras un uso prolongado.
 
 ### Nuevas funciones
 
-- **Responder directamente en las tarjetas** — Se añadió la posibilidad de escribir tu propia respuesta en tarjetas de preguntas, aprobaciones, comandos y secretos; los tokens y contraseñas se quedan en la tarjeta, también en el teléfono, y no pasan al chat.
+- **Responder directamente en las tarjetas** — Se añadió la posibilidad de escribir tu propia respuesta también en tarjetas de aprobaciones, comandos y secretos; valores como los tokens se quedan en la tarjeta, incluso en el teléfono, y no pasan al chat.
 - **Ancho de la conversación** — Se añadió la opción de elegir Predeterminado, Amplio o Ancho completo para las conversaciones en Configuración → Tema (#711).
-- **`localhost` en el teléfono** — Se añadió la apertura de enlaces `localhost` de tu PC en el panel del navegador del teléfono. Las páginas que el teléfono no puede mostrar se abren como una vista del navegador del PC.
+- **`localhost` en el teléfono** — Se añadió la apertura directa de páginas `localhost` de tu PC en el panel del navegador del teléfono. Las páginas que el teléfono no puede mostrar siguen abriéndose como vista del navegador del PC.
 - **Fórmulas en frases y tablas** — Se añadió la visualización de `$...$` como fórmulas matemáticas dentro de frases y tablas. Los precios como `$10` y las variables como `$PATH` siguen siendo texto (#712).
 - **Reparar conversaciones dañadas** — Se añadió un aviso sobre el editor de mensajes con «Reparar» para conservar todo hasta el punto del daño, o «Continuar en una sesión nueva» cuando no se puede reparar (#702).
-- **Doctor** — Se añadió el botón «Resolver todo» en Configuración → Sistema → Diagnóstico para solucionar de una vez problemas de inicio de sesión, conectores, almacenamiento, archivo de configuración y similares.
-- **Cuota diaria de modelos** — Se añadió en Estadísticas el desglose diario de los cinco modelos más usados y cómo varió la cuota de cada uno día a día.
-- **Tutorial** — Se añadió un recorrido en PC que señala las zonas principales de la pantalla tras la configuración inicial; puedes volver a abrirlo en Configuración → General → Tutorial («Ver de nuevo»).
+- **Doctor** — Se añadieron botones individuales por problema y «Resolver todo» para los que se arreglan automáticamente dentro de Doctor (abierto desde «Ejecutar diagnóstico» en Configuración → Sistema → Diagnóstico).
+- **Cuota diaria de modelos** — Se añadió en Estadísticas una curva que muestra cómo varió día a día la cuota de los cinco modelos más usados.
+- **Tutorial** — La guía tras el onboarding en PC ahora recorre paso a paso las pantallas principales, y se añadió «Ver de nuevo» en Configuración → General → Tutorial para volver a abrirla en cualquier momento.
 
 ### Cambios
 
-- Los bots ahora muestran la publicación, el comentario o el correo completos en la tarjeta para que puedas editarlos antes de enviarlos; adjuntar archivos, iniciar sesión y los formularios sencillos ya no piden confirmación.
-- Los archivos en el teléfono ahora se abren sin importar su tamaño, los vídeos se reproducen en streaming con salto a cualquier punto y los archivos de Office se descargan en su formato original.
-- En el panel lateral ahora puedes guardar archivos en su formato original, arrastrar imágenes ampliadas para desplazarte por ellas y abrir imágenes altas ajustadas al ancho del panel.
+- En las conversaciones con bots, estos ahora muestran en una tarjeta la publicación, el comentario o el correo completos que van a enviar por el navegador para que puedas editarlos antes; adjuntar archivos e iniciar sesión ya no piden confirmación.
+- En el teléfono ahora también se abren archivos grandes, los vídeos se reproducen y se adelantan mientras se descargan, y los archivos de Office en Visualizar se descargan en su formato original.
+- En Visualizar ahora puedes guardar archivos en su formato original, arrastrar imágenes ampliadas para desplazarte por ellas y abrir imágenes altas ajustadas al ancho del panel.
 - Se ajustó la vista del navegador del PC en el teléfono para verse más nítida y moverse con mayor fluidez.
-- Estadísticas admite ahora intervalos de 7 días, 30 días y fechas personalizadas, y Rendimiento lista los modelos por nivel de razonamiento.
+- Estadísticas admite ahora intervalos personalizados de hasta 90 días, y Rendimiento lista los modelos por nivel de razonamiento.
 - En Estadísticas, el nivel recomendado ahora se calcula siempre sobre los últimos 30 días y solo aparece cuando ahorra cuota de forma clara.
-- La página de patrocinadores en Configuración ahora carga los patrocinadores y colaboradores actuales cada vez que se abre, y muestra la última lista sin conexión.
+- La página de Patrocinadores en Configuración ahora carga los patrocinadores y colaboradores actuales, y muestra la última lista sin conexión.
 - Los comandos en segundo plano, como los servidores, ya no marcan una conversación como en curso salvo que el agente esté esperando su resultado.
 - En Windows, la aplicación ahora se ralentiza menos cuando las compilaciones o pruebas ocupan todo el procesador.
 - Las respuestas y conversaciones muy largas ahora se abren más rápido, empezando por el final (#709).
-- Las páginas, los vídeos y Visualizar ocultos ahora reposan y consumen menos memoria, mientras las llamadas, las grabaciones, el audio en reproducción y la imagen en imagen continúan.
+- Las páginas, los vídeos y Visualizar ocultos en la aplicación de escritorio ahora quedan en reposo para consumir menos memoria, mientras las llamadas, las grabaciones, el audio en reproducción y la imagen en imagen continúan.
 - Se ajustó el icono de la aplicación para quitar el borde plateado y que se vea más nítido en tamaños pequeños.
-- Se ajustaron los botones para que los inferiores en el teléfono compartan el ancho, los de añadir en listas usen un icono de más y Eliminar/Quitar confirmen en rojo sólido.
+- Se ajustaron los botones para que los inferiores en el teléfono compartan el ancho, los de añadir en listas usen un icono de más y Eliminar/Quitar usen texto rojo y un botón de confirmación en rojo sólido.
 - Los desplegables en el PC ahora se ajustan al ancho de su texto en lugar de estirarse por toda la columna, de modo que la flecha queda junto al texto.
-- En tabletas y PC con pantalla táctil, los botones visibles solo al pasar el ratón ahora se muestran al tocar, como quitar un adjunto o abrir y descartar archivos modificados; las ramas tienen un menú `⋯`.
-- El botón de modelo en PC y teléfono ahora muestra «Conectar un proveedor» para iniciar sesión cuando no hay ninguno conectado y asigna de inmediato a Lead el primer modelo que elijas.
+- En tabletas y PC con pantalla táctil, los botones visibles solo al pasar el ratón ahora se muestran al tocar, como quitar un adjunto o abrir y descartar archivos modificados; la lista de ramas en Control de código fuente tiene un menú `⋯`.
+- El botón de modelo en PC y teléfono ahora muestra «Conectar un proveedor» cuando no hay ninguno conectado. Al pulsarlo se abre la configuración de Proveedores y, si Lead aún no tiene modelo, el primero que elijas se le asigna de inmediato.
 - Al enviar con un modelo no disponible en PC y teléfono, ahora se abre el selector de modelos en lugar de fallar, conservando lo que habías escrito.
 - Los mensajes de otra sesión o de un bot ahora muestran el nombre del remitente como una etiqueta encima del mensaje; púlsala para abrir esa conversación.
 - Las imágenes y los vídeos que un agente inicia a la vez ahora informan una sola vez cuando terminan todos, ahorrando tokens; cada uno sigue apareciendo en cuanto está listo.
 - Se cambió la compactación de conversaciones para recordar más de lo hablado antes en chats largos. Elegir un modelo más ligero como Maintainer ayuda a mantener bajos los costes de compactación.
 - Se acortaron las instrucciones predeterminadas y las descripciones de las herramientas para ahorrar tokens en cada conversación.
 - En Visualizar en el teléfono, tocar una opción ahora la selecciona y volver a tocarla la deselecciona.
-- Se acortó la configuración inicial a cinco pasos, todos ellos omitibles.
+- La página de onboarding ahora muestra primero ChatGPT, Claude, Antigravity y Grok y deja el resto plegado. Al conectar uno, puedes elegir allí mismo el modelo para conversar.
 - La limpieza automática de worktrees ahora incluye también los que tienen cambios sin confirmar o commits sin fusionar: primero los guarda y los restaura exactamente como estaban al volver a abrir la conversación.
 - En un teléfono o una ventana estrecha, pulsar «Listo» tras un paso delegado al navegador vuelve directamente a la conversación.
-- Cuando el texto de una tarjeta de aprobación es demasiado largo, ahora indica cuántos caracteres quedan ocultos.
+- Cuando el texto que un bot va a enviar por el navegador es demasiado largo en su tarjeta de confirmación, ahora indica cuántos caracteres quedan ocultos.
+- Los bots ahora pueden responder o repreguntar al bot que les asignó la tarea, y el Límite de traspasos entre bots predeterminado sube de 3 a 10. Si ya elegiste otro valor, se mantiene (#553).
 
 ### Correcciones de errores
 
-- Se corrigió un fallo de seguridad que podía cerrar inesperadamente la aplicación o ejecutar otro código al leer datos manipulados (CVE-2026-143945).
+- Se actualizó Electron para corregir un fallo de seguridad conocido al analizar JSON (CVE-2026-143945).
 - Se corrigió que Mixdog se cerrara solo cuando una página, como una ventana emergente de inicio de sesión, se cerraba mientras un agente usaba el navegador de la aplicación (#676).
 - Se corrigió que los proyectos en una unidad de red asignada como `P:` se guardaran con su ruta `\\server`, lo que impedía volver a encontrarlos y hacía fallar las compilaciones (#713).
-- Se corrigió que los reinicios o cierres inesperados a mitad de un trabajo perdieran respuestas parciales, informes de agentes o tareas en segundo plano, o comandos en espera; ahora las conversaciones marcan el corte y entregan los informes tras reiniciar.
+- Se corrigió que los reinicios o cierres inesperados a mitad de un trabajo perdieran informes de agentes o tareas en segundo plano e impidieran continuar respuestas que esperaban un comando; ahora se marca dónde se cortó la respuesta y los informes se entregan tras reiniciar.
 - Se corrigió que el punto de lectura saltara al abrir un chat, contraer llamadas de herramientas, cargar imágenes o recibir una respuesta en streaming.
-- Se corrigió que los rechazos por límite de uso provocaran errores repetidos o incorrectos o bloquearan otros modelos; ahora la cuenta o el modelo afectado espera hasta la hora indicada.
+- Se corrigió que los rechazos por límite de uso provocaran errores repetidos o incorrectos o bloquearan otros modelos; ahora la cuenta o el modelo afectado pausa hasta que se restablezca el límite.
 - Se corrigió que las respuestas de Antigravity fallaran al enviar un mensaje mientras estaba trabajando.
 - Se corrigió que la terminal de una conversación se abriera en una carpeta distinta de su carpeta de trabajo.
 - Se corrigió que la vista del navegador del PC en el teléfono cambiara de vídeo a imágenes fijas o mostrara la página anterior.
@@ -85,11 +86,11 @@ Esta actualización conserva mejor lo conversado al compactar chats largos, perm
 - Se corrigió que las imágenes rechazadas por Dreamina quedaran en curso y bloquearan las siguientes; ahora fallan con el motivo de Dreamina y pausan brevemente las nuevas solicitudes.
 - Se corrigió que las actualizaciones fallaran porque la versión anterior seguía cerrándose, incluso en Linux tras un cambio de hora del sistema y en servidores remotos ocupados.
 - Se corrigió que los avisos sobre el editor de mensajes en el teléfono, como el límite de uso, flotaran separados en lugar de quedar pegados a él.
-- Se corrigió que los mensajes enviados a mitad de un trabajo no se guardaran en la memoria o no aparecieran en la búsqueda de conversaciones.
+- Se corrigió que los mensajes enviados mientras un agente estaba trabajando no se guardaran en la memoria y que las conversaciones compactadas o interrumpidas faltaran en la búsqueda de conversaciones.
 - Se corrigió que las instrucciones editadas a mitad de una conversación no surtieran efecto en esa conversación.
 - Se corrigió que las páginas del panel lateral quitaran el foco al editor de mensajes.
-- Se corrigió que reemplazar texto en documentos u hojas de cálculo grandes tardara varios minutos.
-- Se corrigió que las tarjetas de confirmación de correo no mostraran CCO y que hacer Shift+clic para deseleccionar un rango en la limpieza de Almacenamiento seleccionara todo en su lugar (#722).
+- Se corrigió que un agente tardara varios minutos en reemplazar texto en documentos u hojas de cálculo grandes.
+- Se corrigió que las tarjetas de confirmación de correo no mostraran CCO y que hacer Shift+clic para deseleccionar un rango en la limpieza de Almacenamiento seleccionara ese rango en su lugar (#722).
 - Se corrigió que eliminar páginas de un PDF, reemplazar texto en Word o Excel y exportar PDF con LibreOffice pudieran alterar otro contenido u otros archivos (#722).
 - Se corrigió que `mixdog exec` permaneciera abierto hasta una hora después de su respuesta cuando un servidor que había iniciado seguía en ejecución; ahora termina de inmediato y deja el servidor funcionando.
 - Se corrigió que los programas abiertos por Mixdog se cerraran solos a los pocos minutos en Windows, o al cerrar o actualizar Mixdog en Windows y Linux (#726).
@@ -97,10 +98,12 @@ Esta actualización conserva mejor lo conversado al compactar chats largos, perm
 - Se corrigió que la ventana del PC o el teléfono se desconectaran repetidamente cuando había varias tarjetas de aprobación en espera.
 - Se corrigió que la compactación de una conversación se perdiera si el guardado fallaba brevemente al mismo tiempo.
 - Se corrigió que `mixdog exec` dejara en ocasiones carpetas temporales sin eliminar.
-- Se corrigió que escribir, desplazarse y abrir chats se volviera lento tras un uso prolongado o al recorrer muchas imágenes de Studio.
-- Se corrigió que la ventana se quedara en blanco y se recargara al cambiar muchas veces entre conversaciones con una página de Visualizar abierta.
+- Se corrigió que escribir, desplazarse y abrir chats en la aplicación de escritorio se volviera poco a poco más lento tras un uso prolongado o al recorrer muchas imágenes de Studio.
+- Se corrigió que la ventana de la aplicación de escritorio se quedara en blanco y se recargara al cambiar muchas veces entre conversaciones con una página de Visualizar abierta.
 - Se corrigió que una programación o un webhook iniciado mientras un bot respondía mostrara texto interno sobre el editor de mensajes; ahora aparece con su propio nombre y termina al instante si se cancela.
 - Se corrigió que una programación o un webhook en espera se ejecutara con permisos más amplios de lo previsto tras reiniciar la aplicación.
+- Se corrigió que un bot en curso siguiera bloqueado al alcanzar el Límite de traspasos entre bots incluso tras responder en la conversación que asignó la tarea; ahora tu respuesta le permite continuar (#728).
+- Se corrigió que un bot nunca recibiera de vuelta el resultado cuando una programación o un webhook le hacía delegar trabajo a otro bot (#529).
 - Se corrigió que aprobar o fusionar en la pestaña de pull requests pudiera aplicarse a commits más recientes que los mostrados en pantalla.
 - Se corrigió que cerrar una pestaña de archivo no abierta desde el reinicio se cerrara sin preguntar por los cambios sin guardar o no guardara al pulsar «Guardar».
 - Se corrigió que al cambiar entre conversaciones o paneles divididos se perdieran el texto escrito en una tarjeta o el punto de lectura.

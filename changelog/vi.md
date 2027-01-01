@@ -24,56 +24,57 @@ alt: Những mảnh nhỏ từ nhiều người ghép lại thành một biểu 
 open: site:stats
 -->
 
-Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi khi nén các cuộc trò chuyện dài, Doctor phát hiện rồi khắc phục sự cố chỉ bằng một lần bấm, đồng thời sửa tình trạng chậm dần sau thời gian dài sử dụng.
+Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi khi nén các cuộc trò chuyện dài, cho phép khắc phục một lần các sự cố Doctor tìm thấy, đồng thời sửa tình trạng ứng dụng máy tính chậm dần từng chút một sau thời gian dài sử dụng.
 
 ### Tính năng mới
 
-- **Trả lời trực tiếp trên thẻ** — Thêm khả năng tự nhập câu trả lời trên các thẻ câu hỏi, phê duyệt, lệnh và thông tin bí mật; token và mật khẩu được giữ trong thẻ ngay cả trên điện thoại, không hiện trong cuộc trò chuyện.
+- **Trả lời trực tiếp trên thẻ** — Thêm khả năng tự nhập câu trả lời cho cả các thẻ phê duyệt, lệnh và thông tin bí mật; các giá trị như token được giữ trong thẻ ngay cả trên điện thoại, không hiện trong cuộc trò chuyện.
 - **Độ rộng cuộc trò chuyện** — Thêm tùy chọn Mặc định, Rộng hoặc Toàn bộ chiều rộng cho cuộc trò chuyện trong Cài đặt → Giao diện (#711).
-- **`localhost` trên điện thoại** — Thêm khả năng mở các liên kết `localhost` của máy tính trong bảng trình duyệt trên điện thoại; những trang điện thoại không hiển thị được sẽ mở dưới dạng màn hình trình duyệt của máy tính.
+- **`localhost` trên điện thoại** — Thêm khả năng mở trực tiếp các trang `localhost` của máy tính trong bảng trình duyệt trên điện thoại; những trang điện thoại không hiển thị được vẫn mở dưới dạng màn hình trình duyệt của máy tính như trước.
 - **Công thức toán trong câu và bảng** — Thêm hiển thị `$...$` dưới dạng công thức toán trong câu và bảng, trong khi các mức giá như `$10` và biến như `$PATH` vẫn giữ nguyên là văn bản (#712).
-- **Sửa chữa cuộc trò chuyện bị hỏng** — Thêm thông báo phía trên ô nhập với nút Sửa chữa để giữ lại toàn bộ nội dung trước chỗ hỏng, hoặc Tiếp tục ở phiên mới khi không thể sửa chữa (#702).
-- **Doctor** — Thêm nút “Sửa tất cả” trong Cài đặt → Hệ thống → Chẩn đoán để khắc phục cùng lúc các sự cố về đăng nhập, trình kết nối, bộ nhớ, tệp cài đặt và tương tự.
-- **Thị phần mô hình theo ngày** — Thêm mục trong Thống kê hiển thị 5 mô hình được dùng nhiều nhất và mức thay đổi thị phần của từng mô hình theo từng ngày.
-- **Hướng dẫn** — Thêm hướng dẫn trên máy tính chỉ ra các khu vực chính trên màn hình sau khi thiết lập lần đầu; có thể mở lại tại Cài đặt → Chung → Hướng dẫn (“Xem lại”).
+- **Sửa chữa cuộc trò chuyện bị hỏng** — Thêm thông báo phía trên ô nhập với nút “Sửa chữa” để giữ lại toàn bộ nội dung trước chỗ hỏng, hoặc “Tiếp tục ở phiên mới” khi không thể sửa chữa (#702).
+- **Doctor** — Trong Doctor (mở từ “Chạy chẩn đoán” tại Cài đặt → Hệ thống → Chẩn đoán), thêm nút sửa riêng cho từng sự cố và nút “Sửa tất cả” cho các sự cố có thể tự động khắc phục.
+- **Thị phần mô hình theo ngày** — Thêm đường biểu đồ trong Thống kê cho thấy thị phần của 5 mô hình được dùng nhiều nhất thay đổi như thế nào theo từng ngày.
+- **Hướng dẫn** — Phần hướng dẫn sau onboarding trên máy tính nay lần lượt giới thiệu các màn hình chính, cùng nút “Xem lại” tại Cài đặt → Chung → Hướng dẫn để mở lại bất cứ lúc nào.
 
 ### Thay đổi
 
-- Bot nay hiển thị toàn bộ bài đăng, bình luận hoặc email trên thẻ để bạn chỉnh sửa trước khi gửi; việc đính kèm tệp, đăng nhập và gửi biểu mẫu đơn giản không còn hỏi xác nhận nữa.
-- Tệp trên điện thoại nay mở được ở mọi dung lượng, video phát trực tuyến và tua tự do, còn tệp Office được tải xuống đúng bản gốc.
-- Bảng bên nay lưu tệp đúng bản gốc, cho phép kéo ảnh đã phóng to để di chuyển và mở các ảnh cao vừa khít chiều rộng bảng.
+- Trong cuộc trò chuyện với bot, bot nay hiển thị toàn bộ bài đăng, bình luận hoặc email sắp gửi qua trình duyệt trên thẻ để bạn chỉnh sửa trước; việc đính kèm tệp và đăng nhập không còn hỏi xác nhận nữa.
+- Trên điện thoại nay mở được cả tệp lớn, video phát và tua ngay trong lúc tải, còn tệp Office trong Trực quan hóa được tải xuống đúng bản gốc.
+- Trong Trực quan hóa nay có thể lưu tệp đúng bản gốc, kéo ảnh đã phóng to để di chuyển và mở các ảnh cao vừa khít chiều rộng bảng.
 - Điều chỉnh màn hình trình duyệt máy tính trên điện thoại để hiển thị sắc nét hơn và chuyển động mượt hơn.
-- Thống kê nay hỗ trợ chọn khoảng 7 ngày, 30 ngày hoặc ngày tùy chỉnh, và Hiệu năng liệt kê mô hình theo mức suy luận.
+- Thống kê nay hỗ trợ chọn khoảng ngày tùy chỉnh tối đa 90 ngày, và Hiệu năng liệt kê mô hình theo mức suy luận.
 - Trong Thống kê, mức suy luận đề xuất nay luôn tính theo 30 ngày gần nhất và chỉ hiện khi tiết kiệm hạn mức rõ rệt.
-- Trang Nhà tài trợ trong Cài đặt nay tải danh sách nhà tài trợ và người đóng góp mới nhất mỗi khi mở, và hiển thị danh sách gần nhất khi ngoại tuyến.
+- Trang Nhà tài trợ trong Cài đặt nay tải danh sách nhà tài trợ và người đóng góp mới nhất, và hiển thị danh sách gần nhất khi ngoại tuyến.
 - Các lệnh chạy nền như máy chủ nay không còn đánh dấu cuộc trò chuyện là đang làm việc, trừ khi agent đang chờ lệnh đó.
 - Trên Windows, ứng dụng nay ít bị chậm hơn khi các tác vụ dựng hoặc kiểm thử dùng hết bộ xử lý.
 - Các câu trả lời và cuộc trò chuyện rất dài nay mở nhanh hơn, bắt đầu từ phần cuối (#709).
-- Các trang, video và Trực quan hóa đang ẩn nay tự nghỉ để dùng ít bộ nhớ hơn, trong khi cuộc gọi, bản ghi âm, phát âm thanh và hình trong hình vẫn tiếp tục.
+- Các trang, video và Trực quan hóa đang ẩn trong ứng dụng máy tính nay tạm nghỉ để dùng ít bộ nhớ hơn, trong khi cuộc gọi, bản ghi âm, phát âm thanh và hình trong hình vẫn tiếp tục.
 - Biểu tượng ứng dụng được điều chỉnh bỏ viền bạc và hiển thị rõ nét hơn ở kích thước nhỏ.
-- Điều chỉnh các nút để nút ở cạnh dưới trên điện thoại chia đều chiều rộng, nút thêm trong danh sách dùng biểu tượng dấu cộng, còn Xóa/Gỡ xác nhận bằng nút đỏ đặc.
+- Điều chỉnh các nút để nút ở cạnh dưới trên điện thoại chia đều chiều rộng, nút thêm trong danh sách dùng biểu tượng dấu cộng, còn Xóa/Gỡ dùng chữ đỏ và nút xác nhận màu đỏ đặc.
 - Danh sách thả xuống trên máy tính nay vừa khít độ rộng văn bản thay vì kéo dài hết cả cột, giúp mũi tên nằm ngay cạnh chữ.
-- Trên máy tính bảng và máy tính màn hình cảm ứng, các nút vốn chỉ hiện khi di chuột (như gỡ tệp đính kèm, mở hoặc hủy tệp đã đổi) nay hiện khi chạm, kèm menu `⋯` cho các nhánh.
-- Nút chọn mô hình trên máy tính và điện thoại nay hiển thị “Kết nối nhà cung cấp” để mở đăng nhập khi chưa có nhà cung cấp nào, và áp dụng ngay mô hình đầu tiên bạn chọn cho Lead.
+- Trên máy tính bảng và máy tính màn hình cảm ứng, các nút vốn chỉ hiện khi di chuột (như gỡ tệp đính kèm, mở hoặc hủy tệp đã đổi) nay hiện khi chạm, kèm menu `⋯` trên danh sách nhánh trong Quản lý mã nguồn.
+- Nút chọn mô hình trên máy tính và điện thoại nay hiển thị “Kết nối nhà cung cấp” khi chưa có nhà cung cấp nào. Nhấn vào sẽ mở cài đặt Nhà cung cấp, và khi Lead chưa có mô hình thì mô hình đầu tiên bạn chọn sẽ được áp dụng ngay.
 - Gửi tin nhắn bằng mô hình không còn khả dụng trên máy tính và điện thoại nay mở bộ chọn mô hình thay vì báo lỗi, đồng thời giữ nguyên nội dung bạn đã nhập.
 - Tin nhắn từ phiên khác hoặc bot nay hiển thị tên nơi gửi dưới dạng thẻ phía trên tin nhắn; nhấn vào đó để mở cuộc trò chuyện tương ứng.
 - Ảnh và video do agent khởi chạy cùng lúc nay chỉ báo cáo một lần khi tất cả hoàn tất để tiết kiệm token; từng kết quả vẫn hiện ngay khi sẵn sàng.
 - Thay đổi cơ chế nén cuộc trò chuyện để ghi nhớ nhiều nội dung trước đó hơn trong các cuộc trò chuyện dài. Chọn một mô hình nhẹ hơn làm Maintainer sẽ giúp giảm chi phí nén.
 - Rút gọn chỉ dẫn mặc định và mô tả công cụ để tiết kiệm token trong mỗi cuộc trò chuyện.
 - Thay đổi Trực quan hóa trên điện thoại sao cho chạm một lần để chọn tùy chọn và chạm lại để bỏ chọn.
-- Rút gọn thiết lập lần đầu còn năm bước và cho phép bỏ qua từng bước.
+- Trang onboarding nay hiển thị ChatGPT, Claude, Antigravity và Grok ở trên cùng và thu gọn phần còn lại. Ngay khi kết nối một tùy chọn, bạn có thể chọn mô hình để trò chuyện ngay tại đó.
 - Dọn dẹp worktree tự động nay cũng xử lý các worktree có thay đổi chưa commit hoặc commit chưa hợp nhất: lưu lại trước khi dọn và khôi phục nguyên trạng khi bạn mở lại cuộc trò chuyện.
 - Trên điện thoại hoặc cửa sổ hẹp, nhấn “Xong” sau một bước chuyển sang trình duyệt sẽ quay thẳng lại cuộc trò chuyện.
-- Khi nội dung trên thẻ phê duyệt quá dài bị cắt bớt, thẻ nay cho biết có bao nhiêu ký tự đang bị ẩn.
+- Trên thẻ xác nhận nội dung bot sắp gửi qua trình duyệt, khi nội dung quá dài bị cắt bớt thì thẻ nay cho biết có bao nhiêu ký tự đang bị ẩn.
+- Bot nay có thể trả lời hoặc hỏi lại bot đã giao việc cho mình, đồng thời Giới hạn chuyển giao giữa các bot mặc định tăng từ 3 lên 10. Giá trị bạn tự đặt vẫn được giữ nguyên (#553).
 
 ### Sửa lỗi
 
-- Sửa lỗ hổng bảo mật có thể khiến ứng dụng bị thoát đột ngột hoặc chạy mã khác khi đọc dữ liệu được tạo đặc biệt (CVE-2026-143945).
+- Cập nhật Electron để sửa một lỗ hổng bảo mật đã biết khi phân tích JSON (CVE-2026-143945).
 - Sửa lỗi Mixdog tự đóng khi một trang như cửa sổ đăng nhập đóng lại trong lúc agent đang dùng trình duyệt trong ứng dụng (#676).
 - Sửa lỗi các dự án trên ổ đĩa mạng ánh xạ như `P:` bị lưu bằng đường dẫn `\\server`, khiến không thể tìm lại được và làm hỏng quá trình dựng (#713).
-- Sửa lỗi khởi động lại hoặc gặp sự cố giữa chừng làm mất câu trả lời dang dở, báo cáo của agent hay tác vụ nền và các lệnh đang chờ; cuộc trò chuyện nay đánh dấu điểm gián đoạn và gửi lại báo cáo sau khi khởi động lại.
+- Sửa lỗi khởi động lại hoặc gặp sự cố giữa chừng làm mất báo cáo của agent hay tác vụ nền và khiến câu trả lời đang chờ lệnh không thể tiếp tục; câu trả lời bị cắt nay đánh dấu vị trí gián đoạn và báo cáo được gửi lại sau khi khởi động lại.
 - Sửa lỗi vị trí đang đọc bị nhảy khi mở cuộc trò chuyện, thu gọn lệnh gọi công cụ, tải ảnh hoặc đang hiển thị câu trả lời trực tuyến.
-- Sửa lỗi từ chối do vượt giới hạn tần suất gây ra lỗi lặp lại, báo sai hoặc chặn các mô hình khác; tài khoản hoặc mô hình bị ảnh hưởng nay tạm nghỉ đến thời điểm được thông báo.
+- Sửa lỗi từ chối do vượt giới hạn tần suất gây ra lỗi lặp lại, báo sai hoặc chặn các mô hình khác; tài khoản hoặc mô hình bị ảnh hưởng nay tạm nghỉ cho đến khi hạn mức được đặt lại.
 - Sửa lỗi câu trả lời của Antigravity bị thất bại khi bạn gửi tin nhắn trong lúc mô hình đang làm việc.
 - Sửa lỗi terminal của một cuộc trò chuyện mở ở thư mục khác thay vì thư mục làm việc của nó.
 - Sửa lỗi màn hình trình duyệt máy tính trên điện thoại chuyển từ video sang ảnh tĩnh hoặc hiển thị lại trang trước đó.
@@ -84,11 +85,11 @@ Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi k
 - Sửa lỗi ảnh bị Dreamina từ chối vẫn ở trạng thái đang chạy và chặn các yêu cầu sau; nay chúng báo lỗi kèm lý do từ Dreamina và tạm dừng ngắn các yêu cầu mới.
 - Sửa lỗi cập nhật thất bại do phiên bản cũ vẫn đang đóng, bao gồm trên Linux sau khi đổi đồng hồ hệ thống và trên các máy chủ từ xa đang bận.
 - Sửa lỗi các thông báo phía trên ô nhập trên điện thoại, như giới hạn sử dụng, bị nổi cách một khoảng thay vì nằm sát ngay trên ô nhập.
-- Sửa lỗi tin nhắn gửi giữa lúc đang làm việc không được lưu vào bộ nhớ hoặc bị thiếu trong tìm kiếm cuộc trò chuyện.
+- Sửa lỗi tin nhắn gửi trong lúc agent đang làm việc không được lưu vào bộ nhớ, và các cuộc trò chuyện đã nén hoặc bị gián đoạn bị thiếu trong tìm kiếm cuộc trò chuyện.
 - Sửa lỗi chỉ dẫn được chỉnh sửa giữa cuộc trò chuyện không có hiệu lực trong chính cuộc trò chuyện đó.
 - Sửa lỗi các trang trong bảng bên chiếm mất tiêu điểm của ô nhập.
-- Sửa lỗi thay thế văn bản trong tài liệu hoặc bảng tính lớn mất nhiều phút.
-- Sửa lỗi thẻ xác nhận email không hiển thị Bcc, và thao tác Shift+nhấp để bỏ chọn một vùng trong Dọn dẹp bộ nhớ lại chọn tất cả (#722).
+- Sửa lỗi agent mất nhiều phút để thay thế văn bản trong tài liệu hoặc bảng tính lớn.
+- Sửa lỗi thẻ xác nhận email không hiển thị Bcc, và thao tác Shift+nhấp để bỏ chọn một vùng trong Dọn dẹp bộ nhớ lại chọn đúng vùng đó (#722).
 - Sửa lỗi xóa trang PDF, thay thế văn bản trong Word hoặc Excel và xuất PDF bằng LibreOffice có thể làm thay đổi nội dung hoặc tệp khác (#722).
 - Sửa lỗi `mixdog exec` vẫn mở suốt tới một giờ sau khi trả lời xong khi một máy chủ do nó khởi chạy vẫn đang hoạt động; nay lệnh kết thúc ngay lập tức và vẫn để máy chủ tiếp tục chạy.
 - Sửa lỗi các chương trình do Mixdog mở tự đóng sau vài phút trên Windows, hoặc đóng theo khi Mixdog thoát hay cập nhật trên Windows và Linux (#726).
@@ -96,10 +97,12 @@ Bản cập nhật này giúp ghi nhớ tốt hơn nội dung đã trao đổi k
 - Sửa lỗi cửa sổ máy tính hoặc điện thoại liên tục bị ngắt kết nối khi có nhiều thẻ phê duyệt đang chờ.
 - Sửa lỗi kết quả nén cuộc trò chuyện bị mất nếu việc lưu gặp sự cố thoáng qua vào cùng thời điểm.
 - Sửa lỗi `mixdog exec` đôi khi để lại các thư mục tạm.
-- Sửa lỗi gõ chữ, cuộn và mở cuộc trò chuyện bị chậm sau thời gian dài sử dụng hoặc sau khi xem nhiều ảnh Studio.
-- Sửa lỗi cửa sổ đột ngột bị trắng và tự tải lại sau khi chuyển qua lại nhiều lần giữa các cuộc trò chuyện có mở trang Trực quan hóa.
+- Sửa lỗi gõ chữ, cuộn và mở cuộc trò chuyện trong ứng dụng máy tính chậm dần từng chút một sau thời gian dài sử dụng hoặc sau khi xem nhiều ảnh Studio.
+- Sửa lỗi cửa sổ ứng dụng máy tính đột ngột bị trắng và tự tải lại sau khi chuyển qua lại nhiều lần giữa các cuộc trò chuyện có mở trang Trực quan hóa.
 - Sửa lỗi lịch chạy hoặc webhook bắt đầu trong lúc bot đang trả lời lại hiện nội dung nội bộ phía trên ô nhập; nay chúng hiện dưới tên riêng và kết thúc ngay khi hủy.
 - Sửa lỗi lịch chạy hoặc webhook đang chờ chạy với quyền rộng hơn dự định sau khi khởi động lại ứng dụng.
+- Sửa lỗi bot đang làm việc vẫn bị chặn sau khi chạm Giới hạn chuyển giao giữa các bot dù bạn đã trả lời trong cuộc trò chuyện giao việc; câu trả lời của bạn nay giúp bot tiếp tục (#728).
+- Sửa lỗi khi lịch chạy hoặc webhook khiến một bot giao việc cho bot khác, kết quả không bao giờ quay lại bot ban đầu (#529).
 - Sửa lỗi trong tab pull request, thao tác phê duyệt hoặc hợp nhất có thể áp dụng cho các commit mới hơn những gì đang hiển thị trên màn hình.
 - Sửa lỗi đóng tab tệp chưa mở kể từ khi khởi động lại tự đóng mà không hỏi về chỉnh sửa chưa lưu, hoặc không lưu được dù đã nhấn “Lưu”.
 - Sửa lỗi chữ đang nhập trên thẻ hoặc vị trí đang đọc bị mất khi chuyển giữa các cuộc trò chuyện hoặc khung chia đôi.
