@@ -498,6 +498,10 @@ async fn a_stop_during_the_save_of_an_agents_summary_ends_the_turn_only_after_it
     let patch = internal("thread/header/patch", json!({ "threadId": id, "set": { "markedDuringTheSave": true } }));
     let mut marking = Box::pin(handle.request(patch));
     assert!(futures::poll!(&mut marking).is_pending(), "it waits for the save ahead of it");
+    // Answered behind the mark, in the order they were asked: the mark is accepted, not only on its way, when the save goes on.
+    let behind = internal("thread/header/patch", json!({ "threadId": id, "set": {}, "whileIdle": true }));
+    let Reply::Value(standing) = handle.request(behind).await.expect("where the thread stands") else { panic!("a patch answers a value") };
+    assert_eq!(standing, json!({ "moved": true }), "the turn has not ended while its summary is being saved");
     go.send(()).expect("the store goes on");
     marking.await.expect("the mark");
     until(&world, &handle, "the stopped turn's end", || true).await;
