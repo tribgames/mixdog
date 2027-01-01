@@ -28,7 +28,7 @@ import {
   isTabbableControl,
   isTopModal,
   openModal,
-  portaledMenuOpen,
+  popupOpen,
   refocusAfterModal,
   trapTab,
 } from '../settings/dialog-modality';
@@ -52,6 +52,8 @@ interface MainButton {
   /** Its work runs. The dialog is `locked` until it ends, so a refusal is seen. */
   busy?: boolean;
   danger?: boolean;
+  /** Nothing waits for it (the checks of a list that is fine, once more). */
+  quiet?: boolean;
   /** It ends what is running, though it deletes nothing: like `danger`, never the first to have the focus. */
   interrupts?: boolean;
 }
@@ -136,11 +138,6 @@ const NOT_TYPED = ['hidden', 'file', 'checkbox', 'radio', 'range', 'color', 'but
 const TYPED = `:is(textarea, input:not(${NOT_TYPED})):not(:disabled, [readonly], [tabindex="-1"], [data-not-first])`;
 
 const controlsOf = (card: HTMLElement) => Array.from(card.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
-
-/** A list or a popover opened in the card answers Escape first. */
-const popupOpen = (card: HTMLElement | null) =>
-  portaledMenuOpen(card) ||
-  Boolean(card?.querySelector('[aria-haspopup]:not([aria-haspopup="false"])[aria-expanded="true"]'));
 
 const HANDED_ON = (
   'Click DoubleClick AuxClick ContextMenu PointerDown PointerMove PointerUp PointerCancel PointerOver PointerOut ' +
@@ -297,7 +294,8 @@ export function Dialog({
     if (!frame.contains(document.activeElement)) {
       const typed = isPhoneSurfaceMarked() ? [] : (body.current?.querySelectorAll<HTMLElement>(TYPED) ?? []);
       const field = Array.from(typed).find((control) => isTabbableControl(control, frame));
-      const first = (size === 'question' || mustAnswer) && frame.querySelector<HTMLElement>('[data-first]');
+      const first =
+        (size === 'question' || mustAnswer) && frame.querySelector<HTMLElement>('[data-first]:not(:disabled)');
       (field ?? (first || frame)).focus();
     }
     const ask = (event: globalThis.KeyboardEvent) => {
@@ -448,7 +446,7 @@ export function Dialog({
             )}
             {main && (
               <Button
-                variant={main.danger ? 'danger' : 'primary'}
+                variant={main.danger ? 'danger' : main.quiet ? 'quiet' : 'primary'}
                 type={main.onClick ? 'button' : 'submit'}
                 busy={main.busy}
                 disabled={main.disabled || locked}

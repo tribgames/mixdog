@@ -225,6 +225,16 @@ impl CatalogService {
         tokio::join!(metadata.warm_from_disk(), litellm.warm_from_disk());
         Self::over_warmed(initial, sources, metadata).attach_litellm(litellm).with_rosters(data_dir)
     }
+
+    /// Ends the writes of both tables' files, for a process that removes the data directory and lives on. Blocks until one under
+    /// way is done.
+    pub fn close_files(&self) {
+        self.metadata.close();
+        if let Some(litellm) = &self.litellm {
+            litellm.close();
+        }
+    }
+
     /// The one listing lookup: the handle this service publishes its tables into. Every adapter reads it, so the
     /// composition hands this handle to them rather than making its own.
     pub fn listing_lookup(&self) -> ListingLookup {

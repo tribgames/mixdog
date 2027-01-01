@@ -103,5 +103,9 @@
   "staged changes {{count}} times": "staged changes once",
   "managed worktrees {{count}} times": "managed worktrees once",
   "used {{name}} {{count}} times": "used {{name}} once",
-  "{{phrases}} and made {{count}} more tool calls": "{{phrases}} and made {{count}} more tool call"
+  "{{phrases}} and made {{count}} more tool calls": "{{phrases}} and made {{count}} more tool call",
+  "It points out {{count}} places on the real screen.": "It points out {{count}} place on the real screen.",
+  "{{count}} things to fix": "{{count}} thing to fix",
+  "{{count}} checks passed": "{{count}} check passed",
+  "{{count}} items checked": "{{count}} item checked"
 }

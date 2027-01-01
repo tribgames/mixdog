@@ -47,6 +47,8 @@ use crate::transport::coordinator::WriteGate;
 pub const CLAIM_TIMEOUT_MS: u64 = 295_000;
 const RETRY_BASE: Duration = Duration::from_secs(5);
 const RETRY_MAX: Duration = Duration::from_secs(300);
+/// How long a link may be down before it is more than a first dial or a short loss the redial ends by itself.
+const LINK_GRACE: Duration = Duration::from_secs(60);
 const HOST_NAME_MAX: usize = 80;
 const OUT_QUEUE: usize = 256;
 
@@ -289,6 +291,18 @@ pub struct RuntimeConfig {
     pub events: Arc<dyn RemoteEvents>,
 }
 
+/// What the relay link is doing ([`RemoteRuntime::link_state`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LinkState {
+    /// No link is wanted: access is off, there is no relay address, or the computer is going to sleep.
+    Off,
+    Connected,
+    /// A first dial, or a loss the redial is still expected to end by itself.
+    Connecting,
+    /// Wanted and not open for longer than the redial takes by itself.
+    Down,
+}
+
 struct PendingClaim {
     request: ClaimRequest,
     cancel: CancellationToken,
@@ -308,6 +322,8 @@ struct Live {
 struct State {
     live: Option<Arc<Live>>,
     connected: bool,
+    /// Since when a link that is wanted has not been open; `None` while it is open or none is wanted.
+    down_since: Option<mixdog_rt::time::Instant>,
     /// The relay answered a client listing on this leg (Node's descriptor was null until relay.listClients() succeeded): what the section's `info.connected` means. Reset with the leg.
     listed: bool,
     /// The devices the relay's latest listing on this leg reported online (Node showed the relay's `online` flag, the roster
@@ -958,6 +974,7 @@ impl RemoteRuntime {
                 state: Mutex::new(State {
                     live: None,
                     connected: false,
+                    down_since: None,
                     listed: false,
                     online: BTreeSet::new(),
                     caps: RelayCaps::default(),
@@ -1132,6 +1149,7 @@ impl RemoteRuntime {
         } else if !inner.cfg.settings.read().enabled {
             return Ok(());
         }
+        inner.state().down_since.get_or_insert_with(mixdog_rt::time::Instant::now);
         match self.bring_up(relay_url).await {
             Ok(()) => {
                 let mut state = inner.state();
@@ -1270,6 +1288,7 @@ impl RemoteRuntime {
         }
         self.inner.cfg.events.relay_closed();
         self.close_leg();
+        self.inner.state().down_since = None;
         self.inner.refresh();
         Ok(())
     }
@@ -1282,6 +1301,7 @@ impl RemoteRuntime {
         }
         self.inner.cfg.events.relay_closed();
         self.close_leg();
+        self.inner.state().down_since = None;
     }
 
     fn close_leg(&self) {
@@ -1616,6 +1636,7 @@ impl RemoteRuntime {
         self.inner.ice.invalidate();
         self.inner.media_lane.destroy_all();
         self.close_leg();
+        self.inner.state().down_since = None;
         self.inner.refresh();
     }
 
@@ -1790,6 +1811,22 @@ impl RemoteRuntime {
     /// Whether this PC has an open relay leg.
     pub fn is_connected(&self) -> bool {
         self.inner.state().connected
+    }
+
+    /// The relay link as it is held in memory: nothing is read from the disk.
+    pub fn link_state(&self) -> LinkState {
+        self.link_state_after(LINK_GRACE)
+    }
+
+    /// [`link_state`](Self::link_state) with `grace` before a link that is not open counts as down.
+    pub fn link_state_after(&self, grace: Duration) -> LinkState {
+        let state = self.inner.state();
+        match state.down_since {
+            _ if state.connected => LinkState::Connected,
+            None => LinkState::Off,
+            Some(since) if since.elapsed() < grace => LinkState::Connecting,
+            Some(_) => LinkState::Down,
+        }
     }
 
     /// [`is_connected`](Self::is_connected) as a value that announces its changes: the leg opening,
@@ -2015,6 +2052,7 @@ impl RemoteRuntime {
             // Nothing the previous leg declared survives into this one.
             state.caps.reset();
             state.connected = true;
+            state.down_since = None;
             state.listed = false;
             state.online.clear();
             if let Some(web) = state.web.as_mut() {
@@ -2079,6 +2117,10 @@ impl RemoteRuntime {
         let peers = {
             let mut state = self.inner.state();
             state.connected = false;
+            // A loss still queued behind the close of its leg starts no outage.
+            if state.live.as_ref().is_some_and(|held| Arc::ptr_eq(held, live)) {
+                state.down_since.get_or_insert_with(mixdog_rt::time::Instant::now);
+            }
             state.listed = false;
             state.online.clear();
             state.table.close_all()

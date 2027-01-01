@@ -1,4 +1,4 @@
-import { Check, GraduationCap, KeyRound, Smartphone, Star, X, type LucideIcon } from 'lucide-react';
+import { Check, GraduationCap, Smartphone, Star, X, type LucideIcon } from 'lucide-react';
 import { type CSSProperties, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -7,10 +7,15 @@ import { useMobileBack } from './mobile-back';
 import { useMixyDialogOpen, useMixyStatus } from './mixy-identity';
 import { providerConnected } from './setup-facts';
 import { record } from './record-utils';
-import { SETTINGS_TOUR_ENDED_EVENT, settingsHaveWindow, type SettingsTour } from './separate/settings-window';
+import { useRemoteHostOpenAccess } from './remote-host-access';
+import {
+  SETTINGS_TOUR_EVENT,
+  settingsHaveWindow,
+  type SettingsTour,
+  type SettingsTourNews,
+} from './separate/settings-window';
 import { SettingsConfirmDialog } from './settings/capability-controls';
 import { getCachedConnectionInfo } from './settings/connection-info';
-import { hasOpenModal, subscribeModals } from './settings/dialog-modality';
 import { invokeOrHeld } from './section-capabilities';
 import { useSidebarReferences } from './sidebar-reference-cache';
 import {
@@ -18,14 +23,14 @@ import {
   STARTER_GUIDE_STORAGE_KEY as STORAGE_KEY,
   setStarterGuideBlocking,
 } from './starter-guide-gate';
-import { StarterTour, StarterWelcome, type TourStop } from './StarterTour';
+import { type StarterStop, type StepId, standsInConversation, starterStops } from './starter-stops';
+import { findTarget, StarterTour, StarterWelcome } from './StarterTour';
 import { useStableEvent } from './use-stable-event';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
 import './starter-guide.css';
 
 const REFERENCE_KEYS = ['providerSetup', 'projects'] as const;
 
-type StepId = 'provider' | 'project' | 'workflow' | 'extensions' | 'remote' | 'mixy';
 interface GuideState {
   closed: boolean;
   /** The welcome card was answered (tour started or postponed). */
@@ -167,132 +172,24 @@ const NOTICE_LEAVE_MS = 3200;
 // The pill's fold (starter-guide.css) outlasts the notice's fade-out.
 const NOTICE_END_MS = NOTICE_LEAVE_MS + 260;
 
-/** The coach-mark stops of each step's tour. */
-export function starterTours(): Record<StepId, TourStop[]> {
-  return {
-    // Which provider is the user's call: the tour explains how to choose and
-    // lights every option; any sign-in or key action hands over.
-    provider: [
-      {
-        target: ['.settings-provider-cards', '.mixdog-settings__body'],
-        title: t('Have a subscription? Sign in'),
-        body: t('Subscribed to ChatGPT, Claude, or Grok? Select a provider card to sign in.'),
-        action: true,
-      },
-      {
-        target: ['.settings-api-key-providers', '.mixdog-settings__body'],
-        title: t('No subscription? Use an API key'),
-        body: t('Choose an API-key provider, paste your key, and save.'),
-        action: true,
-      },
-    ],
-    project: [
-      {
-        target: '.projects-common-instructions .projects-row',
-        title: t('Common Memory'),
-        body: t(
-          'Open Common Memory to add shared instructions. They apply to every new conversation in every project.'
-        ),
-      },
-      {
-        target: '.session-panel-action.projects-add',
-        title: t('Add a project folder'),
-        body: t('Click + and pick a folder on this computer.'),
-        // The picker below needs a folder to offer, so the tour steps aside
-        // for the add form and carries on once it closes — added or not.
-        action: true,
-        resume: 'input[name="project-name"]',
-      },
-      // Adding a folder is only half of it: each task then runs in the
-      // project picked here, and that choice is what loads its instructions.
-      // The session panel's Info has the picker while it shows.
-      {
-        target: ':is(.composer-project-context, .session-rail .session-rail-select)',
-        title: t('Choose the task project'),
-        body: t('Pick the project to work in.'),
-        action: true,
-        standing: true,
-      },
-    ],
-    workflow: [
-      {
-        target: '.workflows-packs .schedules-row',
-        title: t('Workflows'),
-        body: t('A workflow sets the work rules the Lead follows. Open a workflow to view or edit its instructions.'),
-      },
-      {
-        target: '.workflows-packs ~ section.workflows-models:last-of-type .schedules-row',
-        title: t('Agents'),
-        body: t("Turn on the agents you'll use and pick their models."),
-      },
-      // A New Task picks it in its context bar or, beside the session panel, in
-      // the panel's Info; a session tab shows it in the route label and sets it
-      // from the model menu (the "simple" composer style shows no label).
-      {
-        target: [
-          ':is(.orchestration-mode-select, .session-rail [data-route-choice="orchestration-mode"])',
-          '.composer-route-label',
-          ':is(.composer-item, .composer-model-line-controls) .model-trigger',
-        ],
-        title: t('Delegation mode'),
-        body: t(
-          'How the Lead delegates work to agents. Solo does it all, Assisted hands off side tasks, Collaborative splits by feature, and Swarm gives each scope its own agent.'
-        ),
-        standing: true,
-      },
-      {
-        target: '[data-agent-id="maintainer"]',
-        title: t('Turn on the Maintainer'),
-        body: t(
-          'The Maintainer runs background jobs such as memory sorting, session titles, and conversation summaries, and those jobs do not run while it is off. Turn it on and pick a model.'
-        ),
-        tip: t('Recommended: use a cheap model at low effort.'),
-        action: true,
-      },
-    ],
-    remote: [
-      // Pairing starts from Connect a device (QR, browser or code), so the
-      // tour ends on that live control and hands over to its dialog.
-      {
-        target: ['[data-connect-device]', '.mixdog-settings__body'],
-        title: t('Connect a device'),
-        body: t('Click Connect a device to pair with a QR code, browser, or pairing code.'),
-        action: true,
-      },
-    ],
-    extensions: [
-      {
-        target: '.extensions-pane[data-surface-active="true"] .sidebar-section-toolbar',
-        title: t('Extensions and Connectors'),
-        body: t(
-          'Use the tabs to switch between Extensions (Built-in features and installed plugins) and Connectors (external services and MCP servers).'
-        ),
-      },
-      // The built-in list ships with the app: pointing at it (and letting
-      // the user open one) is the fastest way to useful tools. The panel's +
-      // installs outside plugins and connectors, so the tour skips it.
-      {
-        target: '.extensions-pane[data-surface-active="true"] .settings-group',
-        title: t('Built-in'),
-        body: t(
-          'Pick what you need from the Built-in list—such as Git & GitHub, Memory, Browser Use, or Office. Open a row, then install it or turn on its switch.'
-        ),
-        action: true,
-      },
-    ],
-    // The dialog is the user's to open: the tour points at the empty state's
-    // button and hands over when it is clicked.
-    mixy: [
-      {
-        target: '[data-mixy-create]',
-        title: t('Create representative bot'),
-        body: t(
-          'The representative bot handles automations like schedules and webhooks. Click to set its name and model.'
-        ),
-        action: true,
-      },
-    ],
-  };
+/** A tour under way. */
+interface Walk {
+  /** What it was to show; its texts stay as they were when it began. */
+  stops: readonly StarterStop[];
+  /** Those of them this window has, as far as is known: the count. */
+  shown: readonly StarterStop[];
+  stop: StarterStop;
+  passed: readonly string[];
+  /** Stops whose control never showed up. */
+  gone: readonly string[];
+}
+
+/** A control of the conversation is looked for anew at each move; one of a side view or of Settings is known to be
+ *  missing only once its place was open. */
+function stopsHere(stops: readonly StarterStop[], gone: readonly string[]): StarterStop[] {
+  return stops.filter(
+    (stop) => !gone.includes(stop.id) && (!standsInConversation(stop) || findTarget(stop.target) !== null)
+  );
 }
 
 /** Merges the config copy with localStorage and writes the merge back once when the config copy lacks any of it. */
@@ -331,25 +228,11 @@ function useGuideDiskSync(
   }, [api, hadLocalState, setState, setDiskRead]);
 }
 
-/** What a live control opened has the person now. The guide is gone for him with the first press, or dialog closed, that
- *  leaves nothing over the window. */
-function announceOnceThrough(): void {
-  let told = false;
-  const look = () =>
-    setTimeout(() => {
-      if (told || hasOpenModal()) return;
-      told = true;
-      document.removeEventListener('click', look, true);
-      stop();
-      announceStarterGuideGone();
-    });
-  document.addEventListener('click', look, true);
-  const stop = subscribeModals(look);
-}
-
 export function StarterGuide({
   descriptors,
   onboardingActive,
+  settingsOpen,
+  replay,
   onOpenView,
   onOpenSettings,
   onCloseSettings,
@@ -357,6 +240,11 @@ export function StarterGuide({
   descriptors: ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor>;
   /** Onboarding is open or still deciding: the welcome card waits for it. */
   onboardingActive: boolean;
+  /** Settings are open over this window. */
+  settingsOpen: boolean;
+  /** How often the whole tour was asked for again (Settings, General). */
+  replay: number;
+  /** Shows the view; one that shows already stays. */
   onOpenView(id: WorkbenchSideViewId): void;
   onOpenSettings(section: 'providers' | 'connection', tour: SettingsTour): void;
   onCloseSettings(): void;
@@ -370,7 +258,11 @@ export function StarterGuide({
   const [expanded, setExpanded] = useState(false);
   // Closing retires the guide for good, so X asks once before it does.
   const [confirmClose, setConfirmClose] = useState(false);
-  const [tour, setTour] = useState<{ step: StepId; chain: boolean } | null>(null);
+  const [walk, setWalk] = useState<Walk | null>(null);
+  // The stop the walk is at has been lit.
+  const lit = useRef(false);
+  const [replayed, setReplayed] = useState(0);
+  const replaying = replay !== replayed;
   const [notice, setNotice] = useState<StepNotice | null>(null);
   const [noticePhase, setNoticePhase] = useState<NoticePhase>('enter');
   // The done steps last seen once the real state was known.
@@ -380,10 +272,10 @@ export function StarterGuide({
   const noticeBox = useRef<CSSProperties>({});
   const [, setPillMoves] = useState(0);
   const listId = useId();
-  const { values, loading: referencesLoading } = useSidebarReferences(api, REFERENCE_KEYS, !state.closed);
+  const { values, loading: referencesLoading } = useSidebarReferences(api, REFERENCE_KEYS, !state.closed || replaying);
   // Mixy's status follows the host; it counts as loading until known so an
   // existing user's done step never announces itself.
-  const mixyCreated = useMixyStatus(api, !state.closed).created;
+  const mixyCreated = useMixyStatus(api, !state.closed || replaying).created;
   // The welcome never shows on top of (or under) the 대표 에이전트 dialog.
   const mixyDialogOpen = useMixyDialogOpen();
   const loading = referencesLoading || mixyCreated === null;
@@ -398,126 +290,132 @@ export function StarterGuide({
     if (diskRead && remotePaired && !state.visited.includes('remote')) visit('remote');
   }, [diskRead, remotePaired, state.visited]);
   const viewIcon = (id: WorkbenchSideViewId, fallback: LucideIcon) => descriptors.get(id)?.icon ?? fallback;
-  // Guided order: a model to talk to, a folder to work in, who does the work,
-  // then reaching it from anywhere and growing its toolset.
-  // Rail destinations sit under Settings, so a sidebar step closes it first.
-  const openView = (id: WorkbenchSideViewId) => {
-    onCloseSettings();
-    onOpenView(id);
-  };
-  const tours = starterTours();
-  const steps: Array<{
+  // The host's access decides which stops there are.
+  useRemoteHostOpenAccess();
+  // A connected provider and a created bot leave their stops nothing to point at.
+  const available = starterStops();
+  const tourStops = available.filter(({ section }) => {
+    if (section === 'provider') return !providerConnected(values.providerSetup);
+    return section !== 'mixy' || mixyCreated !== true;
+  });
+  const checklist: Array<{
     id: StepId;
     label: string;
     hint: string;
     doneWhen: string;
     icon: LucideIcon;
     done: boolean;
-    open(): void;
-    tour: TourStop[];
   }> = [
     {
-      id: 'provider',
-      label: t('Connect a provider'),
-      hint: t('Sign in with a subscription account or paste an API key.'),
-      doneWhen: t('Done when a provider is connected.'),
-      icon: KeyRound,
-      done: providerConnected(values.providerSetup),
-      open: () => onOpenSettings('providers', 'provider'),
-      tour: tours.provider,
-    },
-    {
       id: 'project',
-      label: t('Add a project'),
-      hint: t('Add shared instructions and a project folder to work in.'),
+      label: t('Projects'),
+      hint: t('Add a project folder to work in.'),
       doneWhen: t('Done when a project is added or you finish this tour.'),
       icon: viewIcon('projects', GraduationCap),
       // A folder is optional (tasks run without one): finishing the tour
       // counts just like adding it.
       done: values.projects.length > 0 || state.visited.includes('project'),
-      open: () => openView('projects'),
-      tour: tours.project,
     },
     {
       id: 'workflow',
-      label: t('Set up workflows and agents'),
+      label: t('Agents'),
       hint: t("Turn on the agents you'll use and pick their models."),
       doneWhen: t('Done when you finish this tour.'),
       icon: viewIcon('workflows', GraduationCap),
       done: state.visited.includes('workflow'),
-      open: () => openView('workflows'),
-      tour: tours.workflow,
     },
     {
       id: 'remote',
-      label: t('Set up remote access'),
+      label: t('Connect your phone'),
       hint: t('Pair a device to check and steer tasks remotely.'),
       doneWhen: t('Done when a device is paired or you finish this tour.'),
       icon: Smartphone,
       done: remotePaired || state.visited.includes('remote'),
-      open: () => onOpenSettings('connection', 'remote'),
-      tour: tours.remote,
     },
     {
       id: 'extensions',
-      label: t('Explore extensions'),
+      label: t('Extensions'),
       hint: t('Pick built-in features and connectors to give agents more tools.'),
       doneWhen: t('Done when you finish this tour.'),
       icon: viewIcon('extensions', GraduationCap),
       done: state.visited.includes('extensions'),
-      open: () => openView('extensions'),
-      tour: tours.extensions,
     },
     {
       id: 'mixy',
-      label: t('Create representative bot'),
+      label: t('Representative bot'),
       hint: t('The default bot that runs automations such as schedules and webhooks.'),
       doneWhen: t('Done when the representative bot is created.'),
       icon: viewIcon('agents', Star),
       // Real state only: the host's created flag (mixy-identity.ts).
       done: mixyCreated === true,
-      // The Agents page with its create button lit; a created one leaves
-      // nothing to open.
-      open: () => {
-        if (mixyCreated !== true) openView('agents');
-      },
-      tour: mixyCreated === true ? [] : tours.mixy,
     },
   ];
-  const startTour = (id: StepId, chain: boolean) => {
-    const step = steps.find((entry) => entry.id === id);
-    if (!step) return;
-    setExpanded(false);
-    step.open();
-    if (step.tour.length) setTour({ step: id, chain });
+  const steps = checklist.filter((step) => available.some(({ section }) => section === step.id));
+
+  const endWalk = () => {
+    setWalk(null);
+    announceStarterGuideGone();
   };
-  // Finishing a tour completes its step. A chained tour (from the welcome
-  // card) then walks on to the next open step — unless a live control was
-  // clicked, which leaves the user inside what it opened.
-  const endTour = (finished: boolean, handedOff: boolean) => {
-    const current = tour;
-    setTour(null);
-    if (!current) return;
-    if (finished) visit(current.step);
-    if (handedOff) {
-      announceOnceThrough();
+  /** Opens the place `next.stop` stands in. Side views sit under Settings, so those close for it. */
+  const enter = (next: Walk) => {
+    const { stop, shown } = next;
+    lit.current = false;
+    setWalk(next);
+    if (stop.settings) {
+      onOpenSettings(stop.settings, { stop: stop.id, turn: shown.indexOf(stop) + 1, total: shown.length });
       return;
     }
-    const after = steps.slice(steps.findIndex((entry) => entry.id === current.step) + 1);
-    const next = finished && current.chain ? after.find((entry) => !entry.done) : undefined;
-    if (next) startTour(next.id, true);
-    else announceStarterGuideGone();
+    onCloseSettings();
+    if (stop.view) onOpenView(stop.view);
   };
-  const settingsTour = (tour?.step === 'provider' || tour?.step === 'remote') && settingsHaveWindow();
-  const settingsTourEnded = useStableEvent((event: Event) => {
-    const { finished: completed, handedOff } = (event as CustomEvent<{ finished: boolean; handedOff: boolean }>).detail;
-    if (settingsTour) endTour(completed, handedOff);
+  const startWalk = (stops: readonly StarterStop[]) => {
+    setExpanded(false);
+    const shown = stopsHere(stops, []);
+    if (shown.length) enter({ stops, shown, stop: shown[0], passed: [], gone: [] });
+  };
+  /** On to the next stop the window has, or back to the one before. A section all of whose stops were passed is done. */
+  const move = (step: 1 | -1, change: Partial<Pick<Walk, 'passed' | 'gone'>> = {}) => {
+    if (!walk) return;
+    const { stops, stop, passed, gone } = { ...walk, ...change };
+    const shown = stopsHere(stops, gone);
+    const own = shown.filter(({ section }) => section === stop.section);
+    if (own.length > 0 && own.every(({ id }) => passed.includes(id))) visit(stop.section);
+    const at = stops.indexOf(stop);
+    const next =
+      step > 0
+        ? shown.find((entry) => stops.indexOf(entry) > at)
+        : shown.findLast((entry) => stops.indexOf(entry) < at);
+    if (next) enter({ stops, shown, stop: next, passed, gone });
+    else endWalk();
+  };
+  const passStop = () => walk && move(1, { passed: [...walk.passed, walk.stop.id] });
+  /** The control, or the Settings it stands in, went away: what was lit was seen, the rest this window does not have. */
+  const loseStop = () => {
+    if (lit.current) passStop();
+    else if (walk) move(1, { gone: [...walk.gone, walk.stop.id] });
+  };
+  const inSettingsWindow = walk?.stop.settings !== undefined && settingsHaveWindow();
+  const onSettingsTour = useStableEvent((event: Event) => {
+    const { stop, what } = (event as CustomEvent<SettingsTourNews>).detail;
+    if (!walk?.stop.settings || (stop !== undefined && stop !== walk.stop.id)) return;
+    if (what === 'seen') lit.current = true;
+    else if (what === 'next') passStop();
+    else if (what === 'back') move(-1);
+    else if (what === 'skip') endWalk();
+    else loseStop();
   });
   useEffect(() => {
-    window.addEventListener(SETTINGS_TOUR_ENDED_EVENT, settingsTourEnded);
-    return () => window.removeEventListener(SETTINGS_TOUR_ENDED_EVENT, settingsTourEnded);
-  }, [settingsTourEnded]);
-  const activeTour = tour && !settingsTour ? steps.find((entry) => entry.id === tour.step) : undefined;
+    window.addEventListener(SETTINGS_TOUR_EVENT, onSettingsTour);
+    return () => window.removeEventListener(SETTINGS_TOUR_EVENT, onSettingsTour);
+  }, [onSettingsTour]);
+  const settingsWereOpen = useRef(settingsOpen);
+  const onSettingsClosed = useStableEvent(() => {
+    if (walk?.stop.settings && !inSettingsWindow) loseStop();
+  });
+  useEffect(() => {
+    if (settingsWereOpen.current && !settingsOpen) onSettingsClosed();
+    settingsWereOpen.current = settingsOpen;
+  }, [settingsOpen, onSettingsClosed]);
   const doneCount = steps.filter((step) => step.done).length;
   // Only the next step explains itself; the rest stay one line each so the
   // open checklist never swallows the panel above it.
@@ -584,15 +482,29 @@ export function StarterGuide({
   // A running tour outlives the pill: its last step may be what finishes it.
   // The finished pill stays under the last step's notice until it ends.
   const hidden = ((state.closed || finished) && !lastNotice) || loading || !diskRead;
-  const welcoming = !hidden && !state.welcomed && !onboardingActive && !tour && !mixyDialogOpen;
+  const welcoming = !hidden && !state.welcomed && !onboardingActive && !walk && !replaying && !mixyDialogOpen;
   // The welcome and the tour cover the window: the update's banner waits for
   // them. Layout phase, so the gate is set before any passive effect looks.
-  const coversWindow = (!state.closed && !state.welcomed) || tour !== null;
+  const coversWindow = (!state.closed && !state.welcomed) || walk !== null;
   useLayoutEffect(() => {
     setStarterGuideBlocking(coversWindow);
     return () => setStarterGuideBlocking(false);
   }, [coversWindow]);
   const answerWelcome = () => update((current) => ({ ...current, welcomed: true }));
+  const onReplay = useStableEvent(() => {
+    setReplayed(replay);
+    if (!state.welcomed) answerWelcome();
+    startWalk(tourStops);
+  });
+  useEffect(() => {
+    if (replaying && !loading) onReplay();
+  }, [replaying, loading, onReplay]);
+  const welcomeStops = welcoming
+    ? stopsHere(
+        tourStops.filter(({ section }) => !steps.some((step) => step.id === section && step.done)),
+        []
+      )
+    : [];
   const pill = !hidden && (
     <section
       ref={pillRef}
@@ -612,7 +524,7 @@ export function StarterGuide({
                   className="starter-guide-step"
                   data-done={step.done ? 'true' : undefined}
                   data-next={step.id === nextId ? 'true' : undefined}
-                  onClick={() => startTour(step.id, false)}
+                  onClick={() => startWalk(tourStops.filter(({ section }) => section === step.id))}
                 >
                   <span className="starter-guide-step-mark" aria-hidden="true">
                     {step.done ? <Check size={14} /> : <Icon size={14} />}
@@ -674,15 +586,29 @@ export function StarterGuide({
   }, [noticeTracksPill]);
   return (
     <>
-      {activeTour && <StarterTour key={activeTour.id} stops={activeTour.tour} onClose={endTour} />}
+      {walk && !inSettingsWindow && (
+        <StarterTour
+          stop={walk.stop}
+          turn={walk.shown.indexOf(walk.stop) + 1}
+          total={walk.shown.length}
+          onSeen={() => {
+            lit.current = true;
+          }}
+          onNext={passStop}
+          onBack={walk.stop === walk.shown[0] ? undefined : () => move(-1)}
+          onSkip={endWalk}
+          onLost={() => walk.stop.view && onOpenView(walk.stop.view)}
+          onAbsent={loseStop}
+        />
+      )}
       {welcoming && (
         <StarterWelcome
-          steps={steps.map((step) => step.label)}
+          steps={[...new Set(welcomeStops.map(({ sectionLabel }) => sectionLabel))]}
+          stops={welcomeStops.length}
           onLater={answerWelcome}
           onStart={() => {
             answerWelcome();
-            const first = steps.find((step) => !step.done);
-            if (first) startTour(first.id, true);
+            startWalk(welcomeStops);
           }}
         />
       )}
@@ -723,7 +649,9 @@ export function StarterGuide({
               confirmLabel: t('Close'),
               onConfirm: () => {
                 update((current) => ({ ...current, closed: true }));
-                announceStarterGuideGone();
+                // The tour over Settings in their window leaves this one free to press.
+                if (walk?.stop.settings) onCloseSettings();
+                endWalk();
               },
             }}
             onClose={() => setConfirmClose(false)}

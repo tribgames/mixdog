@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction 
 import { activityRailPinsOf } from '../shared/activity-rail-layout';
 import { useActivityRailLayout } from './use-activity-rail-layout';
 import { useBrowserFeatureInstalled } from './browser-feature-install';
+import { clearBorrowedBrowserTab } from './browser-pane-borrowed-tab';
 import { isSshConnectionWindow } from './desktop-connection';
 import {
   desktopFeatureEnabled,
@@ -222,10 +223,14 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
   const dismissDockEntry = (
     leafId: string,
     sessionId: string,
-    entry: ReturnType<typeof sessionSideDockEntryForSession>
+    entry: ReturnType<typeof sessionSideDockEntryForSession>,
+    agentMayReopen = false
   ) => {
     if ((entry.surface === 'browser' || entry.surface === 'terminal') && sessionId) {
-      if (entry.surface === 'browser') dismissBrowserSurface(sessionId);
+      if (entry.surface === 'browser' && agentMayReopen) {
+        clearBorrowedBrowserTab(sessionId);
+        setSessionSideSurface(sessionId, null);
+      } else if (entry.surface === 'browser') dismissBrowserSurface(sessionId);
       else {
         clearTerminalFocusRequest(sessionId);
         setSessionSideSurface(sessionId, null);
@@ -317,9 +322,10 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
   const toggleDock = useStableEvent(() => {
     togglePaneRightRegion(paneWorkspace.focusedLeafId);
   });
-  const closePaneRightRegion = useStableEvent((leafId: string) => {
+  /** `agentMayReopen`: its browser is put away, not closed for good by the user. */
+  const closePaneRightRegion = useStableEvent((leafId: string, agentMayReopen?: boolean) => {
     const { sessionId, entry } = displayedDockEntry(leafId);
-    dismissDockEntry(leafId, sessionId, entry);
+    dismissDockEntry(leafId, sessionId, entry, agentMayReopen);
   });
   const uncoverSidePanel = useStableEvent((leafId: string) => {
     closePaneRightRegion(leafId);

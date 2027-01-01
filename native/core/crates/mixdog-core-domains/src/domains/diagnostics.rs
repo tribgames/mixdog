@@ -2,18 +2,27 @@
 //! deadline, and report names, counts and flags only. A missing status is "not checked", never a
 //! healthy default; a failed or stalled check cannot stop the others. Each row says whether it read
 //! configuration or asked the running system ([`Evidence`]). A check never starts, repairs,
-//! restarts or spends anything. What each check reads is behind [`DoctorSources`].
+//! restarts or spends anything. What each check reads is behind [`DoctorSources`]. Repair is a separate, explicit request
+//! (`diagnostics/repairDoctor`, [`issues`]) for one issue a run found.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::Ordering as AtomicOrdering;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::PoisonError;
 use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
+use futures::future::Shared;
+use futures::future::WeakShared;
+use mixdog_app_protocol::v2::params::DiagnosticsRepairDoctorParams;
 use mixdog_app_protocol::v2::params::DiagnosticsRunDoctorParams;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::CoreRequest;
@@ -31,16 +40,18 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use self::issues::Issue;
 use super::update::compare_semver;
 use mixdog_core_base::support::OpScopes;
 use mixdog_core_base::support::decode;
 use mixdog_core_base::support::on_lane;
 use mixdog_core_base::support::wrong_method;
 
+mod issues;
+
+pub use self::issues::Repair;
+
 const DOMAIN: &str = "diagnostics";
-/// Far above the cap of the channel worker's pruning of per-process logs means it is not running.
-const LOG_FILE_WARN: usize = 300;
-const LISTED_SKIPS: usize = 5;
 
 /// A status reader that failed; the row says so without the error, which can carry URLs or
 /// credentials.
@@ -84,14 +95,27 @@ pub trait DoctorSources: Send + Sync {
     /// Whether anything enabled would boot the schedule worker (a schedule, a webhook, an endpoint of the config file), as
     /// the worker's own start decides it.
     async fn automation_active(&self) -> Result<bool, ProbeFailed>;
+    /// Whether the schedule worker's start is scheduled or under way.
+    async fn automation_starting(&self) -> bool;
     /// `skillsStatus()`: scoped to the folder of the session `thread` names, unscoped without one.
     async fn skills_status(&self, thread: Option<&ThreadId>) -> Probe;
-    async fn plugins_status(&self) -> Probe;
-    async fn hooks_status(&self) -> Probe;
-    /// The json → log session migration:
-    /// `{complete, started, logs, pending, skipped: [{id, reason}]}` or `{unreadable: true}`; a core that records the upgrade's
-    /// post-conversion steps adds `upgradeSteps`, their one-line report, which the row then shows.
-    async fn session_log_migration(&self) -> Probe;
+    /// `pluginsStatus()` as the session `thread` names sees it, without the live MCP rows: no check reads them.
+    async fn plugins_status(&self, thread: Option<&ThreadId>) -> Probe;
+    /// The hooks that apply in the folder of the session `thread` names.
+    async fn hooks_status(&self, thread: Option<&ThreadId>) -> Probe;
+    /// The main route new conversations take, `{provider, model}`; `Ok(None)` when it was not read.
+    async fn main_route(&self) -> Probe;
+    /// Whether `provider` lists its models completely and `model` is no longer one of them.
+    async fn model_gone(&self, provider: &str, model: &str) -> bool;
+    /// Whether the volume of the data folder is low on space, by the disk watch's mark.
+    async fn low_space(&self) -> Result<bool, ProbeFailed>;
+    /// The phone link as held in memory, `{state}`: `off` (none is wanted), `connected`, `connecting` (a first dial, or a
+    /// loss the app is still expected to end by itself) or `down`; `Ok(None)` where this process has none.
+    async fn phone(&self) -> Probe;
+    /// Whether a lost or damaged config file has a backup to come back from, looked up without changing anything.
+    async fn config_restorable(&self) -> Result<bool, ProbeFailed>;
+    /// Runs one repair action and answers what it answered. Asked only by `diagnostics/repairDoctor`.
+    async fn repair(&self, repair: &Repair) -> Probe;
     /// Whether the `browser` or `computer` feature is switched on, and if so whether something serves its bridge now, looked
     /// at now.
     async fn bridge(&self, id: &str) -> BridgeState;
@@ -105,10 +129,16 @@ pub struct DoctorConfig {
     pub package_version: Option<String>,
     /// The deadline of one check (8 s).
     pub check_timeout: Duration,
+    /// How long `repairDoctor` waits for a repair before it answers that the repair is still going.
+    pub repair_answer_limit: Duration,
+    /// The core's shutdown, which ends the repairs still going.
+    pub shutdown: CancellationToken,
 }
 
 impl DoctorConfig {
     pub const CHECK_TIMEOUT: Duration = Duration::from_millis(8000);
+    /// Under the phone's deadline for a sent call (20 s and a 5 s probe), the only client limit there is.
+    pub const REPAIR_ANSWER_LIMIT: Duration = Duration::from_secs(15);
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -220,6 +250,7 @@ struct Verdict {
     fix: Option<Fix>,
     /// What the verdict rests on, set by the check that read it; a verdict of a check that did not look rests on nothing.
     evidence: Evidence,
+    issues: Vec<Issue>,
 }
 
 impl Verdict {
@@ -230,20 +261,20 @@ impl Verdict {
 
     /// A row its check did not answer: one clause, no fix, resting on nothing.
     fn unanswered(level: Level, detail: Phrase) -> Self {
-        Self { level, detail: vec![detail], fix: None, evidence: Evidence::None }
+        Self { level, detail: vec![detail], fix: None, evidence: Evidence::None, issues: Vec::new() }
     }
 }
 
 fn verdict(level: Level, detail: impl IntoIterator<Item = Phrase>) -> Option<Verdict> {
-    Some(Verdict { level, detail: detail.into_iter().collect(), fix: None, evidence: Evidence::None })
+    Some(Verdict { level, detail: detail.into_iter().collect(), fix: None, evidence: Evidence::None, issues: Vec::new() })
 }
 
 fn with_command(level: Level, detail: impl IntoIterator<Item = Phrase>, command: &str) -> Option<Verdict> {
-    Some(Verdict { level, detail: detail.into_iter().collect(), fix: Some(Fix::Command(command.into())), evidence: Evidence::None })
+    Some(Verdict { level, detail: detail.into_iter().collect(), fix: Some(Fix::Command(command.into())), evidence: Evidence::None, issues: Vec::new() })
 }
 
 fn with_hint(level: Level, detail: impl IntoIterator<Item = Phrase>, hint: Phrase) -> Option<Verdict> {
-    Some(Verdict { level, detail: detail.into_iter().collect(), fix: Some(Fix::Hint(hint)), evidence: Evidence::None })
+    Some(Verdict { level, detail: detail.into_iter().collect(), fix: Some(Fix::Hint(hint)), evidence: Evidence::None, issues: Vec::new() })
 }
 
 fn unavailable() -> Option<Verdict> {
@@ -253,6 +284,13 @@ fn unavailable() -> Option<Verdict> {
 /// `verdict` as resting on `evidence`; one that did not look rests on nothing.
 fn rests_on(verdict: Option<Verdict>, evidence: Evidence) -> Option<Verdict> {
     verdict.map(|verdict| Verdict { evidence: if verdict.level == Level::NotChecked { Evidence::None } else { evidence }, ..verdict })
+}
+
+fn found(verdict: Option<Verdict>, issues: impl IntoIterator<Item = Issue>) -> Option<Verdict> {
+    verdict.map(|mut verdict| {
+        verdict.issues.extend(issues);
+        verdict
+    })
 }
 
 type Reported = Result<Option<Verdict>, ProbeFailed>;
@@ -364,10 +402,22 @@ fn report_node(node: &Value) -> Option<Verdict> {
     }
 }
 
-/// `providerRowUsable`: `usable` is authoritative when present; an API-key row has none, so
-/// only a credential counts; a row that needs sign-in again is never usable.
-fn provider_usable(row: &Value) -> bool {
+/// Whether the access token of a setup row has run out at `now` (epoch ms); the row may have been built before it did.
+fn expired(row: &Value, now: f64) -> bool {
+    row.get("expiresAt").and_then(Value::as_f64).is_some_and(|at| at > 0.0 && at <= now)
+}
+
+/// `providerRowUsable`: a row that needs sign-in again is never usable, and one that refreshes by itself is, whether or not
+/// its access token has run out. Otherwise a token that has run out is unusable, `usable` is authoritative when present, and
+/// an API-key row has none, so only a credential counts.
+fn provider_usable(row: &Value, now: f64) -> bool {
     if !truthy(Some(row)) || row.get("reauthRequired") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    if row.get("refreshable") == Some(&Value::Bool(true)) {
+        return true;
+    }
+    if expired(row, now) {
         return false;
     }
     match row.get("usable") {
@@ -376,12 +426,12 @@ fn provider_usable(row: &Value) -> bool {
     }
 }
 
-fn provider_unusable_reason(route: &str, entry: &Value) -> Phrase {
+fn provider_unusable_reason(route: &str, entry: &Value, now: f64) -> Phrase {
     let route = || ("route", route.to_owned());
     if truthy(entry.get("configError")) {
         return phrase_with("route {{route}} has an invalid configuration ({{error}})", [route(), ("error", js_text(entry.get("configError")))]);
     }
-    if truthy(entry.get("reauthRequired")) {
+    if truthy(entry.get("reauthRequired")) || expired(entry, now) {
         return phrase_with("route {{route}} requires sign-in again", [route()]);
     }
     if entry.get("enabled") == Some(&Value::Bool(false)) {
@@ -468,15 +518,16 @@ fn report_providers(route: &Value, setup: &Value) -> Option<Verdict> {
         return unavailable();
     };
     let lists: Vec<&Value> = api.iter().chain(oauth).chain(local).collect();
-    let ready = phrase_with("{{ready}} ready", [("ready", lists.iter().filter(|row| provider_usable(row)).count().to_string())]);
+    let now = mixdog_rt::time::now_ms_f64();
+    let ready = phrase_with("{{ready}} ready", [("ready", lists.iter().filter(|row| provider_usable(row, now)).count().to_string())]);
     let entry = (!active.is_empty()).then(|| lists.iter().find(|p| p.get("id").and_then(Value::as_str) == Some(active))).flatten();
     let next = route.get("next").and_then(Value::as_str);
     if let Some(entry) = entry
-        && !provider_usable(entry)
+        && !provider_usable(entry, now)
     {
         // The turn's own decision leaves an unusable route for a ready one: the turn runs.
         let level = if matches!(next, Some("switch" | "return")) { Level::Warn } else { Level::Fail };
-        return with_command(level, [provider_unusable_reason(active, entry), ready].into_iter().chain(scope), "/providers");
+        return with_command(level, [provider_unusable_reason(active, entry, now), ready].into_iter().chain(scope), "/providers");
     }
     if !active.is_empty() && entry.is_none() {
         return with_command(
@@ -668,15 +719,8 @@ fn report_local_provider(local: &Value) -> Option<Verdict> {
     if local.get("enabled") != Some(&Value::Bool(true)) {
         return verdict(Level::NotApplicable, [phrase("installed · disabled")]);
     }
-    let models = array(local.get("models")).map_or(0, |models| models.iter().filter(|m| m.get("installed") == Some(&Value::Bool(true))).count());
-    let jobs: &[Value] = array(local.get("installations")).map_or(&[], Vec::as_slice);
-    let updated = |job: &Value| job.get("updatedAt").and_then(Value::as_f64).unwrap_or(0.0);
-    // `reduce((a, b) => (a && a.updatedAt > b.updatedAt ? a : b), null)`: the latest, later on ties.
-    let latest = jobs.iter().fold(None::<&Value>, |a, b| match a {
-        Some(a) if updated(a) > updated(b) => Some(a),
-        _ => Some(b),
-    });
-    if latest.and_then(|job| job.get("state")).and_then(Value::as_str) == Some("failed") {
+    let models = installed_models(local);
+    if latest_installation_failed(local) {
         with_command(
             Level::Warn,
             [phrase_with("installed · enabled · {{models}} models · latest installation failed", [("models", models.to_string())])],
@@ -687,6 +731,21 @@ fn report_local_provider(local: &Value) -> Option<Verdict> {
     } else {
         verdict(Level::Ok, [phrase_with("installed · enabled · {{models}} models installed", [("models", models.to_string())])])
     }
+}
+
+fn installed_models(local: &Value) -> usize {
+    array(local.get("models")).map_or(0, |models| models.iter().filter(|m| m.get("installed") == Some(&Value::Bool(true))).count())
+}
+
+fn latest_installation_failed(local: &Value) -> bool {
+    let jobs: &[Value] = array(local.get("installations")).map_or(&[], Vec::as_slice);
+    let updated = |job: &Value| job.get("updatedAt").and_then(Value::as_f64).unwrap_or(0.0);
+    // `reduce((a, b) => (a && a.updatedAt > b.updatedAt ? a : b), null)`: the latest, later on ties.
+    let latest = jobs.iter().fold(None::<&Value>, |a, b| match a {
+        Some(a) if updated(a) > updated(b) => Some(a),
+        _ => Some(b),
+    });
+    latest.and_then(|job| job.get("state")).and_then(Value::as_str) == Some("failed")
 }
 
 /// One built-in module (`git`, `office`, `tidy`): one that is not installed or switched off does not apply; git switched on
@@ -778,112 +837,6 @@ fn report_hooks(hooks: &Value) -> Option<Verdict> {
     verdict(Level::Ok, detail)
 }
 
-/// The session-log row, with what the upgrade carried over after the session conversion (`upgradeSteps`, read from the store when
-/// the check ran) after it.
-fn session_log_row(status: &Value) -> Option<Verdict> {
-    let mut row = report_session_log(status)?;
-    if let Some(steps) = status.get("upgradeSteps").and_then(Value::as_str) {
-        row.detail.push(phrase_with("upgrade steps: {{steps}}", [("steps", steps.to_owned())]));
-    }
-    if let Some(migration) = status.get("migration") {
-        row = with_migration_counts(row, migration);
-    }
-    Some(row)
-}
-
-/// The counts of the upgrade's `migration/complete.json` (`migration`, summed over its two groups by the core), after the row.
-/// Data the upgrade could not convert (`quarantinedUnexpected`) is moved aside, not lost, and the user would otherwise see only
-/// fewer sessions: the row is a warning. Any quarantined data, expected or not, is named with the folder it is in.
-fn with_migration_counts(mut row: Verdict, migration: &Value) -> Verdict {
-    if truthy(migration.get("unreadable")) {
-        row.detail.push(phrase("migration record: unreadable"));
-        if row.level == Level::Ok {
-            row.level = Level::Warn;
-        }
-        return row;
-    }
-    let count = |name: &str| migration.get(name).and_then(Value::as_u64).unwrap_or(0);
-    let unexpected = count("quarantinedUnexpected");
-    row.detail.push(phrase_with(
-        "migration: {{verified}} verified, {{retired}} retired, {{retained}} retained, {{dangling}} dangling, {{expected}} quarantined as expected, {{unexpected}} quarantined unexpectedly",
-        [
-            ("verified", count("verified").to_string()),
-            ("retired", count("retired").to_string()),
-            ("retained", count("retained").to_string()),
-            ("dangling", count("dangling").to_string()),
-            ("expected", count("quarantinedExpected").to_string()),
-            ("unexpected", unexpected.to_string()),
-        ],
-    ));
-    let in_place: Vec<&str> =
-        migration.get("keptInPlace").and_then(Value::as_array).map(|items| items.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    let total_aside = unexpected + count("quarantinedExpected");
-    // Whatever was set aside, expected or not, is named with its folder; only the unexpected makes the row a warning.
-    if total_aside > 0 || !in_place.is_empty() {
-        let folder = migration.get("quarantineDir").and_then(Value::as_str).map(|folder| ("folder", folder.to_owned()));
-        let files = ("files", in_place.join(", "));
-        let moved = migration.get("movedAside").and_then(Value::as_u64).unwrap_or_else(|| total_aside.saturating_sub(in_place.len() as u64));
-        row.detail.push(match (folder, in_place.is_empty(), moved) {
-            (Some(folder), true, _) => phrase_with("moved aside to {{folder}}, each with its reason.json", [folder]),
-            (None, true, _) => phrase("moved aside to the quarantine folder of the data folder, each with its reason.json"),
-            (Some(folder), false, 0) => phrase_with("left damaged in place: {{files}}; details in {{folder}}", [files, folder]),
-            (None, false, 0) => phrase_with("left damaged in place: {{files}}; details in the quarantine folder of the data folder", [files]),
-            (Some(folder), false, _) => phrase_with("moved aside to {{folder}}, each with its reason.json; left damaged in place: {{files}}", [folder, files]),
-            (None, false, _) => {
-                phrase_with("moved aside to the quarantine folder of the data folder, each with its reason.json; left damaged in place: {{files}}", [files])
-            }
-        });
-    }
-    if unexpected > 0 && row.level == Level::Ok {
-        row.level = Level::Warn;
-    }
-    row
-}
-
-fn report_session_log(status: &Value) -> Option<Verdict> {
-    if truthy(status.get("unreadable")) {
-        return with_hint(Level::Warn, [phrase("progress file unreadable")], phrase("remove session-log-migration.json to restart the migration"));
-    }
-    let started = truthy(status.get("started"));
-    let logs = status.get("logs").and_then(Value::as_u64).unwrap_or(0);
-    let pending = status.get("pending").and_then(Value::as_u64).unwrap_or(0);
-    let skipped = array(status.get("skipped")).cloned().unwrap_or_default();
-    // A legacy session added after the recorded completion is still pending.
-    let complete = truthy(status.get("complete")) && pending == 0;
-    let mut detail = Vec::new();
-    if complete {
-        detail.push(if logs == 1 {
-            phrase("complete · 1 session log")
-        } else {
-            phrase_with("complete · {{logs}} session logs", [("logs", logs.to_string())])
-        });
-    } else if !started {
-        detail.push(phrase_with("not started · {{pending}} pending", [("pending", pending.to_string())]));
-    } else {
-        detail.push(phrase_with("in progress · {{pending}} pending", [("pending", pending.to_string())]));
-    }
-    if !skipped.is_empty() {
-        let shown: Vec<String> =
-            skipped.iter().take(LISTED_SKIPS).map(|skip| format!("{} ({})", js_text(skip.get("id")), js_text(skip.get("reason")))).collect();
-        let listed = [("skipped", skipped.len().to_string()), ("list", shown.join(", "))];
-        detail.push(if skipped.len() > shown.len() {
-            let [count, list] = listed;
-            phrase_with("{{skipped}} skipped: {{list}} +{{more}} more", [count, list, ("more", (skipped.len() - shown.len()).to_string())])
-        } else {
-            phrase_with("{{skipped}} skipped: {{list}}", listed)
-        });
-    }
-    if complete && skipped.is_empty() {
-        verdict(Level::Ok, detail)
-    } else if !complete && !started && pending == 0 {
-        verdict(Level::Ok, [phrase("nothing to migrate")])
-    } else if !complete {
-        with_hint(Level::Warn, detail, phrase("pending sessions are migrated at startup"))
-    } else {
-        with_hint(Level::Warn, detail, phrase("skipped sessions stay in the old format and are retried when their file changes"))
-    }
-}
-
 // Local installation state
 
 /// Whether a file can really be created in `dir` and removed again (a directory's permission attribute says nothing on
@@ -923,12 +876,17 @@ fn folder_accepts_a_file_with(dir: &std::path::Path, cancel: &CancellationToken,
 #[allow(clippy::disallowed_methods, reason = "body of the interactive-io lane job in `run_check`")]
 fn data_folder(dir: &std::path::Path, cancel: &CancellationToken) -> Option<Verdict> {
     let shown = ("path", dir.to_string_lossy().into_owned());
+    let problem = |text: &'static str| [Issue::new("dataFolder", phrase(text), issues::FixKind::Storage)];
     match std::fs::metadata(dir) {
         Ok(meta) if meta.is_dir() && folder_accepts_a_file(dir, cancel) => verdict(Level::Ok, [phrase_with("writable · {{path}}", [shown])]),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            with_hint(Level::Fail, [phrase_with("not found · {{path}}", [shown])], phrase("create the folder or point MIXDOG_DATA_DIR at an existing one"))
-        }
-        _ => with_hint(Level::Fail, [phrase_with("not writable · {{path}}", [shown])], phrase("check the folder permissions")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => found(
+            with_hint(Level::Fail, [phrase_with("not found · {{path}}", [shown])], phrase("create the folder or point MIXDOG_DATA_DIR at an existing one")),
+            problem("The data folder was not found"),
+        ),
+        _ => found(
+            with_hint(Level::Fail, [phrase_with("not writable · {{path}}", [shown])], phrase("check the folder permissions")),
+            problem("The data folder cannot be written to"),
+        ),
     }
 }
 
@@ -940,37 +898,42 @@ fn config_file(dir: &std::path::Path) -> Reported {
     let path = dir.join("mixdog-config.json");
     let shown = || ("path", path.to_string_lossy().into_owned());
     let fix_syntax = || phrase("fix the JSON syntax in the config file");
+    // A file that cannot be read or holds no object is the user's.
+    let damaged = || [issues::damaged_config()];
+    let unreadable = || [Issue::new("config", phrase("The settings file cannot be read"), issues::FixKind::Storage)];
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             // The core sets a malformed config aside as `<file>.corrupt-<ms>` and runs on defaults: that config failed to load.
             if let Some(aside) = set_aside_config(dir) {
-                return Ok(with_hint(
+                let row = with_hint(
                     Level::Fail,
                     [phrase_with("{{path}} failed to load · damaged copy kept at {{aside}} · defaults in use", [shown(), ("aside", aside)])],
                     fix_syntax(),
-                ));
+                );
+                return Ok(found(row, damaged()));
             }
             return Ok(verdict(Level::Ok, [phrase("mixdog-config.json not created yet · defaults in use")]));
         }
         Err(_) => {
-            return Ok(with_hint(
-                Level::Fail,
-                [phrase_with("{{path}} failed to load: the file cannot be read", [shown()])],
-                phrase("check the file's permissions"),
-            ));
+            let row =
+                with_hint(Level::Fail, [phrase_with("{{path}} failed to load: the file cannot be read", [shown()])], phrase("check the file's permissions"));
+            return Ok(found(row, unreadable()));
         }
     };
     Ok(match mixdog_core_config::config::judge_file(&bytes) {
         FileJudgement::Object => verdict(Level::Ok, [phrase("mixdog-config.json is valid")]),
         FileJudgement::Null => verdict(Level::Ok, [phrase_with("{{path}} holds null · read as no configuration", [shown()])]),
-        FileJudgement::NotObject => with_hint(Level::Fail, [phrase_with("{{path}} failed to load: not a valid JSON object", [shown()])], fix_syntax()),
-        FileJudgement::Malformed(Some(damage)) => with_hint(
-            Level::Fail,
-            [phrase_with("{{path}} failed to load: not valid JSON ({{damage}})", [shown(), ("damage", damage.to_string())])],
-            fix_syntax(),
-        ),
-        FileJudgement::Malformed(None) => with_hint(Level::Fail, [phrase_with("{{path}} failed to load: not a valid JSON object", [shown()])], fix_syntax()),
+        FileJudgement::NotObject => {
+            found(with_hint(Level::Fail, [phrase_with("{{path}} failed to load: not a valid JSON object", [shown()])], fix_syntax()), unreadable())
+        }
+        FileJudgement::Malformed(damage) => {
+            let detail = match damage {
+                Some(damage) => phrase_with("{{path}} failed to load: not valid JSON ({{damage}})", [shown(), ("damage", damage.to_string())]),
+                None => phrase_with("{{path}} failed to load: not a valid JSON object", [shown()]),
+            };
+            found(with_hint(Level::Fail, [detail], fix_syntax()), damaged())
+        }
     })
 }
 
@@ -989,23 +952,6 @@ fn set_aside_config(dir: &std::path::Path) -> Option<String> {
         .map(|(_, path)| path.to_string_lossy().into_owned())
 }
 
-#[allow(clippy::disallowed_methods, reason = "body of the interactive-io lane job in `run_check`")]
-fn log_files(dir: &std::path::Path) -> Reported {
-    let entries = std::fs::read_dir(dir).map_err(|_| ProbeFailed)?;
-    let count =
-        entries.filter_map(Result::ok).filter(|e| e.file_type().is_ok_and(|t| t.is_file()) && e.file_name().to_string_lossy().ends_with(".log")).count();
-    let files = ("files", count.to_string());
-    Ok(if count > LOG_FILE_WARN {
-        with_hint(
-            Level::Warn,
-            [phrase_with("{{files}} log files in the data folder (over {{limit}})", [files, ("limit", LOG_FILE_WARN.to_string())])],
-            phrase("old per-process logs are not being pruned"),
-        )
-    } else {
-        verdict(Level::Ok, [phrase_with("{{files}} log files in the data folder", [files])])
-    })
-}
-
 // The checks
 
 /// A status that is an object (not an array): anything else leaves the default row.
@@ -1013,7 +959,7 @@ fn object(probe: Probe) -> Result<Option<Value>, ProbeFailed> {
     Ok(probe?.filter(Value::is_object))
 }
 
-type SharedProbe = futures::future::Shared<futures::future::BoxFuture<'static, Probe>>;
+type SharedProbe = Shared<BoxFuture<'static, Probe>>;
 
 /// The reads several checks of one run share: each is started once per run, by the first check that asks for it, and the checks
 /// still waiting go on with that read when the one that started it gives up at its deadline.
@@ -1028,7 +974,6 @@ impl RunReads {
     }
 
     async fn tool_module_settings(&self) -> Probe {
-        use futures::FutureExt as _;
         let read = self.tool_modules.get_or_init(|| {
             let sources = self.sources.clone();
             async move { sources.tool_module_settings().await }.boxed().shared()
@@ -1053,24 +998,31 @@ async fn run_check(
         "mixdog" => rests_on(object(sources.update().await)?.and_then(|u| report_update(config.package_version.as_deref(), &u)), config_read),
         "node" => rests_on(object(sources.node_runtime().await)?.and_then(|n| report_node(&n)), live),
         "providers" => {
-            let Some(route) = object(sources.provider_route(thread).await)? else {
-                return Ok(thread.and_then(|_| verdict(Level::NotChecked, [phrase("session route not checked: the session is not loaded")])));
+            let route = object(sources.provider_route(thread).await)?;
+            let setup = object(sources.provider_setup().await)?;
+            let issues = issues::provider_issues(sources, route.as_ref(), setup.as_ref()).await;
+            let row = match (&route, &setup) {
+                (None, _) => {
+                    thread.and_then(|_| verdict(Level::NotChecked, [phrase("session route not checked: the session is not loaded")])).or_else(unavailable)
+                }
+                (Some(route), None) => {
+                    // The route was read: what it names and how the turn would take it stand without the setup.
+                    let active = route.get("provider").and_then(Value::as_str).filter(|provider| !provider.is_empty());
+                    let named = active
+                        .filter(|_| route.get("scope").and_then(Value::as_str) != Some("session"))
+                        .map(|active| phrase_with("route {{route}}", [("route", active.to_owned())]));
+                    let clauses = std::iter::once(phrase("provider setup not loaded yet")).chain(named).chain(route_clauses(route));
+                    verdict(Level::NotChecked, clauses)
+                }
+                (Some(route), Some(setup)) => rests_on(report_providers(route, setup), config_read),
             };
-            let Some(setup) = object(sources.provider_setup().await)? else {
-                // The route was read: what it names and how the turn would take it stand without the setup.
-                let active = route.get("provider").and_then(Value::as_str).filter(|provider| !provider.is_empty());
-                let named = active
-                    .filter(|_| route.get("scope").and_then(Value::as_str) != Some("session"))
-                    .map(|active| phrase_with("route {{route}}", [("route", active.to_owned())]));
-                let clauses = std::iter::once(phrase("provider setup not loaded yet")).chain(named).chain(route_clauses(&route));
-                return Ok(verdict(Level::NotChecked, clauses));
-            };
-            rests_on(report_providers(&route, &setup), config_read)
+            found(row, issues)
         }
         "mcp" => {
             let status = object(sources.mcp_status(thread).await)?;
             let asked = status.as_ref().and_then(|s| array(s.get("servers"))).is_some_and(|servers| !servers.is_empty());
-            rests_on(status.and_then(|s| report_mcp(&s)), if asked { live } else { config_read })
+            let issues = status.as_ref().map(issues::mcp_issues).unwrap_or_default();
+            found(rests_on(status.and_then(|s| report_mcp(&s)), if asked { live } else { config_read }), issues)
         }
         "memory" => {
             let memory = object(reads.tool_module_settings().await)?.and_then(|s| s.get("memory").cloned());
@@ -1082,21 +1034,35 @@ async fn run_check(
                 // A database state that could not be read is not checked, never a failed start.
                 let database = sources.memory_runtime().await.ok().flatten().filter(Value::is_object);
                 let evidence = if database.is_some() { live } else { config_read };
-                return Ok(rests_on(report_memory(&memory, recap.as_ref(), database.as_ref()), evidence));
+                let health = issues::memory_health(&config.data_dir, interactive, cancel).await.ok();
+                let row = rests_on(report_memory(&memory, recap.as_ref(), database.as_ref()), evidence);
+                // With organizing switched off nothing is left failing.
+                let organizing = recap.as_ref().is_none_or(|recap| recap["enabled"] != false);
+                return Ok(found(row, health.filter(|_| organizing).and_then(issues::memory_issue)));
             }
             rests_on(report_memory(&memory, None, None), config_read)
         }
         "localProvider" => {
             let local = object(reads.tool_module_settings().await)?.and_then(|s| s.get("localProvider").cloned());
-            rests_on(local.filter(Value::is_object).and_then(|l| report_local_provider(&l)), config_read)
+            let local = local.filter(Value::is_object);
+            let issue = local.as_ref().and_then(issues::local_model_issue);
+            found(rests_on(local.and_then(|l| report_local_provider(&l)), config_read), issue)
         }
-        "git" | "office" | "tidy" => rests_on(object(reads.tool_module_settings().await)?.and_then(|s| report_builtin(id, &s)), config_read),
+        "git" | "office" | "tidy" => {
+            let settings = object(reads.tool_module_settings().await)?;
+            let issue = settings.as_ref().filter(|_| id == "git").and_then(issues::git_issue);
+            found(rests_on(settings.and_then(|s| report_builtin(id, &s)), config_read), issue)
+        }
         "browser" | "computer" => {
             let state = sources.bridge(id).await;
             rests_on(report_bridge(id, state), if state == BridgeState::Off { config_read } else { live })
         }
         // The producer asks the runtime before it reads the switch, so every answer rests on what is installed now.
-        "voice" => rests_on(object(sources.voice_status().await)?.and_then(|v| report_voice(&v)), live),
+        "voice" => {
+            let voice = object(sources.voice_status().await)?;
+            let issue = voice.as_ref().and_then(issues::voice_issue);
+            found(rests_on(voice.and_then(|v| report_voice(&v)), live), issue)
+        }
         "automation" => {
             let Some(settings) = object(sources.channel_settings().await)? else {
                 return Ok(None);
@@ -1107,11 +1073,17 @@ async fn run_check(
             };
             let running = worker.as_ref().and_then(|w| w.get("automationRunning")).and_then(Value::as_bool);
             let active = if running == Some(false) { sources.automation_active().await.ok() } else { None };
-            rests_on(report_channels(worker.as_ref(), active), live)
+            let mut issue = issues::automation_issue(worker.as_ref(), active);
+            let mut row = report_channels(worker.as_ref(), active);
+            if issue.is_some() && sources.automation_starting().await {
+                issue = None;
+                row = verdict(Level::NotChecked, [phrase("worker status unavailable")]);
+            }
+            found(rests_on(row, live), issue)
         }
         "skills" => rests_on(object(sources.skills_status(thread).await)?.and_then(|s| report_registry("skills", &s)), live),
-        "plugins" => rests_on(object(sources.plugins_status().await)?.and_then(|s| report_registry("plugins", &s)), live),
-        "hooks" => rests_on(object(sources.hooks_status().await)?.and_then(|h| report_hooks(&h)), config_read),
+        "plugins" => rests_on(object(sources.plugins_status(thread).await)?.and_then(|s| report_registry("plugins", &s)), live),
+        "hooks" => rests_on(object(sources.hooks_status(thread).await)?.and_then(|h| report_hooks(&h)), config_read),
         "data" => {
             let dir = config.data_dir.clone();
             let probe_cancel = cancel.clone();
@@ -1119,13 +1091,12 @@ async fn run_check(
         }
         "config" => {
             let dir = config.data_dir.clone();
-            rests_on(on_lane(interactive, cancel, move |_| config_file(&dir)).await.map_err(|_| ProbeFailed)??, config_read)
+            let mut row = on_lane(interactive, cancel, move |_| config_file(&dir)).await.map_err(|_| ProbeFailed)??;
+            if let Some(row) = &mut row {
+                issues::keep_settings(sources, &mut row.issues).await;
+            }
+            rests_on(row, config_read)
         }
-        "logs" => {
-            let dir = config.data_dir.clone();
-            rests_on(on_lane(interactive, cancel, move |_| log_files(&dir)).await.map_err(|_| ProbeFailed)??, live)
-        }
-        "sessionLog" => rests_on(object(sources.session_log_migration().await)?.and_then(|s| session_log_row(&s)), config_read),
         _ => None,
     })
 }
@@ -1144,7 +1115,7 @@ const fn check(id: &'static str, label: &'static str, reads_config: bool) -> Che
 }
 
 /// In report order.
-static CHECKS: [Check; 20] = [
+static CHECKS: [Check; 18] = [
     check("mixdog", "mixdog", false),
     check("node", "node", false),
     check("providers", "providers", true),
@@ -1163,8 +1134,6 @@ static CHECKS: [Check; 20] = [
     check("hooks", "hooks", false),
     check("data", "data folder", false),
     check("config", "config", false),
-    check("logs", "logs", false),
-    check("sessionLog", "session log", false),
 ];
 
 fn row_json(id: &str, label: &str, verdict: &Verdict) -> Value {
@@ -1197,7 +1166,7 @@ async fn doctor_check(
     config: Arc<DoctorConfig>,
     cancel: CancellationToken,
     interactive: InteractiveIo,
-) -> Value {
+) -> (Value, Vec<Issue>) {
     // The check's own token: cancelled when the check ends (its deadline, or the request dropping it), so the lane jobs it
     // queued are dropped and the ones running see it.
     let check_cancel = cancel.child_token();
@@ -1212,7 +1181,7 @@ async fn doctor_check(
         Ok(Ok(Some(verdict))) => verdict,
         Ok(Ok(None)) => Verdict::unanswered(Level::NotChecked, phrase("status unavailable")),
     };
-    row_json(check.id, check.label, &verdict)
+    (row_json(check.id, check.label, &verdict), verdict.issues)
 }
 
 /// `formatDoctorReport`: the rows as the TUI's text report, each with what its verdict rests on.
@@ -1260,74 +1229,206 @@ pub struct DiagnosticsService {
     config: Arc<DoctorConfig>,
     ops: OpScopes,
     interactive: InteractiveIo,
-    running: AtomicBool,
+    /// The runs in progress, by the session that asked.
+    runs: Mutex<HashMap<Option<ThreadId>, WeakShared<BoxFuture<'static, Value>>>>,
+    repairs: Arc<Mutex<RunningRepairs>>,
 }
 
-/// Clears the running flag however the run ends.
-struct Running<'a>(&'a AtomicBool);
+/// An issue and, where it belongs to a session's scope, that session.
+type IssueKey = (String, Option<ThreadId>);
 
-impl Drop for Running<'_> {
+fn issue_key(issue: &str, thread: Option<&ThreadId>) -> IssueKey {
+    (issue.to_owned(), thread.filter(|_| issue == "mcp").cloned())
+}
+
+#[derive(Clone)]
+struct RunningRepair {
+    outcome: Shared<BoxFuture<'static, Value>>,
+    /// The issue it works on, stated by the repair once it acts.
+    shown: Arc<OnceLock<Value>>,
+}
+
+/// The repairs in progress.
+type RunningRepairs = HashMap<IssueKey, RunningRepair>;
+
+/// A repair task's place among the running ones: it goes however the task ends (done, panicked, or ended with the core),
+/// and an outcome is told as it goes, so nothing reads a finished repair as running.
+struct RepairEntry {
+    running: Arc<Mutex<RunningRepairs>>,
+    key: IssueKey,
+    tell: Option<tokio::sync::oneshot::Sender<Value>>,
+    outcome: Option<Value>,
+}
+
+impl Drop for RepairEntry {
     fn drop(&mut self) {
-        self.0.store(false, AtomicOrdering::SeqCst);
+        let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.remove(&self.key);
+        if let (Some(tell), Some(outcome)) = (self.tell.take(), self.outcome.take()) {
+            let _ = tell.send(outcome);
+        }
     }
+}
+
+/// `runDoctorChecks`: every check at once, under one deadline each, once the config has been read: a config that did not
+/// load, or that the check could not read, leaves the checks that read it through the services not checked, while the
+/// others run.
+async fn run_checks(sources: Arc<dyn DoctorSources>, config: Arc<DoctorConfig>, interactive: InteractiveIo, thread: Option<ThreadId>) -> Value {
+    // Dropping the run cancels each check's child of this token.
+    let cancel = CancellationToken::new();
+    let reads = Arc::new(RunReads::new(sources.clone()));
+    let run = |check: &'static Check| doctor_check(check, thread.clone(), sources.clone(), reads.clone(), config.clone(), cancel.clone(), interactive);
+    let config_index = CHECKS.iter().position(|check| check.id == "config").expect("the config check is listed");
+    let (config_row, config_issues) = run(&CHECKS[config_index]).await;
+    let skip_reason = match config_row["level"].as_str() {
+        Some("ok") => None,
+        Some("fail") => Some("not checked: mixdog-config.json failed to load"),
+        _ => Some("not checked: mixdog-config.json was not read"),
+    };
+    let mut rows: Vec<Option<Value>> = vec![None; CHECKS.len()];
+    let mut issues: Vec<Vec<Issue>> = CHECKS.iter().map(|_| Vec::new()).collect();
+    rows[config_index] = Some(config_row);
+    issues[config_index] = config_issues;
+    let mut set = tokio::task::JoinSet::new();
+    for (index, check) in CHECKS.iter().enumerate() {
+        if index == config_index {
+            continue;
+        }
+        if let Some(reason) = skip_reason.filter(|_| check.reads_config) {
+            let skipped = Verdict::unanswered(Level::NotChecked, phrase(reason));
+            rows[index] = Some(row_json(check.id, check.label, &skipped));
+            continue;
+        }
+        let work = run(check);
+        set.spawn(async move { (index, work.await) });
+    }
+    let unlisted = issues::unlisted_issues(&*sources, config.check_timeout);
+    let listed = async {
+        while let Some(done) = set.join_next().await {
+            if let Ok((index, (row, found))) = done {
+                rows[index] = Some(row);
+                issues[index] = found;
+            }
+        }
+    };
+    let ((), unlisted) = futures::join!(listed, unlisted);
+    let issues: Vec<Value> = issues.iter().flatten().chain(&unlisted).map(Issue::json).collect();
+    let checks: Vec<Value> = rows
+        .into_iter()
+        .zip(CHECKS.iter())
+        .map(|(row, check)| {
+            // A check task that panicked has no row of its own: it is a failed check.
+            row.unwrap_or_else(|| row_json(check.id, check.label, &Verdict::unanswered(Level::Fail, phrase("check failed (error details omitted)"))))
+        })
+        .collect();
+    let summary: Map<String, Value> =
+        Level::ALL.iter().map(|level| (level.name().to_owned(), json!(checks.iter().filter(|c| c["level"] == level.name()).count()))).collect();
+    let checked_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    json!({
+        "checkedAt": checked_at,
+        "summary": summary,
+        "checks": checks,
+        "issues": issues,
+    })
 }
 
 impl DiagnosticsService {
     pub fn new(sources: Arc<dyn DoctorSources>, config: DoctorConfig, ops: OpScopes, tokens: &LaneTokens) -> Arc<Self> {
-        Arc::new(Self { sources, config: Arc::new(config), ops, interactive: tokens.interactive_io, running: AtomicBool::new(false) })
+        Arc::new(Self { sources, config: Arc::new(config), ops, interactive: tokens.interactive_io, runs: Mutex::default(), repairs: Arc::default() })
     }
 
-    /// `runDoctorChecks`: every check at once, under one deadline each, once the config has been read: a config that did not
-    /// load, or that the check could not read, leaves the checks that read it through the services not checked, while the
-    /// others run.
-    async fn run_checks(&self, thread: Option<&ThreadId>, cancel: &CancellationToken) -> Value {
-        let reads = Arc::new(RunReads::new(self.sources.clone()));
-        let run = |check: &'static Check| {
-            doctor_check(check, thread.cloned(), self.sources.clone(), reads.clone(), self.config.clone(), cancel.clone(), self.interactive)
-        };
-        let config_index = CHECKS.iter().position(|check| check.id == "config").expect("the config check is listed");
-        let config_row = run(&CHECKS[config_index]).await;
-        let skip_reason = match config_row["level"].as_str() {
-            Some("ok") => None,
-            Some("fail") => Some("not checked: mixdog-config.json failed to load"),
-            _ => Some("not checked: mixdog-config.json was not read"),
-        };
-        let mut rows: Vec<Option<Value>> = vec![None; CHECKS.len()];
-        rows[config_index] = Some(config_row);
-        let mut set = tokio::task::JoinSet::new();
-        for (index, check) in CHECKS.iter().enumerate() {
-            if index == config_index {
-                continue;
-            }
-            if let Some(reason) = skip_reason.filter(|_| check.reads_config) {
-                let skipped = Verdict::unanswered(Level::NotChecked, phrase(reason));
-                rows[index] = Some(row_json(check.id, check.label, &skipped));
-                continue;
-            }
-            let work = run(check);
-            set.spawn(async move { (index, work.await) });
+    /// The run in progress for `thread`, else a new one: whoever asks while it goes gets its result. The run lasts as
+    /// long as somebody waits for it, so a caller that goes away does not end it for the others.
+    fn run_of(&self, thread: Option<&ThreadId>) -> Shared<BoxFuture<'static, Value>> {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.retain(|_, run| run.upgrade().is_some_and(|run| run.peek().is_none()));
+        if let Some(run) = runs.get(&thread.cloned()).and_then(WeakShared::upgrade) {
+            return run;
         }
-        while let Some(done) = set.join_next().await {
-            if let Ok((index, row)) = done {
-                rows[index] = Some(row);
+        let run = run_checks(self.sources.clone(), self.config.clone(), self.interactive, thread.cloned()).boxed().shared();
+        if let Some(held) = run.downgrade() {
+            runs.insert(thread.cloned(), held);
+        }
+        run
+    }
+
+    /// The repair of `issue` in progress, else a new one: a press while it goes gets the same outcome. It runs to its end
+    /// whether or not anybody still waits for it, unless the core shuts down.
+    fn repair_of(&self, issue: &str, thread: Option<&ThreadId>) -> Shared<BoxFuture<'static, Value>> {
+        let key = issue_key(issue, thread);
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let outcome = async move { told.await.unwrap_or_else(|_| issues::refused(&phrase("The repair did not finish"))) }.boxed().shared();
+        let shown = Arc::new(OnceLock::new());
+        match self.repairs.lock().unwrap_or_else(PoisonError::into_inner).entry(key.clone()) {
+            Entry::Occupied(going) => return going.get().outcome.clone(),
+            Entry::Vacant(free) => {
+                free.insert(RunningRepair { outcome: outcome.clone(), shown: shown.clone() });
             }
         }
-        let checks: Vec<Value> = rows
-            .into_iter()
-            .zip(CHECKS.iter())
-            .map(|(row, check)| {
-                // A check task that panicked has no row of its own: it is a failed check.
-                row.unwrap_or_else(|| row_json(check.id, check.label, &Verdict::unanswered(Level::Fail, phrase("check failed (error details omitted)"))))
-            })
-            .collect();
-        let summary: Map<String, Value> =
-            Level::ALL.iter().map(|level| (level.name().to_owned(), json!(checks.iter().filter(|c| c["level"] == level.name()).count()))).collect();
-        let checked_at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-        json!({
-            "checkedAt": checked_at,
-            "summary": summary,
-            "checks": checks,
-        })
+        let entry = RepairEntry { running: self.repairs.clone(), key, tell: Some(tell), outcome: None };
+        let repairs = issues::Repairs { sources: self.sources.clone(), config: self.config.clone(), interactive: self.interactive, shown };
+        let work = repairs.run(issue.to_owned(), thread.cloned());
+        let shutdown = self.config.shutdown.clone();
+        // Spawned outside the lock: a runtime that is ending drops the task, and with it the entry, at once.
+        drop(mixdog_rt::spawn("doctor-repair", mixdog_rt::TaskClass::Work, async move {
+            let mut entry = entry;
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => {}
+                done = work => entry.outcome = Some(done),
+            }
+        }));
+        outcome
+    }
+
+    fn repairing(&self) -> Vec<(IssueKey, RunningRepair)> {
+        self.repairs.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|(key, run)| (key.clone(), run.clone())).collect()
+    }
+
+    /// Marks the issues of `result` whose repair is going, and lists again one its own repair hides (a server that is
+    /// connecting is not a lost one). One that ended while the checks ran (going `before`, gone now) is not pending, and what
+    /// it fixed is no problem, whatever a check saw before the end.
+    fn mark_repairing(&self, result: &mut Value, thread: Option<&ThreadId>, before: Vec<(IssueKey, RunningRepair)>) {
+        let going = self.repairing();
+        let Some(issues) = result["issues"].as_array_mut() else { return };
+        // An MCP repair acts in the scope of its own session only.
+        let here = |(id, scope): &IssueKey| id != "mcp" || scope.as_ref() == thread;
+        for (key, repair) in before.into_iter().filter(|(key, _)| here(key) && !going.iter().any(|(now, _)| now == key)) {
+            if repair.outcome.now_or_never() == Some(json!({ "ok": true })) {
+                issues.retain(|issue| issue["id"] != key.0.as_str());
+            }
+        }
+        for (key, repair) in going.into_iter().filter(|(key, _)| here(key)) {
+            match issues.iter_mut().find(|issue| issue["id"] == key.0.as_str()) {
+                Some(issue) => issue["pending"] = json!(true),
+                None => {
+                    if let Some(mut issue) = repair.shown.get().cloned() {
+                        issue["pending"] = json!(true);
+                        issues.push(issue);
+                    }
+                }
+            }
+        }
+    }
+
+    async fn repair_doctor(&self, req: &CoreRequest) -> Result<Value, CoreError> {
+        let params: DiagnosticsRepairDoctorParams = decode(req)?;
+        let reply = self
+            .ops
+            .run(
+                req,
+                None,
+                || async {
+                    let run = self.repair_of(&params.issue, params.thread_id.as_ref());
+                    Ok(mixdog_rt::time::timeout(self.config.repair_answer_limit, run).await.unwrap_or_else(|_| issues::still_running()))
+                },
+                || async { Ok(issues::refused(&phrase("Could not check the result"))) },
+            )
+            .await?;
+        match reply {
+            Reply::Value(value) => Ok(value),
+            Reply::Subscribe(_) => Err(CoreError::Internal { incident_id: "diagnostics-subscribe".into() }),
+        }
     }
 
     async fn run_doctor(&self, req: &CoreRequest) -> Result<Value, CoreError> {
@@ -1340,11 +1441,9 @@ impl DiagnosticsService {
                 req,
                 None,
                 || async {
-                    if self.running.swap(true, AtomicOrdering::SeqCst) {
-                        return Ok(json!({ "busy": true }));
-                    }
-                    let _running = Running(&self.running);
-                    let result = self.run_checks(thread.as_ref(), &req.ctx.cancel).await;
+                    let before = self.repairing();
+                    let mut result = self.run_of(thread.as_ref()).await;
+                    self.mark_repairing(&mut result, thread.as_ref(), before);
                     if notice {
                         self.sources.notice(thread.as_ref(), &format_report(&result)).await;
                     }
@@ -1365,12 +1464,13 @@ impl DomainService for DiagnosticsService {
     async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         match req.method.as_str() {
             "diagnostics/runDoctor" => Ok(Reply::Value(self.run_doctor(&req).await?)),
+            "diagnostics/repairDoctor" => Ok(Reply::Value(self.repair_doctor(&req).await?)),
             other => Err(wrong_method(DOMAIN, other)),
         }
     }
 
     fn methods(&self) -> &'static [&'static str] {
-        &["diagnostics/runDoctor"]
+        &["diagnostics/runDoctor", "diagnostics/repairDoctor"]
     }
 
     fn notify(&self, _method: Method, _params: Value, _from: ConnectionId) -> Admit {

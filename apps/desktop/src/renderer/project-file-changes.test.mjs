@@ -105,6 +105,39 @@ test('on a core connection project file-change subscriptions share one fs/watch 
   }
 });
 
+test('a folder that stands again is watched and read again by who found nothing there', async () => {
+  const originalWindow = globalThis.window;
+  let there = false;
+  let watches = 0;
+  globalThis.window = {
+    mixdogDesktop: {
+      sections: {
+        core: async () => true,
+        call: async (method) => {
+          if (method !== 'fs/watch') return;
+          if (!there) throw new Error('the folder is gone');
+          watches += 1;
+        },
+        subscribeFsChanged: () => () => {},
+      },
+    },
+  };
+  try {
+    const { projectFolderRestored, subscribeProjectFileChanges } = await import('./project-file-changes.ts');
+    const told = [];
+    const release = subscribeProjectFileChanges('/work/restored', (changed) => told.push(changed));
+    await waitForTurn();
+    there = true;
+    projectFolderRestored('/work/restored');
+    await waitForTurn();
+    assert.deepEqual([told, watches], [[null], 1]);
+    release();
+    await waitForTurn();
+  } finally {
+    globalThis.window = originalWindow;
+  }
+});
+
 test('a project subscriber is told the changed paths, and null when a batch does not say what changed', async () => {
   const originalWindow = globalThis.window;
   let watchId = '';

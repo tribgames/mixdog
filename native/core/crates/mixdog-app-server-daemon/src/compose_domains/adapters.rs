@@ -31,6 +31,7 @@ use mixdog_core_domains::domains::diagnostics::BridgeState;
 use mixdog_core_domains::domains::diagnostics::DoctorSources;
 use mixdog_core_domains::domains::diagnostics::Probe;
 use mixdog_core_domains::domains::diagnostics::ProbeFailed;
+use mixdog_core_domains::domains::diagnostics::Repair;
 use mixdog_core_domains::domains::host::PowerSink;
 use mixdog_core_domains::domains::host::RemoteBridge;
 use mixdog_core_domains::domains::host::RemoteTarget;
@@ -300,8 +301,35 @@ pub trait DoctorHost: Send + Sync {
     async fn channel_worker_status(&self) -> Probe;
     /// The schedule worker's own start decision (`DoctorSources::automation_active`).
     async fn automation_active(&self) -> Result<bool, ProbeFailed>;
-    async fn hooks_status(&self) -> Probe;
-    async fn session_log_migration(&self) -> Probe;
+    /// The hooks that apply in the folder of the session `thread` names.
+    async fn hooks_status(&self, thread: Option<&ThreadId>) -> Probe;
+    /// The main route new conversations take, `{provider, model}`.
+    async fn main_route(&self) -> Probe {
+        Ok(None)
+    }
+    /// Whether `model` is gone from `provider`'s complete listing (`DoctorSources::model_gone`).
+    async fn model_gone(&self, _provider: &str, _model: &str) -> bool {
+        false
+    }
+    async fn low_space(&self) -> Result<bool, ProbeFailed> {
+        Ok(false)
+    }
+    /// The phone link, `{state}` (`DoctorSources::phone`).
+    async fn phone(&self) -> Probe {
+        Ok(None)
+    }
+    /// Whether the schedule worker's start is scheduled or under way.
+    fn automation_starting(&self) -> bool {
+        false
+    }
+    /// Whether the config file has a backup to come back from (`DoctorSources::config_restorable`).
+    async fn config_restorable(&self) -> Result<bool, ProbeFailed> {
+        Ok(false)
+    }
+    /// The repairs no domain method runs: phone, schedule worker and config file.
+    async fn repair(&self, _repair: &Repair) -> Probe {
+        Ok(None)
+    }
     /// The memory database's state, read without opening it (`DoctorSources::memory_runtime`); `Ok(None)` without a memory runtime.
     async fn memory_runtime(&self) -> Probe {
         Ok(None)
@@ -388,16 +416,53 @@ impl DoctorSources for ServiceDoctor {
         self.status("skills/skillsStatus", params).await
     }
 
-    async fn plugins_status(&self) -> Probe {
-        self.status("plugins/pluginsStatus", json!({})).await
+    async fn plugins_status(&self, thread: Option<&ThreadId>) -> Probe {
+        // No check reads the live MCP rows, and reading them is the MCP status over again.
+        let params = thread.map_or_else(|| json!({"mcpRows": false}), |thread| json!({"threadId": thread.as_str(), "mcpRows": false}));
+        self.status("plugins/pluginsStatus", params).await
     }
 
-    async fn hooks_status(&self) -> Probe {
-        self.host.hooks_status().await
+    async fn hooks_status(&self, thread: Option<&ThreadId>) -> Probe {
+        self.host.hooks_status(thread).await
     }
 
-    async fn session_log_migration(&self) -> Probe {
-        self.host.session_log_migration().await
+    async fn main_route(&self) -> Probe {
+        self.host.main_route().await
+    }
+
+    async fn model_gone(&self, provider: &str, model: &str) -> bool {
+        self.host.model_gone(provider, model).await
+    }
+
+    async fn low_space(&self) -> Result<bool, ProbeFailed> {
+        self.host.low_space().await
+    }
+
+    async fn phone(&self) -> Probe {
+        self.host.phone().await
+    }
+
+    async fn config_restorable(&self) -> Result<bool, ProbeFailed> {
+        self.host.config_restorable().await
+    }
+
+    async fn automation_starting(&self) -> bool {
+        self.host.automation_starting()
+    }
+
+    async fn repair(&self, repair: &Repair) -> Probe {
+        match repair {
+            Repair::Mcp { name, thread } => {
+                let params = thread.as_ref().map_or_else(|| json!({"name": name}), |thread| json!({"name": name, "threadId": thread.as_str()}));
+                self.status("mcp/reconnectMcp", params).await
+            }
+            // The rows that failed are what keeps failing: they are taken now, and one is enough to organize.
+            Repair::MemoryCycle => self.status("memory/memoryControl", json!({"args": {"action": "cycle1", "min_batch": 1, "retry_failed": true}})).await,
+            Repair::Voice => self.status("voice/toggleVoice", json!({"enabled": true})).await,
+            // The installation Settings runs: winget may ask for elevation, and the system then asks the user.
+            Repair::Git => self.status("git/cli/install", json!({})).await,
+            Repair::Phone | Repair::Automations | Repair::Config => self.host.repair(repair).await,
+        }
     }
 
     async fn bridge(&self, id: &str) -> BridgeState {

@@ -297,7 +297,11 @@ impl HooksStatus for HookStatus {
     /// of a file is told in words that quote nothing of it, and says whether the file was read at all (`unread`) or in part
     /// (`partial`).
     async fn status(&self) -> Value {
-        let loaded = self.load(self.log.cwd()).await;
+        self.status_at(self.log.cwd()).await
+    }
+
+    async fn status_at(&self, cwd: PathBuf) -> Value {
+        let loaded = self.load(cwd).await;
         let (counts, recent) = {
             let log = self.log.state();
             (log.counts.clone(), log.recent.iter().rev().cloned().collect::<Vec<_>>())

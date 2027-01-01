@@ -19,6 +19,14 @@ export function portaledMenuOpen(dialog: HTMLElement | null): boolean {
   });
 }
 
+/** A list or a popover opened in the card answers Escape first. */
+export function popupOpen(card: HTMLElement | null): boolean {
+  return (
+    portaledMenuOpen(card) ||
+    Boolean(card?.querySelector('[aria-haspopup]:not([aria-haspopup="false"])[aria-expanded="true"]'))
+  );
+}
+
 // Markers on body-level nodes: `data-modal-above` (the toast region, the guided tour pointing into a dialog) is never
 // made inert; `data-modal-background` (update or connection banner, pairing request) added while a modal is open is
 // covered by every open modal and unlocked only when all are closed.

@@ -456,6 +456,7 @@ export const OPTIONAL_UNPROVIDED = [
   'remoteBrowserDrive',
   'remoteBrowserSessionTabs',
   'remoteTermSizeOwner',
+  'remoteInsteadRefused',
   'remoteUsageRequests',
   'remoteBrowserTabs',
   'remoteBrowserOpenTab',

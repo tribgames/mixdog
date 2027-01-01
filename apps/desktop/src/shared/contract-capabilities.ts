@@ -136,6 +136,7 @@ export const DESKTOP_CAPABILITIES = [
   'memoryControl',
   'recall',
   'runDoctor',
+  'repairDoctor',
   'compact',
   // /btw: `askSide(question)` answers `{ text }` from the conversation while a
   // turn keeps running (never written to the transcript); `cancelSide()` aborts it.

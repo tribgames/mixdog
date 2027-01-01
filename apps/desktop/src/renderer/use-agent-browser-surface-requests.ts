@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 
 import { onBrowserPageRevealRequested } from './browser-page-request';
 import { clearBorrowedBrowserTab, showBorrowedBrowserTab } from './browser-pane-borrowed-tab';
+import { browserTakeoverOwner, raiseTakeoverBrowser } from './browser-takeover-input';
 import { moveChildSurfacePeek, recordChildSurfacePeek } from './child-surface-peeks';
 
 import type { DesktopBrowserOpenRequest } from '../shared/contract';
@@ -23,6 +24,7 @@ type BrowserSurfaceRequests = {
     ReturnType<typeof useSessionPaneSurfaces>,
     | 'browserSurfaces'
     | 'pendingBrowserAutoReveal'
+    | 'sessionSideSurfaces'
     | 'setSessionSideSurface'
     | 'hideBrowserSurface'
     | 'browserAutoRevealSuppressed'
@@ -51,7 +53,14 @@ export function useAgentBrowserSurfaceRequests(options: BrowserSurfaceRequests) 
   const { owners, focusedLeafId, surfaces, prefetch, select } = options;
   const { browserSurfaces, pendingBrowserAutoReveal, setSessionSideSurface, hideBrowserSurface } = surfaces;
   const ownerSources = options.ownerSources ?? (() => NO_OWNER_SOURCES);
-  const reveal = (sessionId: string, chain: readonly string[], page: RevealedPage | null, park: boolean): boolean => {
+  /** `handedOverBy`: the session whose page the user is to act on there, or ''. */
+  const reveal = (
+    sessionId: string,
+    chain: readonly string[],
+    page: RevealedPage | null,
+    park: boolean,
+    handedOverBy: string
+  ): boolean => {
     const target = surfaceRevealTarget(owners, chain, focusedLeafId);
     const own = target.leafId !== null && target.sessionId === sessionId;
     const borrowed = !own && target.leafId !== null && page !== null;
@@ -61,6 +70,8 @@ export function useAgentBrowserSurfaceRequests(options: BrowserSurfaceRequests) 
       done();
       return true;
     }
+    if (handedOverBy && (own || borrowed || park))
+      raiseTakeoverBrowser(host, handedOverBy, surfaces.sessionSideSurfaces.get(host) === 'browser');
     if (borrowed && page) {
       showBorrowedBrowserTab(host, { ownerSessionId: sessionId, ownerName: page.ownerName, tabId: page.tabId });
       setSessionSideSurface(host, 'browser');
@@ -92,7 +103,10 @@ export function useAgentBrowserSurfaceRequests(options: BrowserSurfaceRequests) 
     const failed = detailText(request.error);
     const tabId = detailText(request.tabId);
     const childName = surfaceSessionName(sessionId, sources);
-    const page = tabId ? { tabId, ownerName: childName } : null;
+    let handedOverBy = request.handoff === true ? sessionId : '';
+    // The card's own way to its page is the user's press.
+    if (userAsked) handedOverBy = browserTakeoverOwner(sessionId);
+    const page = tabId ? { tabId, ownerName: childName, handedOverBy } : null;
     // The conversation whose panel the reveal opens (reveal below).
     const host = target.leafId && (target.sessionId === sessionId || page) ? target.sessionId : sessionId;
     // An agent's open from a child session the user is not looking at leaves
@@ -129,7 +143,7 @@ export function useAgentBrowserSurfaceRequests(options: BrowserSurfaceRequests) 
     void prefetch().catch(() => {});
     browserSurfaces.ensure(sessionId);
     if (!shouldReveal) return;
-    if (!reveal(sessionId, chain, page, true)) pendingBrowserAutoReveal.current.set(sessionId, page);
+    if (!reveal(sessionId, chain, page, true, handedOverBy)) pendingBrowserAutoReveal.current.set(sessionId, page);
   };
   const requestRef = useRef(handleRequest);
   requestRef.current = handleRequest;
@@ -154,7 +168,8 @@ export function useAgentBrowserSurfaceRequests(options: BrowserSurfaceRequests) 
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-runs on owner/focus/select changes; the ref sets are read at run time
   useEffect(() => {
     for (const [sessionId, page] of [...pendingBrowserAutoReveal.current]) {
-      revealRef.current(sessionId, surfaceOwnerChain(sessionId, sourcesRef.current()), page, false);
+      const chain = surfaceOwnerChain(sessionId, sourcesRef.current());
+      revealRef.current(sessionId, chain, page, false, page?.handedOverBy ?? '');
     }
   }, [owners, focusedLeafId, pendingBrowserAutoReveal, select]);
   return requestRef;

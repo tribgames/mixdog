@@ -122,7 +122,6 @@ pub(crate) fn registry() -> Vec<Key> {
         key("notifications.overrides", Kind::NotificationOverrides, None),
         key("toolPolicy.**", Kind::Any, None),
         key("onboarding.**", Kind::Any, None),
-        key("terminal.profiles", Kind::Any, None),
     ]
 }
 

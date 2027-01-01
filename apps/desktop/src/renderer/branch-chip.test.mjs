@@ -926,6 +926,9 @@ test('typed failures carry their details across IPC: disk sizes and the holder p
     missing('The managed worktree no longer exists.\n[worktree-details] {"path":"/wt"}'),
     'The worktree folder is missing. Pick a project branch to continue.'
   );
+  const kept =
+    "The worktree's branch feat no longer exists. Its uncommitted changes are kept in git, branch feat: refs/mixdog/archives/wt/a1";
+  assert.equal(missing(`${kept}\n[worktree-details] {"path":"/wt"}`), kept);
   assert.equal(
     model.worktreeFailureText(model.worktreeFailure(new Error('WORKTREE_REMOVAL_INCOMPLETE: partly'))),
     'The worktree could not be removed completely because a file is still in use. Close it and remove the worktree again.'

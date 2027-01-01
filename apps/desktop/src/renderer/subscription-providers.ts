@@ -21,6 +21,13 @@ export const SUBSCRIPTIONS = [
 
 export type Subscription = (typeof SUBSCRIPTIONS)[number];
 
+/** The subscriptions most people have, in the order and by the names they sign in to them. */
+export const MAIN_SUBSCRIPTIONS = new Map([
+  ['openai-oauth', 'ChatGPT'],
+  ['anthropic-oauth', 'Claude'],
+  ['grok-oauth', 'Grok'],
+]);
+
 /** The flyout's name for a subscription provider; null for any other. */
 export function subscriptionLabel(provider: string): string | null {
   return SUBSCRIPTIONS.find((row) => row.provider === provider)?.label ?? null;

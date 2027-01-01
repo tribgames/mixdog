@@ -1,7 +1,7 @@
 //! The scalar setup actions (`setup-tool/executor.mjs` handlers over `settings-system-api.mjs`,
 //! `settings-builtin-tools-api.mjs`, `settings-developer-api.mjs`, `settings-profile-api.mjs` and
 //! `quota-resume-store.mjs`): the system shell, the update switch, AI session titles, the
-//! quota auto-resume switch, Mixy's heartbeat, bots' reactions, the user profile and the developer
+//! quota auto-resume switch, Mixy's and bots' heartbeats, bots' reactions, the user profile and the developer
 //! options. The setters are the config actor's [`Settings`]; what this adds is the executor's own
 //! argument rules and the receipt body each action answers.
 
@@ -210,8 +210,24 @@ impl SetupActions for SettingsSetup {
             "set_auto_update" => self.update.set_auto_update(enabled()?).await,
             "set_ai_session_titles" => self.settings.set_ai_session_titles(&Value::Bool(enabled()?)).await.map_err(from_modules),
             "set_quota_auto_resume" => Ok(json!({ "quotaAutoResume": self.quota.set(enabled()?).await? })),
-            "set_heartbeat_enabled" => self.settings.set_heartbeat_enabled(&Value::Bool(enabled()?)).await.map_err(from_modules),
-            "set_heartbeat_interval" => self.settings.set_heartbeat_interval(args.get("minutes").unwrap_or(&Value::Null)).await.map_err(from_modules),
+            "set_heartbeat_enabled" | "set_heartbeat_interval" => {
+                let agent = args.get("agent").and_then(Value::as_str);
+                let field = if call.action == "set_heartbeat_enabled" { "heartbeat" } else { "intervalMinutes" };
+                let before = self.settings.heartbeat_of(agent).await.map_err(from_modules)?;
+                let mut saved = if call.action == "set_heartbeat_enabled" {
+                    self.settings.set_heartbeat_enabled_of(agent, &Value::Bool(enabled()?)).await
+                } else {
+                    self.settings.set_heartbeat_interval_of(agent, args.get("minutes").unwrap_or(&Value::Null)).await
+                }
+                .map_err(from_modules)?;
+                if let Some(fields) = saved.as_object_mut() {
+                    if let Some(agent) = agent {
+                        fields.insert("agent".into(), json!(agent));
+                    }
+                    fields.insert("previous".into(), json!({ field: before[field] }));
+                }
+                Ok(saved)
+            }
             "set_reactions_enabled" => self.settings.set_reactions_enabled(&Value::Bool(enabled()?)).await.map_err(from_modules),
             "set_profile" => self.set_profile(args).await,
             "set_developer_option" => self.set_developer_option(args).await,

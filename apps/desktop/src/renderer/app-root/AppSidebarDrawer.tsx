@@ -15,7 +15,7 @@ import { railSideViews, sideViewHost } from '../side-view-groups';
 import { SideViewScope } from '../side-view-title';
 import type { StarterGuide as StarterGuideComponent } from '../StarterGuide';
 import { starterGuideModule } from '../first-screen-deferred';
-import { starterGuideRetiredLocally } from '../starter-guide-gate';
+import { START_STARTER_TOUR_EVENT, starterGuideRetiredLocally } from '../starter-guide-gate';
 import { useDeferredModule } from '../deferred-module';
 import { settingsViewModule } from '../app-shell-components';
 import { desktopFeatureEnabled } from '../desktop-feature-config';
@@ -88,10 +88,17 @@ const StarterGuide = memo(function StarterGuide(props: React.ComponentProps<type
   return module ? <module.StarterGuide {...props} /> : null;
 });
 
-/** Phones and tablets get no starter guide (welcome, tour, checklist), and a guide closed for good loads no chunk. */
-function useStarterGuideShown(): boolean {
+/** Phones and tablets get no starter guide (welcome, tour, checklist), and a guide closed for good loads no chunk until
+ *  its tour is asked for again. */
+function useStarterGuide(): { shown: boolean; replay: number } {
   const [retired] = useState(starterGuideRetiredLocally);
-  return !retired && !isMobileDeviceSurface();
+  const [replay, setReplay] = useState(0);
+  useEffect(() => {
+    const again = () => setReplay((count) => count + 1);
+    window.addEventListener(START_STARTER_TOUR_EVENT, again);
+    return () => window.removeEventListener(START_STARTER_TOUR_EVENT, again);
+  }, []);
+  return { shown: (!retired || replay > 0) && !isMobileDeviceSurface(), replay };
 }
 
 export function AppSidebarDrawer({
@@ -123,7 +130,7 @@ export function AppSidebarDrawer({
   leftViewInputs,
 }: AppSidebarDrawerProps) {
   const phone = useMobileRemoteSurface();
-  const starterGuideShown = useStarterGuideShown();
+  const starterGuide = useStarterGuide();
   const shownViewInputs = inputsKey(useDeferredValue(leftViewInputs));
   const sideLayout = workbenchSideLayout.layout;
   const shownView = activeSideViews.left;
@@ -193,6 +200,11 @@ export function AppSidebarDrawer({
     () => (sidebarOpen ? [...shownGroup, ...shownInPanel] : shownInPanel),
     [sidebarOpen, shownGroup, shownInPanel]
   );
+  /** For the tour: selecting a view that shows would fold it, and the built-in extensions are on one of two tabs. */
+  const showTourView = useStableEvent((id: WorkbenchSideViewId) => {
+    if (id === 'extensions') openSettings('plugins');
+    else if (!activeNavigationIds.includes(id)) selectSideView(id);
+  });
   const usageHost = sideViewHost(sideLayout, 'usage');
   const showAttachedUsage = useStableEvent((): boolean => {
     if (usageHost === 'left') selectSideView('usage');
@@ -252,11 +264,13 @@ export function AppSidebarDrawer({
         footer={
           <>
             {news.card}
-            {starterGuideShown && (
+            {starterGuide.shown && (
               <StarterGuide
                 descriptors={sideViewDescriptors}
                 onboardingActive={onboardingActive}
-                onOpenView={selectSideView}
+                settingsOpen={settingsOpen}
+                replay={starterGuide.replay}
+                onOpenView={showTourView}
                 onOpenSettings={openSettingsFromRail}
                 onCloseSettings={closeSettings}
               />

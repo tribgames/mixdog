@@ -96,6 +96,20 @@ pub struct ModelsDevSource {
     state: Mutex<State>,
     /// The lane a parsed layer is packed on ([`Self::pack_on`]); without one, parsed rows stay as they are.
     pack: std::sync::OnceLock<CpuBulk>,
+    files: Arc<Files>,
+}
+
+/// Whether the source still writes its files ([`ModelsDevSource::close`]); held through each write.
+#[derive(Default)]
+struct Files {
+    closed: Mutex<bool>,
+}
+
+impl Files {
+    fn write<R>(&self, write: impl FnOnce() -> std::io::Result<R>) -> std::io::Result<R> {
+        let closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed { Err(std::io::Error::other("the catalog is closed")) } else { write() }
+    }
 }
 
 pub const LITELLM_URL: &str = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
@@ -121,6 +135,7 @@ impl ModelsDevSource {
             label: "models.dev ",
             state: Mutex::new(State::default()),
             pack: std::sync::OnceLock::new(),
+            files: Arc::default(),
         })
     }
 
@@ -140,7 +155,14 @@ impl ModelsDevSource {
             label: "",
             state: Mutex::new(State::default()),
             pack: std::sync::OnceLock::new(),
+            files: Arc::default(),
         })
+    }
+
+    /// Writes no file from its return on: a fetch or a packing still running ends without one. Blocks until the write under way is
+    /// done.
+    pub(super) fn close(&self) {
+        *self.files.closed.lock().unwrap_or_else(PoisonError::into_inner) = true;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -217,13 +239,13 @@ impl ModelsDevSource {
             let packed = layer.clone();
             let Ok(job) = lane.submit_wait(&cancel, move |_| packed.pack()).await else { return };
             let (Ok(true), Some(source)) = (job.await, source) else { return };
-            let (kind, projection) = (this.kind, this.projection.clone());
+            let (kind, projection, files) = (this.kind, this.projection.clone(), this.files.clone());
             let written = this
                 .io
                 .write_job(move |lane| {
                     let Some(bytes) = Stamp::build(lane).and_then(|build| layer.projection(kind, fetched_at, source, build)) else { return Ok(()) };
                     let opts = mixdog_statefile::Opts { lock: true, fsync: false, ..mixdog_statefile::Opts::default() };
-                    mixdog_statefile::write_file(lane, &projection, &bytes, &opts).map(drop).map_err(std::io::Error::other)
+                    files.write(|| mixdog_statefile::write_file(lane, &projection, &bytes, &opts).map(drop).map_err(std::io::Error::other))
                 })
                 .await;
             if let Err(error) = written {
@@ -333,7 +355,7 @@ impl ModelsDevSource {
     /// The body is stored verbatim: it already parsed. Not flushed: a copy the power took, or left unreadable, is fetched again.
     /// Answers the stamp of the bytes written, the content the projection made of this body names.
     async fn store_best_effort(&self, fetched_at: u64, body: Vec<u8>) -> Option<Stamp> {
-        let path = self.path.clone();
+        let (path, files) = (self.path.clone(), self.files.clone());
         let job = self
             .io
             .write
@@ -342,7 +364,7 @@ impl ModelsDevSource {
                 out.extend_from_slice(&body);
                 out.extend_from_slice(b"}\n");
                 let opts = mixdog_statefile::Opts { lock: true, fsync: false, ..mixdog_statefile::Opts::default() };
-                mixdog_statefile::write_file(lane, &path, &out, &opts).map(|_| Stamp::of_bytes(&out))
+                files.write(|| mixdog_statefile::write_file(lane, &path, &out, &opts).map(|_| Stamp::of_bytes(&out)).map_err(std::io::Error::other))
             })
             .ok()?;
         match job.await {
@@ -543,6 +565,19 @@ mod tests {
         // A forced refresh ignores the window.
         source.load(true).await;
         assert_eq!(fake.calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// A download that lands once the data folder is gone serves its rows and does not make the folder again.
+    #[tokio::test]
+    async fn a_fetch_that_ends_after_the_close_writes_no_file() {
+        let (dir, _fake, source) = fixture(Some(API));
+        source.pack_on(mixdog_rt::testing::tokens().cpu_bulk);
+        source.close();
+        let data = dir.path().to_owned();
+        dir.close().unwrap();
+        assert!(source.load(false).await.is_some_and(|layer| layer.find(&"anthropic".into(), "claude-x").is_some()));
+        source.packed().await;
+        assert!(!data.exists());
     }
 
     #[tokio::test]

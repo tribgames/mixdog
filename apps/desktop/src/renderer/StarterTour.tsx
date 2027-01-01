@@ -1,7 +1,7 @@
 // Spotlight tour for the getting-started guide: dims the app, cuts a hole
 // around one real control at a time and explains it in a card beside it.
 // Also the one-time welcome card that offers the tour after onboarding.
-import { ArrowLeft, ArrowRight, Check, GraduationCap, MousePointerClick, ThumbsUp } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, GraduationCap } from 'lucide-react';
 import type React from 'react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -9,28 +9,9 @@ import { createPortal } from 'react-dom';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
 import { FOCUSABLE_SELECTOR, trapTab } from './settings/dialog-modality';
+import type { StarterStop } from './starter-stops';
+import { openIsWaiting } from './use-deferred-open';
 import './starter-tour.css';
-
-export interface TourStop {
-  /** CSS selector, or selectors in priority order (a precise control first,
-   *  then its container); the first VISIBLE match is spotlighted. */
-  target: string | readonly string[];
-  title: string;
-  body: string;
-  /** A recommendation shown as a highlighted callout under the body. */
-  tip?: string;
-  /** The spotlighted control is live: clicking it performs its real action
-   *  and completes this stop (the tour steps aside for what it opens). */
-  action?: boolean;
-  /** With `action` on a non-final stop: selector of the form the control
-   *  opens. Instead of ending, the tour steps aside while it is open and
-   *  carries on at the next stop once it closes, however it was closed. */
-  resume?: string;
-  /** The control stands outside the view the tour opens (in the composer or
-   *  the session panel), so its absence is known at once: the stop is then
-   *  left out of the tour and of its count. */
-  standing?: boolean;
-}
 
 type Side = 'right' | 'left' | 'below' | 'above' | 'center';
 
@@ -41,12 +22,11 @@ interface Box {
   height: number;
 }
 
-// Rail panels and settings mount lazily; a stop whose target never shows up in
-// this window is dropped from the tour and its count.
+// Rail panels and settings mount lazily: a target gets this long to show up.
 const TARGET_WAIT_MS = 2500;
-const FALLBACK_AFTER_MS = 1200;
+/** What a lit control opens over the app: a dialog, a menu. */
+const OPENED = ['.mx-dialog-card', '.mx-menu'];
 const TARGET_SEPARATOR = '\n';
-const LIVE_CONTROL = 'button, input, select, textarea, a[href], [role="button"], [role="combobox"]';
 const EDGE = 12;
 const GAP = 14;
 const PAD = 6;
@@ -55,7 +35,7 @@ const PAD = 6;
 const LIST_ROW = '.schedules-row';
 const LIST_ROW_PAD_Y = 2;
 
-function findTarget(target: string | readonly string[]): HTMLElement | null {
+export function findTarget(target: string | readonly string[]): HTMLElement | null {
   for (const selector of typeof target === 'string' ? [target] : target) {
     for (const element of document.querySelectorAll<HTMLElement>(selector)) {
       const box = element.getBoundingClientRect();
@@ -121,7 +101,7 @@ function tourView(): { width: number; height: number } {
 
 /** Card beside the hole — right, left, below, above — centred on the
  *  target's middle, with the arrow offset that points back at it. */
-export function tourCardPosition(
+function tourCardPosition(
   target: Box | null,
   card: { width: number; height: number },
   view: { width: number; height: number }
@@ -215,148 +195,111 @@ function litBox(element: HTMLElement, scroller: HTMLElement | null): Box | null 
   };
 }
 
+/** One stop of the tour, over the app or over Settings in their window. Whoever shows it holds the walk. */
 export function StarterTour({
-  stops,
-  onClose,
+  stop,
+  turn,
+  total,
+  onSeen,
+  onNext,
+  onBack,
+  onSkip,
+  onLost,
+  onAbsent,
 }: {
-  stops: readonly TourStop[];
-  /** `finished`: the last stop was completed. `handedOff`: an action stop's
-   *  control was clicked and now owns the screen (a dialog, a form). */
-  onClose(finished: boolean, handedOff: boolean): void;
+  stop: StarterStop;
+  /** Its place in the whole tour, from 1. */
+  turn: number;
+  total: number;
+  onSeen(): void;
+  /** Passed: Next, or what the lit control opened has been closed. */
+  onNext(): void;
+  /** Left out on the first stop. */
+  onBack?(): void;
+  onSkip(): void;
+  /** The control was lit and went out of sight. */
+  onLost?(): void;
+  /** The control did not show up in time, or did not come back. */
+  onAbsent(): void;
 }) {
-  const [index, setIndex] = useState(0);
-  // A resume stop's form is open: the tour is out of the way until it closes.
+  // What the lit control opened owns the screen: the tour is out of the way until it closes.
   const [aside, setAside] = useState(false);
   const [target, setTarget] = useState<Box | null>(null);
   const [ready, setReady] = useState(false);
   const [cardSize, setCardSize] = useState({ width: 320, height: 180 });
   const [, setViewport] = useState(0);
+  const layerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLElement>(null);
-  const targetRef = useRef<HTMLElement | null>(null);
   const titleId = useId();
   const bodyId = useId();
-  const stop = stops[index];
-  const [absent, setAbsent] = useState<readonly number[]>([]);
-  const shown = stops.map((_, at) => at).filter((at) => !absent.includes(at));
-  const turn = shown.indexOf(index);
-  const last = turn === shown.length - 1;
-  const goBy = (step: number) => setIndex(shown[turn + step]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the parent rebuilds the same stops on every render; the screen is read anew at each stop
-  useLayoutEffect(() => {
-    setAbsent((known) =>
-      stops.flatMap(({ standing, target: wanted }, at) => {
-        if (at === index) return [];
-        return (standing ? findTarget(wanted) === null : known.includes(at)) ? [at] : [];
-      })
-    );
-  }, [index]);
-  const onAbsent = useRef<() => void>(() => {});
-  onAbsent.current = () => {
-    if (last) {
-      onClose(turn > 0, false);
-      return;
-    }
-    setAbsent((known) => [...known, index]);
-    goBy(1);
-  };
-  const asideRef = useRef(aside);
-  asideRef.current = aside;
-  const advance = () => (last ? onClose(true, false) : goBy(1));
-  const onResume = useRef<() => void>(() => {});
-  onResume.current = () => {
-    setAside(false);
-    goBy(1);
-  };
-  // The form owns Escape and Tab while the tour stands aside.
-  useModalKeys(cardRef, () => onClose(false, false), !aside);
-
-  // An action stop completes when its live control is clicked. The click
-  // runs its own handler first (capture only observes); the tour then steps
-  // aside so whatever the control opened is usable.
-  const onActionClick = useRef<() => void>(() => {});
-  onActionClick.current = () => (stop.resume && !last ? setAside(true) : onClose(last, true));
-  useEffect(() => {
-    if (!stop.action || aside) return undefined;
-    const onClick = (event: MouseEvent) => {
-      const element = targetRef.current;
-      // Only a real control counts: a click on the lit area's padding or
-      // text is not "doing it".
-      const control = event.target instanceof Element ? event.target.closest(LIVE_CONTROL) : null;
-      if (!element || !control || !element.contains(control)) return;
-      window.setTimeout(() => onActionClick.current(), 0);
-    };
-    document.addEventListener('click', onClick, true);
-    return () => document.removeEventListener('click', onClick, true);
-  }, [stop.action, aside]);
-
-  // Back once the form has come and gone — saved or cancelled alike, since
-  // the next stop works either way. A form that never opened (the click
-  // failed) must not strand the tour off screen either.
-  const resumeSelector = aside ? stop.resume : undefined;
-  useEffect(() => {
-    if (!resumeSelector) return undefined;
-    const startedAt = performance.now();
-    let opened = false;
-    let frame = 0;
-    const watch = () => {
-      const open = document.querySelector(resumeSelector) !== null;
-      opened ||= open;
-      if ((opened && !open) || (!opened && performance.now() - startedAt > TARGET_WAIT_MS)) {
-        onResume.current();
-        return;
-      }
-      frame = window.requestAnimationFrame(watch);
-    };
-    watch();
-    return () => window.cancelAnimationFrame(frame);
-  }, [resumeSelector]);
+  const last = turn === total;
+  const tell = useRef({ onSeen, onNext, onLost, onAbsent });
+  tell.current = { onSeen, onNext, onLost, onAbsent };
+  // The dialog or the menu owns Escape and Tab while the tour stands aside.
+  useModalKeys(cardRef, onSkip, !aside);
 
   // Follow the target every frame: panels slide, lists scroll and dialogs
   // animate in, and the hole must stay glued to the control through all of it.
-  // Keyed by value: the parent rebuilds its stop list on every render.
+  const { action } = stop;
   const targetKey = typeof stop.target === 'string' ? stop.target : stop.target.join(TARGET_SEPARATOR);
   useEffect(() => {
+    setAside(false);
     setTarget(null);
     setReady(false);
-    const startedAt = performance.now();
     const selectors = targetKey.split(TARGET_SEPARATOR);
     let element: HTMLElement | null = null;
     let scroller: HTMLElement | null = null;
+    let missingSince = performance.now();
+    let seen = false;
+    let lit = false;
+    let opened = false;
     let frame = 0;
     const track = () => {
-      // The precise control wins whenever it is on screen; a container
-      // fallback is only taken once the control had its chance to mount
-      // (Settings panels load their rows a beat after the dialog opens).
-      const precise = findTarget(selectors.slice(0, 1));
-      const fallbackAllowed = performance.now() - startedAt > FALLBACK_AFTER_MS;
-      let next = precise;
-      if (!next) {
-        if (element?.isConnected) next = element;
-        else next = fallbackAllowed ? findTarget(selectors) : null;
+      // A menu's choice can open a dialog whose code is still loading.
+      if (findTarget(OPENED) || (opened && openIsWaiting())) {
+        opened = true;
+        setAside(true);
+        frame = window.requestAnimationFrame(track);
+        return;
       }
+      if (opened) {
+        // Saved or cancelled alike: the next stop works either way.
+        if (action && seen) {
+          tell.current.onNext();
+          return;
+        }
+        opened = false;
+        missingSince = performance.now();
+        setAside(false);
+      }
+      const next = findTarget(selectors);
       if (next !== element) {
         element = next;
-        targetRef.current = element;
         scroller = element ? scrollParent(element) : null;
         if (element) revealTarget(element, scroller);
       }
-      const lit = element ? litBox(element, scroller) : null;
-      if (lit) {
-        setTarget((current) => (sameBox(current, lit) ? current : lit));
+      const box = element ? litBox(element, scroller) : null;
+      if (box) {
+        setTarget((current) => (sameBox(current, box) ? current : box));
         setReady(true);
-      } else if (performance.now() - startedAt > TARGET_WAIT_MS) {
-        if (asideRef.current) {
-          frame = window.requestAnimationFrame(track);
-          return;
-        }
-        onAbsent.current();
+        if (!seen) tell.current.onSeen();
+        seen = true;
+        lit = true;
+      } else if (lit) {
+        lit = false;
+        missingSince = performance.now();
+        setTarget(null);
+        setReady(false);
+        tell.current.onLost?.();
+      } else if (performance.now() - missingSince > TARGET_WAIT_MS) {
+        tell.current.onAbsent();
         return;
       }
       frame = window.requestAnimationFrame(track);
     };
     track();
     return () => window.cancelAnimationFrame(frame);
-  }, [targetKey]);
+  }, [targetKey, action]);
 
   useEffect(() => {
     const onResize = () => setViewport((value) => value + 1);
@@ -371,16 +314,25 @@ export function StarterTour({
     setCardSize((current) => (current.width === next.width && current.height === next.height ? current : next));
   });
 
-  // Focus lands on the card once it shows; Back/Next keep focus afterwards.
+  // The app behind takes no keys: the card has the focus whenever it shows, the layer until then. Back/Next keep theirs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new stop is a trigger too.
   useEffect(() => {
-    if (ready) cardRef.current?.focus();
-  }, [ready]);
+    if (aside) return;
+    if (!ready) layerRef.current?.focus();
+    else if (!cardRef.current?.contains(document.activeElement)) cardRef.current?.focus();
+  }, [aside, ready, stop.id]);
 
   if (aside) return null;
   const position = tourCardPosition(target, cardSize, tourView());
-  const live = Boolean(stop.action && target);
+  const live = Boolean(action && target);
   return createPortal(
-    <div className="starter-tour" data-modal-above="" data-ready={ready ? 'true' : undefined}>
+    <div
+      ref={layerRef}
+      className="starter-tour"
+      data-modal-above=""
+      data-ready={ready ? 'true' : undefined}
+      tabIndex={-1}
+    >
       <div className="starter-tour-shield" style={{ clipPath: shieldClip(target, live) }} />
       {target ? (
         <div
@@ -408,34 +360,22 @@ export function StarterTour({
           } as React.CSSProperties
         }
       >
-        {shown.length > 1 && (
-          <span className="starter-tour-count">
-            {turn + 1}/{shown.length}
-          </span>
-        )}
+        <span className="starter-tour-count">
+          {stop.sectionLabel} {turn}/{total}
+        </span>
         <h2 id={titleId}>{stop.title}</h2>
         <p id={bodyId}>{stop.body}</p>
-        {stop.tip && (
-          <p className="starter-tour-tip">
-            <ThumbsUp size={14} aria-hidden="true" /> {stop.tip}
-          </p>
-        )}
-        {live && (
-          <p className="starter-tour-try">
-            <MousePointerClick size={14} aria-hidden="true" /> {t('Try it: click the highlighted control.')}
-          </p>
-        )}
         <footer>
-          <button type="button" className="starter-tour-skip" onClick={() => onClose(false, false)}>
+          <button type="button" className="starter-tour-skip" onClick={onSkip}>
             {t('Skip')}
           </button>
           <div>
-            {turn > 0 && (
-              <button type="button" onClick={() => goBy(-1)}>
+            {onBack && (
+              <button type="button" onClick={onBack}>
                 <ArrowLeft size={14} aria-hidden="true" /> {t('Back')}
               </button>
             )}
-            <button type="button" className={live ? undefined : 'primary'} onClick={advance}>
+            <button type="button" className="primary" onClick={onNext}>
               {last ? (
                 <>
                   <Check size={14} aria-hidden="true" /> {t('Done')}
@@ -456,10 +396,13 @@ export function StarterTour({
 
 export function StarterWelcome({
   steps,
+  stops,
   onStart,
   onLater,
 }: {
   steps: readonly string[];
+  /** How many places the tour points at. */
+  stops: number;
   onStart(): void;
   onLater(): void;
 }) {
@@ -476,8 +419,8 @@ export function StarterWelcome({
         <span className="starter-welcome-icon" aria-hidden="true">
           <GraduationCap size={20} />
         </span>
-        <h2 id={titleId}>{t('Welcome to Mixdog')}</h2>
-        <p>{t('Finish six quick steps to set up Mixdog.')}</p>
+        <h2 id={titleId}>{t('A tour of Mixdog')}</h2>
+        <p>{t('It points out {{count}} places on the real screen.', { count: stops })}</p>
         <ol>
           {steps.map((label) => (
             <li key={label}>{label}</li>
@@ -485,10 +428,10 @@ export function StarterWelcome({
         </ol>
         <footer>
           <button type="button" className="starter-tour-skip" onClick={onLater}>
-            {t('Maybe later')}
+            {t('Later')}
           </button>
           <button type="button" ref={startRef} className="primary" onClick={onStart}>
-            {t('Start the tour')} <ArrowRight size={14} aria-hidden="true" />
+            {t('Start')} <ArrowRight size={14} aria-hidden="true" />
           </button>
         </footer>
       </section>

@@ -100,7 +100,8 @@ impl SetupDesktop for Desktop {
     async fn request(&self, _: &ThreadId, args: &Value) -> Result<DesktopAnswer, PortError> {
         // The window that hosts the desktop settings takes these; every other request is unclaimed.
         if let Some(action) = args["action"].as_str().filter(|action| super::DESKTOP_ROUTED.contains(action)) {
-            return Ok(DesktopAnswer::Done(json!({ "desktopHandled": action, "echo": args })));
+            // `theme` is the one appearance field this window knows.
+            return Ok(DesktopAnswer::Done(json!({ "desktopHandled": action, "echo": args, "theme": "dark" })));
         }
         Ok(DesktopAnswer::Unclaimed("setup: no attached Desktop surface; nothing was changed".into()))
     }
@@ -171,7 +172,7 @@ async fn settings_service(
         let request = json!({ "sessionId": "sess_a", "turnKey": "t1", "provider": "openai", "resetAt": 4_102_444_800_000u64 });
         store.schedule(&request).await.unwrap();
     }
-    let settings = Settings::new(config.clone(), Arc::new(NoEffects), Arc::new(|_| None));
+    let settings = Settings::new(config.clone(), Arc::new(NoEffects), Arc::new(|_| None)).with_data_dir(dir);
     let owner =
         SettingsSetup::new(settings.clone(), Arc::new(UpdateView { settings, config: config.clone() }), QuotaAutoResume::new(config.clone(), store.clone()));
     let service = SetupService::new(config.clone(), modules, Arc::new(Callers(world.clone())), Arc::new(Desktop), Arc::new(Voice(world.clone())))

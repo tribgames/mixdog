@@ -3,6 +3,7 @@ import { OPEN_DOCTOR_EVENT } from '../command-surface-doctor-event';
 import { OPEN_TASK_SESSION_EVENT } from '../agent-task-events';
 import { NEW_TASK_IN_WORKTREE_EVENT } from '../worktree-session-events';
 import { sendTextToComposer } from '../composer-text-inbox';
+import type { SettingsCategory } from '../settings/settings-items';
 import type { SettingsSection as SlashSettingsSection } from '../slash-commands';
 import type { DesktopModelSelection, DesktopSessionSummary } from '../../shared/contract';
 import { SessionSearchHost } from '../SessionSearchDialog';
@@ -54,10 +55,10 @@ export interface AppShellOverlaysProps {
   cancelPendingTabClose: () => void;
 
   settingsOpen: boolean;
-  settingsSection: ComponentProps<typeof SettingsView>['initialSection'];
+  settingsOpening: { section: ComponentProps<typeof SettingsView>['initialSection'] };
   setSettingsOpen: (open: boolean) => void;
   /** Routes a /doctor fix to its settings page, like the typed slash command. */
-  openSettings?: (section?: SlashSettingsSection | null) => void;
+  openSettings?: (section?: SlashSettingsSection | SettingsCategory | null) => void;
 
   commandSurface: string | null;
   commandSurfaceSessionId: string;
@@ -103,7 +104,7 @@ export function AppShellOverlays({
   discardAndClosePendingTab,
   cancelPendingTabClose,
   settingsOpen,
-  settingsSection,
+  settingsOpening,
   setSettingsOpen,
   openSettings,
   commandSurface,
@@ -223,7 +224,8 @@ export function AppShellOverlays({
         {settingsOpen && (
           <SettingsView
             open={settingsOpen}
-            initialSection={settingsSection}
+            initialSection={settingsOpening.section}
+            opening={settingsOpening}
             onCompose={composeFromSettings}
             onClose={closeSettings}
           />

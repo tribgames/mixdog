@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
+use mixdog_statefile::IoLane;
 use mixdog_statefile::LockOpts;
 use serde_json::Value;
 
@@ -141,6 +142,55 @@ impl Guard {
         }
         let guard = self.clone();
         on_lane(lanes.write, move |lane| guard.recover(lane, seen)).await?.map(drop)
+    }
+
+    /// Whether a lost or damaged config of this data dir has a backup to come back from; asked without touching the file.
+    pub(super) async fn has_backup(self: &Arc<Self>, lanes: ConfigLanes) -> Result<bool, ConfigError> {
+        let guard = self.clone();
+        on_lane(lanes.read, move |lane| Ok(guard.backup(lane)?.is_some())).await?
+    }
+
+    /// The newest backup of this data dir's config, where a lost file is one to recover and the backup holds something.
+    fn backup<L: IoLane>(&self, lane: &InLane<L>) -> Result<Option<Doc>, ConfigError> {
+        let dir = self.data_dir();
+        if !self.user_data.is_recovery_expected(lane, dir, true).map_err(user_data_error)? {
+            return Ok(None);
+        }
+        match self.user_data.load_latest_config(lane, dir, true).map_err(user_data_error)? {
+            Some(Value::Object(restored)) => Ok(Some(canonical::canonicalize(restored)).filter(|doc| !doc.is_empty())),
+            _ => Ok(None),
+        }
+    }
+
+    /// A repair the user asked for, unlike `recover`: under the config lock, waited for, and only once a backup is in
+    /// hand. The damaged bytes are kept aside and the backup written in their place. Whether the file is now intact.
+    pub(super) async fn restore_file(self: &Arc<Self>, lanes: ConfigLanes) -> Result<bool, ConfigError> {
+        let guard = self.clone();
+        on_lane(lanes.write, move |lane| {
+            let restore = || -> Result<bool, ConfigError> {
+                let damaged = match classify(mixdog_statefile::read_content(&guard.path)?) {
+                    Seen::Object(_) => return Ok(true),
+                    Seen::Missing => None,
+                    Seen::Malformed(reason) => Some(reason),
+                    // Valid JSON that holds no object was written as it is: it is the user's.
+                    Seen::Null | Seen::NotObject => return Ok(false),
+                };
+                let Some(restored) = guard.backup(lane)? else { return Ok(false) };
+                if let Some(reason) = damaged
+                    && !guard.quarantine(lane, &reason)
+                {
+                    return Ok(false);
+                }
+                guard.write(lane, &restored, "post-restore")?;
+                guard.line("[config] repair: restored mixdog-config.json from latest user-data backup");
+                Ok(true)
+            };
+            match mixdog_statefile::with_lock(lane, &guard.path, &LockOpts::default(), restore) {
+                Ok(done) => done,
+                Err(error) => Err(std::io::Error::other(error.to_string()).into()),
+            }
+        })
+        .await?
     }
 
     /// `ensureUserDataInitialized` (best effort: a failure is never a failed read).

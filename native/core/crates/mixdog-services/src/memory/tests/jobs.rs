@@ -277,6 +277,32 @@ async fn cycle1_commits_a_chunk_and_coalesces_a_concurrent_request() {
     runner.retries().cancel_all();
 }
 
+/// A run that finds nothing due, the rows that failed still in their cooldown, is no success; the repair's run takes them
+/// at once, and only what it organizes ends the row of failures.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "integration: needs Postgres (MIXDOG_PG_RUNTIME)"]
+async fn failed_rows_stay_a_failure_until_a_run_organizes_them() {
+    mixdog_rt::testing::tokens();
+    let pg = TestPg::start().await;
+    let db = memory_db(&pg).await;
+    seed_session(&db, "sess-f", 3, THREE_HOURS).await;
+    let config = Arc::new(Config { section: Mutex::new(json!({})), enabled: AtomicBool::new(true) });
+    let llm = scripted(&[], None);
+    let clock = Arc::new(std::sync::atomic::AtomicI64::new(now_ms()));
+    let scheduler = scheduler(&pg, &db, llm.clone(), Arc::default(), config, &clock, Arc::new(ManualTimer::default()));
+    let run = json!({"min_batch": 1});
+    let failed = scheduler.await_cycle1_run(run.clone(), Cycle1Options::default()).await.unwrap();
+    assert_eq!((failed.chunks, failed.skipped), (0, 1), "{failed:?}");
+    let idle = scheduler.await_cycle1_run(run.clone(), Cycle1Options::default()).await.unwrap();
+    assert_eq!((idle.chunks, idle.skipped), (0, 0), "the failed rows are in their cooldown: {idle:?}");
+    assert_eq!(scheduler.ledger().health().consecutive_failures, 1, "a run that did nothing is no success");
+    llm.replies.lock().unwrap().push_back("Topic|task\nShort summary".to_owned());
+    let repaired = scheduler.retry_failed_run(run).await.unwrap();
+    assert_eq!((repaired.chunks, repaired.processed), (1, 3), "{repaired:?}");
+    assert_eq!(scheduler.ledger().health().consecutive_failures, 0);
+    scheduler.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "integration: needs Postgres (MIXDOG_PG_RUNTIME)"]
 async fn a_scheduled_slot_is_claimed_once_and_counted_as_a_request() {

@@ -1,6 +1,5 @@
 import type { DesktopApi, DesktopCapability, SessionSnapshot } from '../shared/contract';
-import type { CommandSurface as CommandSurfaceName } from './slash-commands';
-import { commandSurfaceCacheKey } from './command-surface-state';
+import { commandSurfaceCacheKey, type FramedSurface } from './command-surface-state';
 import { readGlobalCapabilities } from './global-capability-reads';
 import { registerIdleReclaim } from './idle-reclaim';
 import { record } from './record-utils';
@@ -12,11 +11,10 @@ export type SurfaceApi = Pick<DesktopApi, 'invokeCapability'> &
     Pick<DesktopApi, 'getSnapshot' | 'subscribeState' | 'subscribeSessionState' | 'readCapabilities' | 'sections'>
   >;
 
-export const LOADERS: Record<CommandSurfaceName, DesktopCapability[]> = {
+export const LOADERS: Record<FramedSurface, DesktopCapability[]> = {
   // The footer's session spend reads the usage ledger beside the gauge.
   context: ['contextStatus', 'getSessionUsage'],
   stats: ['getUsageStats'],
-  doctor: ['runDoctor'],
   // /inherit decides on the same reading the context gauge uses: a transcript
   // that no longer fits cannot be carried into a fresh session as it is.
   inherit: ['contextStatus'],
@@ -65,10 +63,6 @@ function statsCache(api: SurfaceApi): StatsCache {
     statsDataCache.set(api, cache);
   }
   return cache;
-}
-
-export function isSurfaceCacheable(surface: CommandSurfaceName): boolean {
-  return surface !== 'doctor';
 }
 
 export function readSurfaceDataCache(key: string): Record<string, unknown> | undefined {

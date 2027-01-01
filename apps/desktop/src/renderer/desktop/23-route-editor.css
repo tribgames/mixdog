@@ -982,166 +982,48 @@ html[data-mixdog-mobile-tabs] .command-surface-facts dd.command-surface-facts-co
   line-height: var(--mx-line-meta);
 }
 /* The decision is its own band on the card's hairline. */
-:is(.inherit-surface, .doctor-surface) > footer {
+.inherit-surface > footer {
   padding: 12px 16px;
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
 }
-/* /doctor wears the same ONE frame: verdict band, one row per check with its
-   fix, and the re-run action on the card's own footer hairline. The old
-   surface dumped the text report into a <pre> inside a boxed group. */
-.command-surface[data-surface="doctor"] {
-  width: min(560px, calc(100vw - 32px));
-  height: auto;
-  max-height: min(
-    720px,
-    calc(var(--vvh, 100vh) - var(--settings-layer-safe-top, 16px) - var(--settings-layer-safe-bottom, 16px))
-  );
-  border: var(--mx-popup-border);
-  border-radius: var(--mx-popup-radius-card);
-  background: var(--mx-popup-bg);
-  box-shadow: var(--mx-popup-shadow);
+/* /doctor (command-surface-doctor.tsx) is the app's small dialog. Its rows leave room for a button and a reason from the
+   start: a repair that fails moves nothing. */
+.mx-dialog-card[data-surface="doctor"] .mx-row:not(#_):not(.is-sm) {
+  padding-block: var(--mx-space-1);
 }
-.command-surface[data-surface="doctor"] .mixdog-settings__panel {
-  max-height: 100%;
-  background: transparent;
+.mx-dialog-card[data-surface="doctor"] .mixdog-settings__row-title:lang(ko) {
+  word-break: keep-all;
 }
-.command-surface[data-surface="doctor"] .mixdog-settings__header {
-  padding: 0 12px 0 20px;
-  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
-  background: transparent;
+.doctor-sign.is-warn {
+  color: var(--mx-warning);
 }
-.command-surface[data-surface="doctor"] .mixdog-settings__body {
-  flex: 0 1 auto;
-  gap: 0;
-  padding: 0;
-  overflow-y: auto;
-  scrollbar-gutter: auto;
+.doctor-sign.is-update {
+  color: var(--mx-accent);
 }
-.doctor-surface {
-  min-width: 0;
-  display: grid;
-}
-.doctor-surface [data-level="ok"] > svg,
-.doctor-surface-counts > [data-level="ok"] {
+.doctor-sign.is-done {
   color: var(--mx-success);
+  animation: mx-scrim-in var(--mx-motion-chrome);
 }
-.doctor-surface [data-level="warn"] > svg,
-.doctor-surface-counts > [data-level="warn"] {
-  color: var(--mx-warning);
-}
-.doctor-surface [data-level="fail"] > svg,
-.doctor-surface-counts > [data-level="fail"] {
-  color: var(--mx-danger);
-}
-.doctor-surface [data-level="absent"] > svg,
-.doctor-surface-counts > [data-level="absent"] {
-  color: var(--mx-warning);
-}
-.doctor-surface [data-level="notChecked"] > svg,
-.doctor-surface [data-level="notApplicable"] > svg,
-.doctor-surface-counts > [data-level="notChecked"],
-.doctor-surface-counts > [data-level="notApplicable"] {
-  color: var(--mx-text-muted);
-}
-.doctor-surface-note {
+.doctor-parts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--mx-space-2) var(--mx-space-3);
+  margin: 0;
+  padding: var(--mx-space-3) 0;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
-}
-.doctor-surface-summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 16px 20px;
-  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.doctor-surface-summary > svg {
-  flex: 0 0 auto;
-}
-.doctor-surface-summary strong {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-}
-.doctor-surface-counts {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  font-size: var(--mx-font-minor);
-  font-variant-numeric: tabular-nums;
-}
-.doctor-surface-counts > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.doctor-surface-list {
-  display: grid;
-  gap: 2px;
-  margin: 0;
-  padding: 8px;
   list-style: none;
-}
-.doctor-check {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) auto;
-  align-items: start;
-  gap: 10px;
-  padding: 8px 12px;
-  border-radius: var(--mx-radius-md);
-}
-.doctor-check[data-level="warn"],
-.doctor-check[data-level="absent"] {
-  background: color-mix(in srgb, var(--mx-warning-bg) 55%, transparent);
-}
-.doctor-check[data-level="fail"] {
-  background: color-mix(in srgb, var(--mx-danger-bg) 55%, transparent);
-}
-.doctor-check > svg {
-  margin-top: 2px;
-}
-.doctor-check-text {
-  min-width: 0;
-  display: grid;
-  gap: 2px;
-}
-.doctor-check-label {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-  font-weight: var(--mx-weight-semibold);
-}
-.doctor-check-detail,
-.doctor-check-hint,
-.doctor-check-evidence {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-  line-height: var(--mx-line-minor);
   overflow-wrap: anywhere;
 }
-.doctor-check-hint {
-  color: var(--mx-text);
+.doctor-parts > li {
+  display: flex;
+  align-items: center;
+  gap: var(--mx-space-2);
 }
-.doctor-check-hint::before {
-  content: "→ ";
-}
-.doctor-check-fix {
-  align-self: center;
-  min-height: 26px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: none;
-  font-size: var(--mx-font-minor);
-  cursor: pointer;
-}
-.doctor-check-fix:hover {
-  background: var(--mx-hover);
+.doctor-parts svg {
+  flex: none;
+  color: var(--mx-success);
 }
 .command-surface .settings-group-body {
   min-width: 0;

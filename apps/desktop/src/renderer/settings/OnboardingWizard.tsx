@@ -2,22 +2,20 @@ import { ExternalLink, GitBranch, Github, Star, UserRound, X } from 'lucide-reac
 import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import type { DesktopApi, DesktopCapability, DesktopGithubCliLoginFlow } from '../../shared/contract';
+import type { DesktopApi, DesktopGithubCliLoginFlow } from '../../shared/contract';
 import { t } from '../i18n';
 import { scrimDismiss } from '../scrim-dismiss';
 import { useRemoteHostOpenAccess } from '../remote-host-access';
 import { capabilityBlockedRemotely, manageOnHostNote } from './remote-capability-guard';
 import { ErrorNotice, screenNoticeProps } from '../ErrorNotice';
 import { PaneSurfaceGate } from '../PaneSurfaceGate';
-import { providerDisplayName } from '../provider-display';
 import { rows } from '../record-utils';
 import { acquireTitleBarDim } from '../titlebar-dim';
 import { AppearanceChoice } from './appearance-choice';
 import { SettingsConfirmDialog } from './capability-controls';
 import type { RecordValue } from './capability-data';
-import { ClientManagedProviders } from './client-managed-providers';
-import { OAuthControl } from './CapabilitySettings';
 import { OnboardingFooter, OnboardingProgress } from './onboarding-wizard-chrome';
+import { ProviderStep } from './onboarding-provider-step';
 import { useOnboardingModality, useOnboardingRun, useOnboardingSetup } from './onboarding-wizard-state';
 import { readDesktopStatus } from './desktop-status-cache';
 import { installGitCli, patchCachedGitPanelInfo, preloadGitPanelInfo } from './git-panel-info';
@@ -27,20 +25,14 @@ import { useGithubCliStatus, useGithubLoginPolling } from './github-login-pollin
 import { probeGithubStarred, readGithubStarred, rememberGithubStarred } from './github-star-storage';
 import '../desktop/21-onboarding.css';
 import { errorMessage } from '../editor-pane-session-errors';
-import { openExternalOn, openExternalUrl } from './desktop-bridge';
+import { openExternalOn } from './desktop-bridge';
 import { Chip } from '../ui/chip';
-import { PasswordField, TextField } from '../ui/fields';
+import { TextField } from '../ui/fields';
 import { Row } from '../ui/group';
 import { Button, IconButton } from '../ui/primitives';
 import { Select } from '../ui/select';
 
-type RunCapability = <T = unknown>(
-  capability: DesktopCapability,
-  args?: unknown[],
-  key?: string,
-  refresh?: boolean,
-  silent?: boolean
-) => Promise<T | undefined>;
+type RunCapability = ReturnType<typeof useOnboardingRun>['run'];
 const MIXDOG_REPO_URL = 'https://github.com/tribgames/mixdog';
 const CLI_DOWNLOAD_URL = 'https://cli.github.com';
 // Resume marker: reopening the wizard continues from the last step reached.
@@ -63,7 +55,7 @@ const STEPS = [
     id: 'providers',
     label: () => t('Providers'),
     title: () => t('Connect your providers'),
-    subtitle: () => t('Sign in with API keys or OAuth. Local models are set up through chat.'),
+    subtitle: () => t('Sign in with a subscription you already have.'),
   },
   {
     id: 'git',
@@ -90,12 +82,6 @@ function savedStep(): number {
 
 function title(value: RecordValue): string {
   return t(String(value.label || value.name || value.display || value.id || 'Unknown'));
-}
-
-function providerTitle(value: RecordValue): string {
-  if (value.name || value.label) return String(value.name || value.label);
-  const id = String(value.id || value.provider || value.name || '');
-  return providerDisplayName(id);
 }
 
 export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): void }) {
@@ -184,8 +170,7 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
     }
   };
 
-  // Every step saves as it changes (models stay untouched: the first turn picks
-  // a connected provider's model), so Start and Skip both only mark it done.
+  // Every step saves as it changes, so Start and Skip both only mark it done.
   const finish = async (withStar = false) => {
     if (installingGit || finishingRef.current || capabilityPendingRef.current || (withStar && loading)) return;
     finishingRef.current = true;
@@ -288,7 +273,7 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
             />
           </div>
         </header>
-        <div className="onboarding-body">
+        <div className="onboarding-body" data-step={meta.id}>
           <PaneSurfaceGate ready={!loading} label={t('Loading your configuration…')}>
             <div className="onboarding-ready-content">
               <div className="onboarding-step-view" key={meta.id}>
@@ -316,6 +301,7 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
                     run={run}
                     onSaveApiKey={(event, provider) => void saveApiKey(event, provider)}
                     onReload={() => void load(true)}
+                    onError={setError}
                   />
                 )}
                 {meta.id === 'git' && !gitReady && (
@@ -361,138 +347,6 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
       </section>
     </div>,
     document.body
-  );
-}
-
-function ProviderStep({
-  api,
-  setup,
-  pending,
-  run,
-  onSaveApiKey,
-  onReload,
-}: {
-  api: DesktopApi;
-  setup: RecordValue;
-  pending: string;
-  run: RunCapability;
-  onSaveApiKey(event: FormEvent<HTMLFormElement>, provider: string): void;
-  onReload(): void;
-}) {
-  if (setup.managedByClient === true) return <ClientManagedProviders setup={setup} />;
-  const apiProviders = rows(setup.api).filter((provider) => provider.id !== 'vertex-ai');
-  const oauthProviders = rows(setup.oauth);
-  // Credentials still loading: the snapshot cannot say which provider is connected.
-  const checking = setup.pendingSecrets === true;
-  const forget = (provider: RecordValue) => {
-    void run('forgetProviderAuth', [provider.id], `forget-${provider.id}`).then((result) => {
-      if (result !== undefined) onReload();
-    });
-  };
-  return (
-    <>
-      {oauthProviders.length > 0 && (
-        <div className="onboarding-model-section">
-          <h3>{t('OAuth')}</h3>
-          <div className="onboarding-provider-list">
-            {/* One status slot for every provider kind: the state reads under the
-          name, never above the row's actions.
-          The token file/store location is plumbing, not setup guidance. */}
-            {oauthProviders.map((provider) => {
-              const connected =
-                !checking &&
-                (provider.usable === true ||
-                  (provider.usable == null && Boolean(provider.authenticated) && !provider.reauthRequired));
-              return (
-                <div className="onboarding-provider-row" key={String(provider.id)}>
-                  <div>
-                    <b>{providerTitle(provider)}</b>
-                    <small className={`onboarding-provider-state${connected ? ' connected' : ''}`}>
-                      {checking ? t('Checking…') : t(providerStatusText(provider))}
-                    </small>
-                  </div>
-                  {/* A working login needs no Connect; Forget stays for switching. */}
-                  {!connected && !checking && (
-                    <span className="onboarding-provider-action">
-                      <OAuthControl
-                        api={api}
-                        provider={{ ...provider, label: providerTitle(provider) }}
-                        disabled={Boolean(pending)}
-                        run={run}
-                        onComplete={onReload}
-                      />
-                    </span>
-                  )}
-                  {!checking && Boolean(provider.authenticated || provider.reauthRequired) && (
-                    <Button variant="quiet-danger" disabled={Boolean(pending)} onClick={() => forget(provider)}>
-                      {t('Forget')}
-                    </Button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-      {apiProviders.length > 0 && (
-        <div className="onboarding-model-section">
-          <h3>{t('API keys')}</h3>
-          <div className="onboarding-provider-list">
-            {apiProviders.map((provider) =>
-              checking ? (
-                <div className="onboarding-provider-row" key={String(provider.id)}>
-                  <div>
-                    <b>{providerTitle(provider)}</b>
-                    <small className="onboarding-provider-state">{t('Checking…')}</small>
-                  </div>
-                </div>
-              ) : (
-                <form key={String(provider.id)} onSubmit={(event) => onSaveApiKey(event, String(provider.id))}>
-                  <div>
-                    <b>{providerTitle(provider)}</b>
-                    <small className={`onboarding-provider-state${provider.authenticated ? ' connected' : ''}`}>
-                      {provider.authenticated
-                        ? t('Connected')
-                        : String(provider.detail || provider.status || '') || t('API key required')}
-                    </small>
-                  </div>
-                  {!provider.authenticated && typeof provider.url === 'string' && /^https:\/\//.test(provider.url) && (
-                    <Button
-                      variant="quiet"
-                      disabled={Boolean(pending)}
-                      onClick={() => openExternalUrl(String(provider.url))}
-                    >
-                      {t('Get API key ↗')}
-                    </Button>
-                  )}
-                  <PasswordField
-                    name="secret"
-                    label={t('{{value0}} API key', { value0: providerTitle(provider) })}
-                    disabled={Boolean(pending)}
-                    placeholder={provider.authenticated ? t('Replace API key') : t('API key')}
-                    required
-                  />
-                  <Button type="submit" disabled={Boolean(pending)}>
-                    {provider.authenticated ? t('Replace') : t('Connect')}
-                  </Button>
-                  {Boolean(provider.stored || (!provider.env && provider.authenticated)) && (
-                    <Button variant="quiet-danger" disabled={Boolean(pending)} onClick={() => forget(provider)}>
-                      {t('Forget')}
-                    </Button>
-                  )}
-                </form>
-              )
-            )}
-          </div>
-        </div>
-      )}
-      <div className="onboarding-model-section">
-        <h3>{t('Local models')}</h3>
-        <p className="onboarding-note">
-          {t('To add a model, ask in chat. The local-provider skill checks your PC and guides installation.')}
-        </p>
-      </div>
-    </>
   );
 }
 
@@ -656,7 +510,7 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
   const connectHint =
     !status?.installed && !loading
       ? t('Installs the GitHub CLI and signs you in — one click, no terminal needed.')
-      : t('Sign in opens github.com with a one-time code — your commits are linked automatically.');
+      : t('Sign in to save your work history on GitHub.');
   // In-card actions stay plated, not primary: the footer's Next is the one
   // primary action on every step.
   return (
@@ -672,8 +526,6 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
         <div className="onboarding-card-heading">
           <b className="onboarding-card-title">{authenticated && login ? login : t('Connect GitHub')}</b>
           <Chip tone={pill.tone}>{pill.text}</Chip>
-          {Boolean(status?.version) && <Chip>gh {status?.version}</Chip>}
-          {authenticated && Boolean(account?.email) && <span className="onboarding-card-meta">{account?.email}</span>}
         </div>
       </div>
       {/* A failed automatic identity shows its error instead of "ready". */}
@@ -685,11 +537,6 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
             {authenticated ? t('Commits and pull requests are ready to go.') : connectHint}
           </p>
         )
-      )}
-      {authenticated && (
-        <div className="onboarding-card-actions">
-          <small>{t('Manage in Extensions → Git & GitHub.')}</small>
-        </div>
       )}
       {!authenticated && (
         <div className="onboarding-card-actions">
@@ -721,7 +568,6 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
           )}
           {status?.installed && !status.authenticated && !flowLive && (
             <Button
-              icon={<Github size={14} aria-hidden="true" />}
               disabled={busyAny}
               onClick={() =>
                 act('connect', () =>
@@ -765,13 +611,6 @@ function GitStep({ api, gitReady }: { api: DesktopApi; gitReady: boolean }) {
   );
 }
 
-// The runtime's raw status words (Set / Not Set / Signed In / Reauth Required
-// …) have no catalog entries; onboarding shows the three translated states.
-function providerStatusText(provider: { reauthRequired?: unknown; authenticated?: unknown }): string {
-  if (provider.reauthRequired) return 'Reauth required';
-  return provider.authenticated ? 'Connected' : 'Not connected';
-}
-
 function githubPill(
   loading: boolean,
   installed: boolean,
@@ -779,7 +618,7 @@ function githubPill(
 ): { tone?: 'ok' | 'warn'; text: string } {
   if (loading) return { text: t('Checking…') };
   if (!installed) return { tone: 'warn', text: t('CLI not installed') };
-  return authenticated ? { tone: 'ok', text: t('Connected') } : { tone: 'warn', text: t('Not connected') };
+  return authenticated ? { tone: 'ok', text: t('Connected') } : { text: t('Not connected') };
 }
 
 function CompleteStep({ title: heading, note, starred }: { title: string; note: string; starred: boolean }) {

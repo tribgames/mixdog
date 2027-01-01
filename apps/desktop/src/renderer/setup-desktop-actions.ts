@@ -1,5 +1,7 @@
 import type { DesktopApi, DesktopSettingKey, DesktopCapability, DesktopRemoteAccessInfo } from '../shared/contract';
 import {
+  BOT_HANDOFF_LIMIT_MAX,
+  BOT_HANDOFF_LIMIT_MIN,
   NOTIFICATION_VOLUME_MAX,
   SESSION_AUTO_ARCHIVE_DAY_CHOICES,
   SESSION_AUTO_DELETE_DAY_CHOICES,
@@ -7,6 +9,7 @@ import {
   isSessionRetentionSettingKey,
 } from '../shared/contract-settings';
 import { normalizeActivityRailPins } from '../shared/activity-rail-pins';
+import { isBotHandoffLimit } from '../shared/desktop-settings';
 import { DESKTOP_PET_SCALES, type DesktopPetConfig, type DesktopPetOption } from '../shared/desktop-pet';
 
 const SESSION_RETENTION_DAY_CHOICES = {
@@ -204,6 +207,7 @@ const BOOLEAN_DESKTOP_SETTINGS = [
   'browserHidDevices',
   'saveChatLogins',
   'autoCleanupFinished',
+  'botIdlePrecompute',
 ];
 
 /** Rejects the whole request before any setting is written. */
@@ -224,6 +228,13 @@ async function assertDesktopSettingsInput(api: DesktopApi, input: Values): Promi
       if (!api.setNotificationVolume || !globalThis.navigator?.userAgent?.includes('Windows')) {
         throw new Error('notificationVolume is only available on Windows Desktop');
       }
+      continue;
+    }
+    if (key === 'botHandoffLimit') {
+      if (!isBotHandoffLimit(value)) {
+        throw new Error(`botHandoffLimit must be an integer from ${BOT_HANDOFF_LIMIT_MIN} to ${BOT_HANDOFF_LIMIT_MAX}`);
+      }
+      hostMethod(api, 'setBotHandoffLimit');
       continue;
     }
     if (isSessionRetentionSettingKey(key)) {
@@ -273,7 +284,9 @@ async function setDesktopSettingsAction({ args, api, mutate, saved }: SetupActio
         ? await mutate(() => hostMethod(api, 'setSessionRetention')(key, value as number))
         : key === 'notificationVolume'
           ? await mutate(() => hostMethod(api, 'setNotificationVolume')(value as number))
-          : await mutate(() => api.updateSetting(key as DesktopSettingKey, value as boolean));
+          : key === 'botHandoffLimit'
+            ? await mutate(() => hostMethod(api, 'setBotHandoffLimit')(value as number))
+            : await mutate(() => api.updateSetting(key as DesktopSettingKey, value as boolean));
       if ((result as unknown as Values)[key] !== value) throw new Error('Persisted value differs');
       applied.push(key);
     } catch (error) {

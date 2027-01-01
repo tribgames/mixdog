@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DesktopCapability, DesktopCapabilityRequest, DesktopCapabilityResult } from '../shared/contract';
 import { readGlobalCapabilities } from './global-capability-reads';
-import type { CommandSurface as CommandSurfaceName } from './slash-commands';
-import { commandSurfaceCacheKey, commandSurfaceSessionId } from './command-surface-state';
+import { commandSurfaceCacheKey, commandSurfaceSessionId, type FramedSurface } from './command-surface-state';
 import { record } from './record-utils';
 import {
   beginSurfaceCacheRead,
   getStatsDataCache,
-  isSurfaceCacheable,
   LOADERS,
   readSurfaceDataCache,
   refreshStatsDataCache,
@@ -17,16 +15,15 @@ import {
 } from './command-surface-cache';
 
 function cachedSurfaceData(
-  surface: CommandSurfaceName,
+  surface: FramedSurface,
   api: SurfaceApi,
-  cacheable: boolean,
   cacheKey: string
 ): Record<string, unknown> | undefined {
   // Usage is re-read only while the dialog is open, so a turn since the last
   // read leaves the figures stale. Opening still paints them at once — a
   // moment-old number beats a placeholder — and the opening read replaces them.
   if (surface === 'stats') return getStatsDataCache(api, true);
-  return cacheable ? readSurfaceDataCache(cacheKey) : undefined;
+  return readSurfaceDataCache(cacheKey);
 }
 
 async function readSurfaceCapability(
@@ -65,7 +62,7 @@ function addToCachedReading(cacheKey: string, shown: Record<string, unknown>, la
 }
 
 interface UseCommandSurfaceLifecycleOptions {
-  surface: CommandSurfaceName;
+  surface: FramedSurface;
   open?: boolean;
   api: SurfaceApi;
   snapshot?: unknown;
@@ -79,12 +76,8 @@ interface UseCommandSurfaceLifecycleResult {
   data: Record<string, unknown>;
   loading: boolean;
   refreshing: boolean;
-  pending: string;
   error: string;
   sessionId: string;
-  cacheKey: string;
-  load: () => Promise<void>;
-  run: (capability: DesktopCapability, args?: unknown[]) => Promise<unknown>;
   requestCapability: (capability: DesktopCapability, args?: unknown[]) => Promise<unknown>;
 }
 
@@ -97,19 +90,17 @@ export function useCommandSurfaceLifecycle({
   deferLoad = false,
 }: UseCommandSurfaceLifecycleOptions): UseCommandSurfaceLifecycleResult {
   const loadSequence = useRef(0);
-  const loadingSurface = useRef<CommandSurfaceName | null>(null);
+  const loadingSurface = useRef<FramedSurface | null>(null);
   const sessionId = commandSurfaceSessionId(surface, explicitSessionId, snapshot);
   // Instant repaint on reopen: context payloads cache per session exactly like /usage, so the
   // dialog opens full-size with the last data while a silent refresh runs.
   const cacheKey = commandSurfaceCacheKey(surface, sessionId);
   // The desktop keeps statistics warm while this surface is closed. Scope the
   // snapshot to its API owner so another host cannot inherit its figures.
-  const cacheable = isSurfaceCacheable(surface);
-  const cachedSurface = cachedSurfaceData(surface, api, cacheable, cacheKey);
+  const cachedSurface = cachedSurfaceData(surface, api, cacheKey);
   const [data, setData] = useState<Record<string, unknown>>(() => cachedSurface ?? {});
   const [loading, setLoading] = useState(() => !cachedSurface);
   const [refreshing, setRefreshing] = useState(false);
-  const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [displayOwner, setDisplayOwner] = useState({ api, surface, open });
   if (displayOwner.api !== api || displayOwner.surface !== surface || displayOwner.open !== open) {
@@ -137,8 +128,8 @@ export function useCommandSurfaceLifecycle({
     if (loadingSurface.current === surface) return;
     const request = ++loadSequence.current;
     loadingSurface.current = surface;
-    const cached = cachedSurfaceData(surface, api, cacheable, cacheKey);
-    const cacheRead = cacheable && surface !== 'stats' ? beginSurfaceCacheRead(cacheKey) : null;
+    const cached = cachedSurfaceData(surface, api, cacheKey);
+    const cacheRead = surface === 'stats' ? null : beginSurfaceCacheRead(cacheKey);
     if (cached) setData(cached);
     setLoading(!cached);
     setRefreshing(true);
@@ -211,7 +202,7 @@ export function useCommandSurfaceLifecycle({
         if (loadingSurface.current === surface) loadingSurface.current = null;
       }
     }
-  }, [api, cacheKey, cacheable, capabilityRequest, surface]);
+  }, [api, cacheKey, capabilityRequest, surface]);
 
   useEffect(() => {
     if (surface !== 'stats' || !open) return undefined;
@@ -240,25 +231,6 @@ export function useCommandSurfaceLifecycle({
   // the list under the reader and cut off the entry preview mid-read. Closing and reopening takes a new reading;
   // `load` itself fills in, once, the counts the core still had to make for this one.
 
-  const run = useCallback(
-    async (capability: DesktopCapability, args: unknown[] = []) => {
-      if (pending) return undefined;
-      setPending(capability);
-      setError('');
-      try {
-        const result = await api.invokeCapability(capabilityRequest(capability, args));
-        await load();
-        return result.value;
-      } catch (reason) {
-        setError(reason instanceof Error ? reason.message : String(reason));
-        return undefined;
-      } finally {
-        setPending('');
-      }
-    },
-    [api, capabilityRequest, load, pending]
-  );
-
   const requestCapability = useCallback(
     async (capability: DesktopCapability, args: unknown[] = []) => {
       const result = await readSurfaceCapability(api, capabilityRequest(capability, args));
@@ -271,12 +243,8 @@ export function useCommandSurfaceLifecycle({
     data,
     loading,
     refreshing,
-    pending,
     error,
     sessionId,
-    cacheKey,
-    load,
-    run,
     requestCapability,
   };
 }

@@ -789,7 +789,11 @@ impl Maintenance {
         let deadline = to_number(args.get("_callerDeadlineMs").unwrap_or(&Value::Null));
         let options = Cycle1Options { caller_deadline_ms: (deadline.is_finite() && deadline > 0.0).then_some(deadline), ..Cycle1Options::default() };
         checkpoint(cancel)?;
-        let result = unless_cancelled(cancel, async { scheduler.await_cycle1_run(cycle1, options).await.map_err(plain) }).await?;
+        let repair = args.get("retry_failed") == Some(&Value::Bool(true));
+        let result = unless_cancelled(cancel, async {
+            if repair { scheduler.retry_failed_run(cycle1).await.map_err(plain) } else { scheduler.await_cycle1_run(cycle1, options).await.map_err(plain) }
+        })
+        .await?;
         checkpoint(cancel)?;
         Ok(ToolReply::ok(cycle1_summary(&result)))
     }

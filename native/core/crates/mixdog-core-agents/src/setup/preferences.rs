@@ -31,11 +31,10 @@ const SCOPES: [&str; 3] = ["all", "bots", "off"];
 const EVENTS: [&str; 4] = ["finished", "question", "approval", "error"];
 const QUIET_DAYS: [&str; 3] = ["every", "weekdays", "weekends"];
 /// The fields a notification write may name; the rest of a device's record stays the person's.
-const SETTABLE: [&str; 3] = ["scope", "events", "quietHours"];
+const SETTABLE: [&str; 6] = ["scope", "events", "quietHours", "automaticRuns", "taskbarFlash", "holdWhileDesktopActive"];
 
 const DEVICE_HANDOFF: &str = "Pairing a device is done in Settings → Connection; letting a device show notifications (its permission and push \
      subscription) is done on that device in Settings → Notifications.";
-const UI_ONLY_FIELDS: &str = "schedule and webhook results, taskbar flash and skip-if-seen are set in Settings → Notifications";
 
 /// The live side of Settings → Notifications.
 #[async_trait]
@@ -102,9 +101,9 @@ fn object_patch<'a>(value: &'a Value, field: &str, accepts: &str) -> Result<&'a 
     value.as_object().filter(|fields| !fields.is_empty()).ok_or_else(|| invalid(field, format!("{field} must be an object with at least one of {accepts}")))
 }
 
-/// The patch of `notifications`: only the settable fields, each within the values the Settings page offers.
-fn notification_patch(args: &Value) -> Result<&Map<String, Value>, PortError> {
-    let patch = object_patch(args.get("notifications").unwrap_or(&Value::Null), "notifications", "scope, events, quietHours")?;
+/// The patch of `notifications`: only the settable fields, each within the values the Settings page offers that device.
+fn notification_patch<'a>(args: &'a Value, id: &str) -> Result<&'a Map<String, Value>, PortError> {
+    let patch = object_patch(args.get("notifications").unwrap_or(&Value::Null), "notifications", &SETTABLE.join(", "))?;
     for (key, value) in patch {
         match key.as_str() {
             "scope" => {
@@ -135,11 +134,19 @@ fn notification_patch(args: &Value) -> Result<&Map<String, Value>, PortError> {
                     }
                 }
             }
+            "taskbarFlash" if id != PC_DEVICE => {
+                return Err(invalid("notifications.taskbarFlash", "notifications.taskbarFlash is this PC's setting (name \"pc\")"));
+            }
+            "holdWhileDesktopActive" if id == PC_DEVICE => {
+                return Err(invalid("notifications.holdWhileDesktopActive", "notifications.holdWhileDesktopActive is a paired device's setting"));
+            }
+            "automaticRuns" | "taskbarFlash" | "holdWhileDesktopActive" => {
+                if !value.is_boolean() {
+                    return Err(invalid("notifications", format!("notifications.{key} must be true or false")));
+                }
+            }
             other => {
-                return Err(invalid(
-                    "notifications",
-                    format!("notifications.{other} cannot be set by setup: only scope, events and quietHours; {UI_ONLY_FIELDS}"),
-                ));
+                return Err(invalid("notifications", format!("notifications.{other} cannot be set by setup: only {}", SETTABLE.join(", "))));
             }
         }
     }
@@ -197,7 +204,7 @@ impl PreferenceSetup {
         if id.is_empty() {
             return Err(invalid("name", "name is the device id: \"pc\" for this PC, or a paired device id from status notifications"));
         }
-        let patch = notification_patch(args)?;
+        let patch = notification_patch(args, &id)?;
         let devices = self.devices().await?;
         let roster = self.devices.clone();
         let written = self
@@ -257,6 +264,6 @@ impl StatusReader for PreferenceSetup {
                 row
             })
             .collect();
-        Ok(json!({ "supported": supported, "devices": rows, "handoff": format!("{DEVICE_HANDOFF} Also UI-only: {UI_ONLY_FIELDS}.") }))
+        Ok(json!({ "supported": supported, "devices": rows, "handoff": DEVICE_HANDOFF }))
     }
 }

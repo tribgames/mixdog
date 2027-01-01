@@ -21,6 +21,7 @@ for (const name of [
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+window.Element.prototype.scrollIntoView = () => {};
 const { createRoot } = await import('react-dom/client');
 const { OnboardingWizard } = await import('./OnboardingWizard.tsx');
 const { readGithubStarred, rememberGithubStarred } = await import('./github-star-storage.ts');
@@ -278,6 +279,42 @@ test('a provisional setup is never shown as connected and is followed through sa
   assert.ok(button('Connect'));
   await act(async () => t.mock.timers.tick(10_000));
   assert.equal(reads, answers.length, 'an authoritative setup is not read again');
+});
+
+test("a pick in the wizard replaces the Lead's model that the row shows", async (t) => {
+  const model = (name) => ({ provider: 'openai-oauth', model: name, display: name, effortOptions: [] });
+  let lead = { provider: 'openai-oauth', model: 'lead-before' };
+  const writes = [];
+  await mount(t, {
+    step: 2,
+    reads: {
+      getProviderSetup: { api: [], oauth: [{ id: 'openai-oauth', name: 'OpenAI OAuth', authenticated: true }] },
+    },
+    listProviderModels: async () => [model('lead-before'), model('lead-after')],
+    getSnapshot: async () => ({}),
+    invokeCapability: async ({ capability, args }) => {
+      if (capability === 'listPresets') return { value: [{ id: 'workflow-lead', ...lead }] };
+      if (capability !== 'setRoute') return { value: {} };
+      writes.push(args[0]);
+      lead = { provider: args[0].provider, model: args[0].model };
+      return { value: { preset: { id: 'workflow-lead', ...lead } } };
+    },
+  });
+  await settle();
+  const shown = () => document.querySelector('.onboarding-rows button').textContent;
+  assert.match(shown(), /lead-before/i);
+  await click(document.querySelector('.onboarding-rows button'));
+  await settle();
+  await click(document.querySelector('.route-sheet button'));
+  await settle();
+  await click([...document.querySelectorAll('.model-option-row')].find((row) => /lead-after/i.test(row.textContent)));
+  await settle();
+  assert.match(shown(), /lead-after/i);
+  assert.deepEqual(
+    writes.map(({ provider, model: name }) => [provider, name]),
+    [['openai-oauth', 'lead-after']]
+  );
+  assert.equal('onlyIfEmpty' in writes[0], false);
 });
 
 for (const unavailable of [false, true]) {

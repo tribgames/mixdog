@@ -168,7 +168,9 @@ async fn a_notification_write_for_an_unpaired_device_or_a_value_out_of_range_is_
         (call("phone1", json!({ "events": { "typing": true } })), "finished, question, approval and error, each true or false"),
         (call("phone1", json!({ "quietHours": { "start": "25:00" } })), "00:00 to 23:59"),
         (call("phone1", json!({ "quietHours": { "days": "sundays" } })), "every, weekdays, weekends"),
-        (call("phone1", json!({ "taskbarFlash": false })), "set in Settings → Notifications"),
+        (call("phone1", json!({ "taskbarFlash": false })), "this PC's setting"),
+        (call("pc", json!({ "holdWhileDesktopActive": false })), "a paired device's setting"),
+        (call("phone1", json!({ "overrides": [] })), "cannot be set by setup"),
         (call("phone1", json!({})), "at least one of scope, events, quietHours"),
         (call("", json!({ "scope": "off" })), "\"pc\" for this PC"),
     ] {

@@ -23,7 +23,7 @@ async fn the_switches_store_what_was_asked_and_answer_it() {
     let heartbeat = settings_call(&service, &json!({ "action": "set_heartbeat_enabled", "enabled": true })).await.unwrap();
     assert_eq!(heartbeat["heartbeat"], true);
     assert_eq!(config.agent()["heartbeat"], true);
-    assert_eq!(heartbeat["appliesTo"], "Mixy's next heartbeat check; no restart required");
+    assert_eq!(heartbeat["appliesTo"], applies_to("set_heartbeat_enabled"));
 
     let reactions = settings_call(&service, &json!({ "action": "set_reactions_enabled", "enabled": false })).await.unwrap();
     assert_eq!(reactions["reactions"], false);
@@ -104,4 +104,56 @@ async fn auto_clears_the_system_shell_and_a_command_is_stored_unquoted() {
         assert_eq!((cleared["command"].clone(), cleared["source"].clone()), (json!(""), json!("auto")), "{clear:?}");
         settings_call(&service, &shell(command)).await.unwrap();
     }
+}
+
+async fn service_called_by(dir: &Path, caller: &str) -> (SetupService, Config) {
+    let world = Arc::new(World::default());
+    *world.caller.lock().unwrap() = caller.into();
+    std::fs::create_dir_all(dir.join("bots")).unwrap();
+    std::fs::write(dir.join("bots/migration.json"), r#"{"version":1,"bots":["helper","other"]}"#).unwrap();
+    let (service, config, _) = settings_service(dir, json!({ "agent": {}, "desktop": { "zoom": 1 } }), &world, false).await;
+    (service, config)
+}
+
+#[tokio::test]
+async fn a_bot_cannot_raise_the_handoff_limit_and_the_person_can() {
+    let args = json!({ "action": "set_desktop_settings", "desktop": { "botHandoffLimit": 20 } });
+    let dir = tempfile::tempdir().unwrap();
+    let (bot, _) = service_called_by(dir.path(), "agent").await;
+    let refused = settings_call(&bot, &args).await.unwrap_err();
+    assert!(refused.contains("bot handoff limit"), "{refused}");
+    let dir = tempfile::tempdir().unwrap();
+    let (person, _) = service_called_by(dir.path(), "human").await;
+    assert_eq!(settings_call(&person, &args).await.unwrap()["desktopHandled"], "set_desktop_settings");
+}
+
+#[tokio::test]
+async fn a_bot_sets_only_the_check_ins_it_names_as_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, config) = service_called_by(dir.path(), "agent").await;
+    let on = |agent: Option<&str>| {
+        let mut args = json!({ "action": "set_heartbeat_enabled", "enabled": true });
+        if let Some(agent) = agent {
+            args["agent"] = json!(agent);
+        }
+        args
+    };
+    for agent in [None, Some("other"), Some("lead")] {
+        let refused = settings_call(&service, &on(agent)).await.unwrap_err();
+        assert!(refused.contains("only its own agent"), "{agent:?}: {refused}");
+    }
+    assert!(config.agent().get("heartbeat").is_none() && config.agent().get("heartbeatBots").is_none());
+    let saved = settings_call(&service, &on(Some("helper"))).await.unwrap();
+    assert_eq!(saved["previous"], json!({ "heartbeat": false }));
+    assert_eq!(config.agent()["heartbeatBots"]["helper"]["heartbeat"], true);
+    assert!(config.agent().get("heartbeat").is_none());
+}
+
+#[tokio::test]
+async fn an_appearance_field_the_desktop_does_not_answer_is_not_reported_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (service, _) = service_called_by(dir.path(), "human").await;
+    let args = json!({ "action": "set_appearance", "appearance": { "theme": "dark", "messageList": false } });
+    let receipt = settings_call(&service, &args).await.unwrap();
+    assert_eq!((&receipt["saved"], &receipt["unsupported"]), (&json!(false), &json!(["messageList"])));
 }

@@ -150,6 +150,13 @@ const registry = createProjectWatchRegistry({
   },
 });
 
+/** The folder of `projectPath`, gone until now, stands again: its watch, which could not start, is started, and who read
+ *  nothing from it reads again. */
+export function projectFolderRestored(projectPath: string): void {
+  registry.restart();
+  registry.changed(projectPath);
+}
+
 export function subscribeProjectFileChanges(projectPath: string, listener: ProjectFileChangeListener): () => void {
   const api = window.mixdogDesktop;
   if (!api || !projectPath || (!api.sections && (typeof api.folderWatch !== 'function' || !ensureBridge()))) {

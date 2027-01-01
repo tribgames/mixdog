@@ -1,19 +1,28 @@
 //! `doctor`: the statuses of `/doctor` that no domain answers (`tui/app/doctor.mjs` check table).
 //! Each asks the service Node asks: the Node runtime retained for user scripts, the provider setup, the route a session's
-//! next turn would take, the channel worker and setup, the hook bus, the session-log migration, the tool bridges and the
-//! live session surface. Nothing here starts, repairs or spends anything.
+//! next turn would take, the channel worker and setup, the hook bus, the model catalog, the data volume, phone access, the
+//! tool bridges and the live session surface. No status read starts, repairs or spends anything; only
+//! [`DoctorHost::repair`], asked by `diagnostics/repairDoctor`, acts.
 
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::time::SystemTime;
 
 use async_trait::async_trait;
 use mixdog_agent::compact::settings_service::CompactionHost;
+use mixdog_ai::catalog::CatalogService;
+use mixdog_ai::catalog::CatalogSnapshot;
+use mixdog_ai::catalog::ProviderStatus;
+use mixdog_core::run_host::config_hosts::ConfigHosts;
 use mixdog_core_base::support::on_lane;
 use mixdog_core_domains::domains::ai_account::collaborators::ProviderSetup;
 use mixdog_core_domains::domains::diagnostics::BridgeState;
 use mixdog_core_domains::domains::diagnostics::Probe;
 use mixdog_core_domains::domains::diagnostics::ProbeFailed;
+use mixdog_core_domains::domains::diagnostics::Repair;
 use mixdog_core_run::run_host::hop_host::HopFactory;
 use mixdog_core_run::run_host::hop_host::RouteEligibilitySource;
 use mixdog_core_run::run_host::route_chain::route_fallback_hopped;
@@ -21,12 +30,16 @@ use mixdog_core_run::run_host::route_chain::session_route_primary;
 use mixdog_core_run::run_host::route_fallback::RouteEligibility;
 use mixdog_core_run::run_host::route_fallback::RouteHop;
 use mixdog_core_run::run_host::route_fallback::TurnOutlook;
+use mixdog_fsio::space::Space;
+use mixdog_mcp::extension_service::ExtensionHost;
+use mixdog_protocol::ProviderId;
 use mixdog_protocol::ThreadId;
+use mixdog_remote::access::LinkState;
+use mixdog_remote::access::RemoteRuntime;
 use mixdog_rt::InteractiveIo;
 use mixdog_services::bots::live::LiveSurface;
 use mixdog_services::channels::ChannelRuntime;
 use mixdog_services::channels::setup::AutomationAdmin;
-use mixdog_statefile::list_dir;
 use mixdog_statefile::read_content;
 use serde_json::Value;
 use serde_json::json;
@@ -35,18 +48,50 @@ use tokio_util::sync::CancellationToken;
 use crate::compose_domains::DoctorHost;
 use crate::compose_mcp::BridgeFeatures;
 
-/// `SESSION_LOG_SUFFIX`, `SESSION_LOG_MIGRATION_ID`, `PROGRESS_FILE` (`session-log-*.mjs`).
-const SESSION_LOG_SUFFIX: &str = ".log.jsonl";
-const SESSION_LOG_MIGRATION_ID: &str = "json-to-log-v1";
-const PROGRESS_FILE: &str = "session-log-migration.json";
-const PROGRESS_VERSION: i64 = 1;
-/// `MIGRATION_SKIP.BUSY`.
-const SKIP_BUSY: &str = "busy";
+const RELAY_DIAL_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The hooks of the folder the session `thread` names works in, the core's own without one.
+pub(crate) async fn hooks_for(folders: &dyn ExtensionHost, hooks: &dyn HooksStatus, thread: Option<&ThreadId>) -> Probe {
+    let Some(thread) = thread else { return Ok(Some(hooks.status().await)) };
+    let cwd = folders.current_cwd(Some(thread.as_str())).await.map_err(|_| ProbeFailed)?;
+    Ok(Some(hooks.status_at(cwd).await))
+}
+
+/// Only a complete listing speaks, and only for a model the merged metadata does not know either (`known`): a listing
+/// leaves out aliases and legacy ids that still serve. Agent and Antigravity routes name tiers no listing states.
+pub(crate) fn model_is_gone(snapshot: &CatalogSnapshot, provider: &str, model: &str, known: impl FnOnce() -> bool) -> bool {
+    if provider.starts_with("acp-") || provider.contains("antigravity") {
+        return false;
+    }
+    let id = ProviderId::from(provider);
+    let listed = snapshot.models_of(&id);
+    matches!(snapshot.status.get(&id), Some(ProviderStatus::Ok)) && !listed.is_empty() && !listed.iter().any(|row| row.id == model) && !known()
+}
+
+/// A volume that cannot be read is not checked, never one with room.
+pub(crate) fn low_on_space(space: Option<Space>) -> Result<bool, ProbeFailed> {
+    space.map(|space| space.low(false)).ok_or(ProbeFailed)
+}
+
+/// `{state}` of the phone link as the runtime holds it; a check reads no settings file, which could write to the profile.
+pub(crate) fn phone_state(remote: &RemoteRuntime) -> Value {
+    let state = match remote.link_state() {
+        LinkState::Off => "off",
+        LinkState::Connected => "connected",
+        LinkState::Connecting => "connecting",
+        LinkState::Down => "down",
+    };
+    json!({ "state": state })
+}
 
 /// `runtime.hooksStatus()`: the hook bus's `status()`.
 #[async_trait]
 pub trait HooksStatus: Send + Sync {
     async fn status(&self) -> Value;
+    /// [`status`](Self::status) as a load in `cwd` finds it.
+    async fn status_at(&self, _cwd: PathBuf) -> Value {
+        self.status().await
+    }
 }
 
 /// The account a send would try first, as [`DoctorSessions::planned_account`] answers it.
@@ -203,8 +248,8 @@ async fn session_route(sessions: &dyn DoctorSessions, eligibility: &dyn RouteEli
     })))
 }
 
-/// The script interpreter the install runs user scripts with; doctor asks it for its version on every check
-/// (Node's `process.versions.node`), so a removed or replaced interpreter shows as it is now.
+/// The script interpreter the install runs user scripts with. Doctor asks it for its version (Node's
+/// `process.versions.node`) once per binary: a removed or replaced interpreter is asked again.
 #[derive(Debug, Clone)]
 pub struct ScriptRuntime {
     pub program: PathBuf,
@@ -227,21 +272,31 @@ pub struct DoctorInputs {
     pub channel_runtime: Arc<ChannelRuntime>,
     pub channel_admin: Arc<dyn AutomationAdmin>,
     pub hooks: Arc<dyn HooksStatus>,
+    /// Names the folder a session works in, as the skills and plugins statuses have it.
+    pub folders: Arc<dyn ExtensionHost>,
     pub bridge: Arc<dyn BridgeFeatures>,
     /// `desktop.browserControl` and `desktop.computerControl`: whether a bridge is switched on at all.
     pub config: mixdog_core_config::config::Config,
     pub live: Arc<dyn LiveSurface>,
     /// The memory runtime, `None` in a process that runs none (`MIXDOG_DAEMON_SKIP_MEMORY`).
     pub memory: Option<Arc<mixdog_services::memory::boot::MemoryStack>>,
+    /// Resolves the main route (`ConfigHosts::boot_route`).
+    pub main_route: Arc<ConfigHosts>,
+    pub catalog: Arc<CatalogService>,
+    pub remote: Arc<RemoteRuntime>,
 }
+
+/// The version an interpreter last reported, with the size and write time of the binary that did.
+type ProbedVersion = Arc<Mutex<Option<((u64, SystemTime), String)>>>;
 
 pub struct DaemonDoctorHost {
     inputs: DoctorInputs,
+    probed: ProbedVersion,
 }
 
 impl DaemonDoctorHost {
     pub fn new(inputs: DoctorInputs) -> Arc<Self> {
-        Arc::new(Self { inputs })
+        Arc::new(Self { inputs, probed: ProbedVersion::default() })
     }
 }
 
@@ -260,122 +315,6 @@ async fn read_engines(io: InteractiveIo, package_root: &Path) -> Result<Option<S
     Ok(parsed.get("engines").and_then(|e| e.get("node")).and_then(Value::as_str).map(str::to_owned))
 }
 
-type MigrationProgress = (bool, bool, Vec<(String, String)>);
-
-/// `readMigrationProgress`: the progress record (complete, started, skips), a fresh one when the file is missing; `Err`
-/// when the file is not a progress record (its skips are never guessed).
-fn read_progress(path: &Path) -> Result<MigrationProgress, ()> {
-    let bytes = match read_content(path) {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return Ok((false, false, Vec::new())),
-        Err(_) => return Err(()),
-    };
-    let value: Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
-    let valid = value.get("v").and_then(Value::as_i64) == Some(PROGRESS_VERSION)
-        && value.get("migrationId").and_then(Value::as_str) == Some(SESSION_LOG_MIGRATION_ID)
-        && value.get("cursor").is_some_and(|c| c.is_null() || c.is_string())
-        && value.get("complete").is_some_and(Value::is_boolean)
-        && value.get("skipped").is_some_and(Value::is_object);
-    if !valid {
-        return Err(());
-    }
-    let complete = value["complete"].as_bool().unwrap_or(false);
-    // `progress.updatedAt > 0`: a missing or non-numeric stamp is not a start.
-    let started = value.get("updatedAt").and_then(Value::as_f64).is_some_and(|at| at > 0.0);
-    let skipped = value["skipped"]
-        .as_object()
-        .map(|rows| rows.iter().map(|(id, skip)| (id.clone(), skip.get("reason").and_then(Value::as_str).unwrap_or_default().to_owned())).collect())
-        .unwrap_or_default();
-    Ok((complete, started, skipped))
-}
-
-/// `legacyIdsWithoutLog(names)`: the `<id>.json` names (ids of `[A-Za-z0-9_-]`) that have no log.
-fn legacy_ids_without_log(names: &[String]) -> Vec<String> {
-    let logs: std::collections::HashSet<&str> = names.iter().filter_map(|name| name.strip_suffix(SESSION_LOG_SUFFIX)).collect();
-    let mut legacy: Vec<String> = names
-        .iter()
-        .filter(|name| !name.ends_with(SESSION_LOG_SUFFIX))
-        .filter_map(|name| name.strip_suffix(".json"))
-        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
-        .filter(|id| !logs.contains(id))
-        .map(str::to_owned)
-        .collect();
-    legacy.sort();
-    legacy
-}
-
-/// `readSessionLogMigration(dataDir)` (`doctor-session-log.mjs`).
-fn session_log_status(data_dir: &Path, lane: &mixdog_rt::InLane<InteractiveIo>) -> std::io::Result<Value> {
-    let Ok((complete, started, skipped)) = read_progress(&data_dir.join(PROGRESS_FILE)) else {
-        return Ok(json!({ "unreadable": true }));
-    };
-    let names = match list_dir(lane, &data_dir.join("sessions")) {
-        Ok(names) => names,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(error) => return Err(error),
-    };
-    let permanent: std::collections::HashSet<&str> = skipped.iter().filter(|(_, reason)| reason != SKIP_BUSY).map(|(id, _)| id.as_str()).collect();
-    let pending = legacy_ids_without_log(&names).iter().filter(|id| !permanent.contains(id.as_str())).count();
-    let logs = names.iter().filter(|name| name.ends_with(SESSION_LOG_SUFFIX)).count();
-    let skipped: Vec<Value> = skipped.iter().map(|(id, reason)| json!({ "id": id, "reason": reason })).collect();
-    Ok(json!({ "complete": complete, "started": started, "logs": logs, "pending": pending, "skipped": skipped }))
-}
-
-/// The session-log status with the upgrade's post-conversion steps beside it (`migration:` markers of the state store, one read,
-/// no PostgreSQL): the doctor row shows them, so what the upgrade carried over is asked here after boot. A store that cannot be read
-/// says so in the row instead of leaving the steps out.
-fn with_upgrade_steps<E: std::fmt::Display>(mut status: Value, steps: Result<String, E>) -> Value {
-    let line = steps.unwrap_or_else(|error| format!("unreadable ({error})"));
-    if let Some(object) = status.as_object_mut() {
-        object.insert("upgradeSteps".to_owned(), Value::String(line));
-    }
-    status
-}
-
-/// The counts of `<data>/migration/complete.json` (the two groups summed), as the doctor row's `migration` field. `None` when the
-/// folder holds no such record (a fresh install, or a migration that has not completed: the row says nothing of it); a record that
-/// cannot be read is `{unreadable: true}`. `quarantineDir` is named whenever anything was quarantined, expected or unexpected.
-fn migration_counts(data_dir: &Path) -> Option<Value> {
-    let path = data_dir.join(mixdog_store::schema::migration::COMPLETE_PATH);
-    let bytes = match read_content(&path) {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return None,
-        Err(_) => return Some(json!({ "unreadable": true })),
-    };
-    let Ok(complete) = serde_json::from_slice::<mixdog_store::schema::migration::Complete>(&bytes) else {
-        return Some(json!({ "unreadable": true }));
-    };
-    let (data, profile) = (complete.kinds.data, complete.kinds.desktop_profile);
-    let unexpected = data.quarantined_unexpected + profile.quarantined_unexpected;
-    let mut counts = json!({
-        "verified": data.verified + profile.verified,
-        "quarantinedExpected": data.quarantined_expected + profile.quarantined_expected,
-        "quarantinedUnexpected": unexpected,
-        "retired": data.retired + profile.retired,
-        "retained": data.retained + profile.retained,
-        "dangling": data.dangling + profile.dangling,
-    });
-    let summary = crate::boot::quarantine_summary(data_dir);
-    let total_aside = (unexpected + data.quarantined_expected + profile.quarantined_expected).max(summary.total_reasons);
-    // Named whenever anything was set aside, expected or not; the warning level is the row's, tied to the unexpected count.
-    if total_aside > 0 {
-        counts["quarantineDir"] = Value::String(data_dir.join(mixdog_store::schema::migration::QUARANTINE_DIR).display().to_string());
-    }
-    if !summary.in_place_files.is_empty() {
-        counts["movedAside"] = json!(total_aside.saturating_sub(summary.in_place_items));
-        counts["keptInPlace"] = json!(summary.in_place_files);
-    }
-    Some(counts)
-}
-
-/// The session-log status with the migration's counts beside it, when the folder has them.
-fn with_migration_counts(mut status: Value, migration: Option<Value>) -> Value {
-    if let (Some(object), Some(migration)) = (status.as_object_mut(), migration) {
-        object.insert("migration".to_owned(), migration);
-    }
-    status
-}
-
 /// What `program` reports as `process.versions.node` right now; `None` when it cannot be run or prints nothing.
 ///
 /// The probe's life ends with the check, and nothing it started outlives it: the child runs in its own job object (Windows) or
@@ -392,6 +331,22 @@ fn probe_version(runtime: &ScriptRuntime, cancel: &CancellationToken) -> Option<
     let version = run_probe(runtime, cancel, &output);
     let _ = std::fs::remove_file(&output);
     version
+}
+/// The version `probed` holds for the binary now at the runtime's path, else what that binary reports. One that reports
+/// nothing is asked again the next time.
+#[allow(clippy::disallowed_methods, reason = "run only as a lane job")]
+fn version_of(runtime: &ScriptRuntime, probed: &ProbedVersion, cancel: &CancellationToken) -> Option<String> {
+    let binary = std::fs::metadata(&runtime.program).ok().and_then(|meta| Some((meta.len(), meta.modified().ok()?)));
+    if let (Some(binary), Some((seen, version))) = (binary, probed.lock().unwrap_or_else(PoisonError::into_inner).as_ref())
+        && *seen == binary
+    {
+        return Some(version.clone());
+    }
+    let version = probe_version(runtime, cancel)?;
+    if let Some(binary) = binary {
+        *probed.lock().unwrap_or_else(PoisonError::into_inner) = Some((binary, version.clone()));
+    }
+    Some(version)
 }
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "one short version probe, run only as a lane job")]
 fn run_probe(runtime: &ScriptRuntime, cancel: &CancellationToken, output: &Path) -> Option<String> {
@@ -451,7 +406,8 @@ impl DoctorHost for DaemonDoctorHost {
         let cancel = CancellationToken::new();
         let _ends_with_the_check = cancel.clone().drop_guard();
         let probe_cancel = cancel.clone();
-        let version = on_lane(self.inputs.io, &cancel, move |_lane| probe_version(&runtime, &probe_cancel)).await.map_err(|_| ProbeFailed)?;
+        let probed = self.probed.clone();
+        let version = on_lane(self.inputs.io, &cancel, move |_lane| version_of(&runtime, &probed, &probe_cancel)).await.map_err(|_| ProbeFailed)?;
         Ok(Some(runtime_row(version, engines)))
     }
     async fn provider_setup(&self) -> Probe {
@@ -473,20 +429,12 @@ impl DoctorHost for DaemonDoctorHost {
         self.inputs.channel_admin.active_automation().await.map_err(|_| ProbeFailed)
     }
 
-    async fn hooks_status(&self) -> Probe {
-        Ok(Some(self.inputs.hooks.status().await))
+    async fn hooks_status(&self, thread: Option<&ThreadId>) -> Probe {
+        hooks_for(&*self.inputs.folders, &*self.inputs.hooks, thread).await
     }
 
-    async fn session_log_migration(&self) -> Probe {
-        let data_dir = self.inputs.data_dir.clone();
-        let status = on_lane(self.inputs.io, &CancellationToken::new(), move |lane| {
-            let status = session_log_status(&data_dir, lane)?;
-            let status = with_migration_counts(status, migration_counts(&data_dir));
-            Ok::<_, std::io::Error>(with_upgrade_steps(status, mixdog_migrate::post_upgrade::read_report(&data_dir).map(|report| report.steps_line())))
-        })
-        .await
-        .map_err(|_| ProbeFailed)?;
-        status.map(Some).map_err(|_| ProbeFailed)
+    fn automation_starting(&self) -> bool {
+        self.inputs.channel_runtime.automation_starting()
     }
 
     async fn memory_runtime(&self) -> Probe {
@@ -519,6 +467,51 @@ impl DoctorHost for DaemonDoctorHost {
         } else {
             BridgeState::Absent
         }
+    }
+
+    async fn main_route(&self) -> Probe {
+        let route = self.inputs.main_route.boot_route();
+        let text = |key: &str| route.as_ref().and_then(|route| route.get(key)).and_then(Value::as_str).unwrap_or_default().to_owned();
+        Ok(Some(json!({ "provider": text("provider"), "model": text("model") })))
+    }
+
+    async fn model_gone(&self, provider: &str, model: &str) -> bool {
+        model_is_gone(&self.inputs.catalog.snapshot(), provider, model, || self.inputs.catalog.catalog_knows(model, provider))
+    }
+
+    async fn low_space(&self) -> Result<bool, ProbeFailed> {
+        let data_dir = self.inputs.data_dir.clone();
+        let space =
+            on_lane(self.inputs.io, &CancellationToken::new(), move |lane| mixdog_fsio::space::volume_space(lane, &data_dir)).await.map_err(|_| ProbeFailed)?;
+        low_on_space(space)
+    }
+
+    async fn phone(&self) -> Probe {
+        Ok(Some(phone_state(&self.inputs.remote)))
+    }
+
+    async fn config_restorable(&self) -> Result<bool, ProbeFailed> {
+        self.inputs.config.has_restorable_backup().await.map_err(|_| ProbeFailed)
+    }
+
+    async fn repair(&self, repair: &Repair) -> Probe {
+        match repair {
+            Repair::Phone => {
+                self.inputs.remote.resume().await.map_err(|_| ProbeFailed)?;
+                // A resume that wanted no link has nothing to wait for.
+                if self.inputs.remote.link_state() != LinkState::Off {
+                    let mut connected = self.inputs.remote.watch_connected();
+                    // One dial of the relay is bounded by the same 30 s.
+                    let _ = mixdog_rt::time::timeout(RELAY_DIAL_LIMIT, connected.wait_for(|up| *up)).await;
+                }
+            }
+            Repair::Automations => self.inputs.channel_runtime.start_automation().await.map_err(|_| ProbeFailed)?,
+            Repair::Config => {
+                self.inputs.config.restore_from_backup().await.map_err(|_| ProbeFailed)?;
+            }
+            _ => {}
+        }
+        Ok(None)
     }
 
     /// `options.notice` (the TUI's own doctor): the report is a muted line of the thread. With no

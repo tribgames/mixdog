@@ -43,6 +43,7 @@ import { useSessionPanelShown } from '../pane-side-dock-hooks';
 import { DownloadSessionContext } from '../project-file-download';
 import { DesktopLoadingSurface } from '../RendererRecovery';
 import { sessionDisplayTitle } from '../session-display-title';
+import { takeRequestedBuiltInFeature } from '../settings/built-in-feature-request';
 import { defaultSessionLaneStore, seedCreatedSessionLane, useSessionLane } from '../session-lane-store';
 import { requestSessionRead } from '../session-read-request';
 import { registerSessionRailRoom, sessionRailFit, useSessionRailWidth } from '../session-rail-layout';
@@ -190,6 +191,7 @@ function useCommandSurface(sessionId: string, inherit: Inherit) {
             : undefined
         }
         onOpenSettings={surface === 'doctor' ? openSettings : undefined}
+        onOpenUpdate={askUpdate}
         onClose={close}
       />
     </Suspense>
@@ -197,8 +199,12 @@ function useCommandSurface(sessionId: string, inherit: Inherit) {
   return { element, open: setSurface };
 }
 
+const askUpdate = (): void => askMainWindow(tellMainWindow, 'open-update', {});
+
 function askSettings(section: ConversationRequests['open-settings']['section'] = null): void {
-  askMainWindow(tellMainWindow, 'open-settings', { section });
+  // The built-in whose dialog was asked for here opens in the main window, where Extensions is.
+  const builtIn = takeRequestedBuiltInFeature();
+  askMainWindow(tellMainWindow, 'open-settings', { section, ...(builtIn ? { builtIn } : {}) });
 }
 
 /** The app's own keymap over a window with one tab: what it opens outside the conversation opens in the main window. */

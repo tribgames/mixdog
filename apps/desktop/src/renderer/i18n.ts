@@ -188,6 +188,11 @@ i18next.addResourceBundle('en', 'translation', {
   'Statistics: No. {{rank}}': 'No. {{rank}}',
   'Statistics: Time': 'Time',
   'Statistics: Recommended': 'Recommended',
+  'Doctor: Change': 'Change',
+  'Doctor: Connected': 'Connected',
+  // The core's reasons for a failed repair, without its words for its parts.
+  'No connection to the relay': 'Can’t connect to the server',
+  'The schedule worker did not start': 'Automations did not start',
   'Model rule: Lead': 'Lead',
   'Model rule: Fallback': 'Fallback',
   'Model rule: Language unknown': 'Language unknown',

@@ -1,6 +1,6 @@
 // Settings → General: whether finished background commands and settled agents
 // leave the composer status bar by themselves (ComposerIsland useAutoCleanup).
-import { useRef, useState } from 'react';
+import { type ReactNode, useRef, useState } from 'react';
 
 import type { DesktopApi } from '../../shared/contract';
 import { t } from '../i18n';
@@ -11,13 +11,14 @@ import { desktopBridge } from './desktop-bridge';
 import { useDesktopStatus } from './use-desktop-status';
 import { Group } from '../ui/group';
 
-export function AutoCleanupSetting({ pending }: Pick<PanelContext, 'pending'>) {
+/** `children`: more rows of its card. */
+export function AutoCleanupSetting({ pending, children }: Pick<PanelContext, 'pending'> & { children?: ReactNode }) {
   const api = desktopBridge<Partial<DesktopApi>>();
   // Hidden only while unknown; a late or failed first read is corrected by the next settings announcement.
   const settings = useDesktopStatus(api, 'settings');
   const latestWrite = useRef(0);
   const [failed, setFailed] = useState(false);
-  if (!settings || !api?.updateSetting) return null;
+  if (!settings || !api?.updateSetting) return children ? <Group>{children}</Group> : null;
   return (
     <Group>
       <ToggleRow
@@ -42,6 +43,7 @@ export function AutoCleanupSetting({ pending }: Pick<PanelContext, 'pending'>) {
           {t('The setting could not be saved.')}
         </p>
       )}
+      {children}
     </Group>
   );
 }

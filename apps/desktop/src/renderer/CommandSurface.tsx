@@ -1,8 +1,7 @@
-import { emptyStateHost } from './empty-state-host';
-import { useEffect, useRef, type RefObject } from 'react';
+import { type ComponentProps, useEffect, useRef, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { DesktopModelSelection } from '../shared/contract';
-import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
+import type { CommandSurface as CommandSurfaceName } from './slash-commands';
 import { ErrorNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { trappedTabIndex } from './list-navigation';
@@ -14,19 +13,18 @@ import type { SurfaceApi } from './command-surface-cache';
 import { useConversationCover } from './conversation-cover';
 import { useCommandSurfaceLifecycle } from './command-surface-lifecycle';
 import { SurfaceBody } from './command-surface-body';
-import { commandSurfaceDisplaySnapshot } from './command-surface-state';
+import { DoctorDialog } from './command-surface-doctor';
+import { commandSurfaceDisplaySnapshot, type FramedSurface } from './command-surface-state';
 import { ContextReading } from './ContextBody';
 import { UsageModeTabs } from './UsageSurface';
 import { usageRequestsSupported, useUsageSurfaceMode } from './usage-surface-mode';
 import { DialogCloseGlyphs } from './ui/primitives';
 import './settings/settings.css';
 
-function commandSurfaceTitle(surface: CommandSurfaceName): string {
+function commandSurfaceTitle(surface: FramedSurface): string {
   switch (surface) {
     case 'context':
       return t('Context');
-    case 'doctor':
-      return t('Doctor');
     case 'inherit':
       return t('Fork session');
     case 'stats':
@@ -91,23 +89,36 @@ function useModalSurfaceFocus(
 
 export function CommandSurface({
   surface,
+  onOpenSettings,
+  onOpenUpdate,
+  ...props
+}: Omit<ComponentProps<typeof SurfaceFrame>, 'surface'> & {
+  surface: CommandSurfaceName;
+  /** /doctor only: open the page of a problem. */
+  onOpenSettings?: ComponentProps<typeof DoctorDialog>['onOpenSettings'];
+  onOpenUpdate?: ComponentProps<typeof DoctorDialog>['onOpenUpdate'];
+}) {
+  if (surface !== 'doctor') return <SurfaceFrame surface={surface} {...props} />;
+  const { api = window.mixdogDesktop, sessionId = '', onClose } = props;
+  return <DoctorDialog {...{ api, sessionId, onOpenSettings, onOpenUpdate, onClose }} />;
+}
+
+function SurfaceFrame({
+  surface,
   open = true,
   api = window.mixdogDesktop,
   snapshot,
   sessionId: explicitSessionId = '',
   onInherit,
-  onOpenSettings,
   onClose,
 }: {
-  surface: CommandSurfaceName;
+  surface: FramedSurface;
   open?: boolean;
   api?: SurfaceApi;
   snapshot?: unknown;
   sessionId?: string;
   /** /inherit only: hand the source session to the host and open the heir. */
   onInherit?: (sourceSessionId: string, route: DesktopModelSelection, options?: { compact: boolean }) => Promise<void>;
-  /** /doctor only: open the settings page that fixes a failing check. */
-  onOpenSettings?: (section: SettingsSection) => void;
   onClose(): void;
 }) {
   const dialog = useRef<HTMLElement>(null);
@@ -118,7 +129,7 @@ export function CommandSurface({
   // The usage dialog's two questions are its tabs; the dialog keeps its name.
   const requestsSupported = usageRequestsSupported(api);
   const [usageMode, setUsageMode] = useUsageSurfaceMode(surface === 'stats' && open, requestsSupported);
-  const { data, loading, refreshing, pending, error, sessionId, run, requestCapability } = useCommandSurfaceLifecycle({
+  const { data, loading, refreshing, error, sessionId, requestCapability } = useCommandSurfaceLifecycle({
     surface,
     open,
     api,
@@ -137,11 +148,7 @@ export function CommandSurface({
   const title = commandSurfaceTitle(surface);
   if (surface === 'stats' && !open) return null;
 
-  // These surfaces read their headline from the snapshot they already hold, so
-  // they paint complete at once and fill in the measured detail when it lands.
-  const paintsFromSnapshot = surface === 'context' || surface === 'inherit' || surface === 'stats';
   const showStatsErrorOnly = surface === 'stats' && Boolean(error) && !data.getUsageStats;
-  const showLoadingPlaceholder = loading && !paintsFromSnapshot;
 
   return createPortal(
     <div
@@ -160,7 +167,7 @@ export function CommandSurface({
         aria-modal={open ? 'true' : 'false'}
         aria-labelledby="command-surface-title"
         tabIndex={-1}
-        aria-busy={loading || refreshing || Boolean(pending)}
+        aria-busy={loading || refreshing}
       >
         <div className="mixdog-settings__panel">
           <header className="mixdog-settings__header">
@@ -190,7 +197,7 @@ export function CommandSurface({
             </div>
           </header>
           <div className="mixdog-settings__body">
-            <PaneSurfaceGate ready={!loading || paintsFromSnapshot} label={t('Loading {{title}}…', { title })}>
+            <PaneSurfaceGate ready label={t('Loading {{title}}…', { title })}>
               <div className="command-surface-content">
                 {surface === 'stats' && error && (
                   <ErrorNotice
@@ -200,23 +207,15 @@ export function CommandSurface({
                     alone={showStatsErrorOnly}
                   />
                 )}
-                {!showStatsErrorOnly && showLoadingPlaceholder && (
-                  <p className="settings-loading mx-empty-state" ref={emptyStateHost} role="status">
-                    {t('Loading…')}
-                  </p>
-                )}
-                {!showStatsErrorOnly && !showLoadingPlaceholder && (
+                {!showStatsErrorOnly && (
                   <SurfaceBody
                     surface={surface}
                     data={data}
                     snapshot={snapshot}
                     sessionId={sessionId}
                     onInherit={onInherit}
-                    onOpenSettings={onOpenSettings}
                     onClose={onClose}
                     loading={loading}
-                    pending={pending}
-                    run={run}
                     request={requestCapability}
                     api={api}
                     usageMode={usageMode}

@@ -2,7 +2,7 @@ import { startTransition, useContext, useEffect, useLayoutEffect, useRef, useSta
 import { FolderTree } from 'lucide-react';
 import type { SideFileChrome } from './side-surface-strip';
 import { useConversationCover } from './conversation-cover';
-import { useExpandedDock } from './expanded-surface-flag';
+import { useExpandedDock, useMainPanelCovered } from './expanded-surface-flag';
 import { DockHeaderRow, PaneDockExpandContext } from './pane-dock-chrome';
 import { useDockPanelActions } from './dock-panel-actions';
 import { PaneDockDiffColumn } from './pane-dock-diff-column';
@@ -29,6 +29,7 @@ import {
   useSheetExit,
   useSidePanelPlacement,
   useSideFileProblems,
+  useTakeoverReturn,
 } from './pane-side-dock-hooks';
 import { PaneDockSurfaceSlot } from './pane-side-dock-surface-slot';
 import { DeferredPersistentSurface } from './PaneSurfaceGate';
@@ -320,6 +321,9 @@ type PaneSideDockProps = {
   onSelect(id: WorkbenchSideViewId): void;
   /** Folds the unit — the header X, and a re-click on the active icon. */
   onClose(): void;
+  /** Folds the unit over the conversation once the page its browser showed is no longer handed to the user; an agent may
+   *  open it again. */
+  onReturn(): void;
   onCloseDiff(): void;
   /** The header X while a side file shows: closes the file (confirming unsaved
    *  edits) and folds the unit. Absent, the X just folds. */
@@ -340,8 +344,9 @@ type PaneSideDockProps = {
   openFileTab(project: string, rel: string, line?: number, accessToken?: string): void;
   /** `exiting`: the dock closed, but its sheet's exit slide still carries the
    *  surface (useSheetExit) — it keeps its pixels and nothing else: inert,
-   *  aria-hidden, unfocused and not foreground from the close commit. */
-  renderBrowserSurface?(active: boolean, exiting: boolean): ReactNode;
+   *  aria-hidden, unfocused and not foreground from the close commit.
+   *  `covering`: the unit lies over the conversation. */
+  renderBrowserSurface?(active: boolean, exiting: boolean, covering: boolean): ReactNode;
   renderTerminalSurface?(active: boolean, exiting: boolean): ReactNode;
   /** `onSideChrome` receives the editor's dirty/problem/action state for the
    *  dock's file strip; the editor draws no breadcrumb row of its own. */
@@ -455,6 +460,7 @@ function renderPaneDockSurfaces(
   {
     showing,
     exiting,
+    covering,
     dockBodyMounted,
     twoDepth,
     fileProblems,
@@ -462,6 +468,7 @@ function renderPaneDockSurfaces(
   }: {
     showing: ReturnType<typeof paneDockShowing>;
     exiting: boolean;
+    covering: boolean;
     dockBodyMounted: boolean;
     twoDepth: boolean;
     fileProblems: ReturnType<typeof useSideFileProblems>;
@@ -497,7 +504,7 @@ function renderPaneDockSurfaces(
       {renderDockDiffSurface(entry.diff, diffContext, true)}
     </div>
   );
-  const browserSurface = dockBodyMounted ? (renderBrowserSurface?.(browserShowing, exiting) ?? null) : null;
+  const browserSurface = dockBodyMounted ? (renderBrowserSurface?.(browserShowing, exiting, covering) ?? null) : null;
   const terminalSurface = dockBodyMounted ? (renderTerminalSurface?.(terminalShowing, exiting) ?? null) : null;
   const onFocusPaneForFiles = focused ? undefined : onFocusPane;
   const fileSurface =
@@ -749,6 +756,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     terminalSessionId = '',
     prewarm = false,
     onClose,
+    onReturn,
     onCloseDiff,
     onFocusPane,
     openFileTab,
@@ -771,6 +779,9 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const inlineDock = useRef(false);
   inlineDock.current = false;
   useInlineDockFlag(hostRef, inlineDock);
+  const covering = useRef(false);
+  const mainPanelCovered = useMainPanelCovered();
+  useTakeoverReturn({ browserShowing: !handingOver && browserShowing, sessionId, mobileSheet, covering, onReturn });
   // The phone sheet slides closed with its last open body on it
   // (useSheetExit); what the body's children treat as showing follows that.
   const closing = useSheetExit(hostRef, openNow, mobileSheet);
@@ -925,6 +936,8 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const overlay = sideOverlay && !bottom;
   // Exactly the host's data-open="true", data-overlay≠"true", data-expanded≠"true" below.
   inlineDock.current = openNow && !overlay && !dockExpanded;
+  // An expanded browser is not the dock's own expansion (session-browser-surfaces.tsx).
+  covering.current = openNow && (mobileSheet || overlay || mainPanelCovered);
   const dockExpandValue = mobileSheet ? null : { expanded: dockExpanded, toggle: toggleExpanded };
   const asideWidth = expandedAsideWidth(baseAsideWidth, expandedRect, pairShowing ? diffWidth : 0);
   const columnDiff = entry.diff ?? retainedDiff;
@@ -969,6 +982,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const surfaces = renderPaneDockSurfaces(bodyProps, {
     showing: bodyShowing,
     exiting: closing,
+    covering: covering.current,
     dockBodyMounted,
     twoDepth,
     fileProblems,

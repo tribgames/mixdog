@@ -557,6 +557,7 @@ export const CAPABILITY_ARITY = {
   memoryControl: [0, 1],
   recall: [1, 2],
   runDoctor: [0, 0],
+  repairDoctor: [1, 1],
   compact: [0, 0],
   askSide: [1, 2],
   cancelSide: [0, 0],

@@ -91,6 +91,8 @@ pub struct Cycle1Options {
     pub cancel: CancellationToken,
     pub coalesced_retry: bool,
     pub retry_attempt: u32,
+    /// The run a repair asks for: it takes the rows that got no recap without waiting out their cooldown.
+    pub retry_failed: bool,
     /// Leaves rows that may still get a vector to a later cycle, as the scheduled cycle does; a run somebody asked for chunks them.
     pub wait_for_vectors: bool,
     pub caller_deadline_ms: Option<f64>,
@@ -353,10 +355,11 @@ impl Cycle1Runner {
         let cancel = &options.cancel;
         let aborted = || if cancel.is_cancelled() { Err(MemoryError::Cancelled) } else { Ok(()) };
         aborted()?;
-        let pending = count_pending_rows(&self.db, (self.now)()).await;
+        let mut plan = resolve_cycle1_plan(config, options.caller_deadline_ms, self.config.maintenance_preset());
+        plan.retry_failed = options.retry_failed;
+        let pending = count_pending_rows(&self.db, plan.due_at((self.now)())).await;
         let raw = count_raw_unchunked_rows(&self.db).await;
         aborted()?;
-        let plan = resolve_cycle1_plan(config, options.caller_deadline_ms, self.config.maintenance_preset());
         let left_out = self.conversations.unreadable().await;
         let rows = fetch_cycle1_rows(&self.db, &plan, (self.now)(), &left_out).await?;
         aborted()?;

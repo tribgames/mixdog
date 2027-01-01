@@ -178,7 +178,12 @@ export const SEPARATE_RIGHTS: Record<SeparateKind, SeparateRights> = {
     TERMINAL,
     VISUALIZE,
     BROWSER,
-    rights([...FILES, ...PREVIEWS, ...ATTACHMENTS, DESKTOP_IPC.observeSignIn], [], ['media'])
+    // Its Doctor card tells of an app update; the main window installs it.
+    rights(
+      [...FILES, ...PREVIEWS, ...ATTACHMENTS, DESKTOP_IPC.observeSignIn, DESKTOP_IPC.getUpdaterState],
+      [DESKTOP_IPC.updaterState],
+      ['media']
+    )
   ),
 };
 

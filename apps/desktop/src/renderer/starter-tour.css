@@ -5,6 +5,7 @@
   inset: 0;
   z-index: calc(var(--mx-toast-z-index) + 50);
   pointer-events: none;
+  outline: none;
   --starter-tour-scrim: rgb(0 0 0 / 55%);
 }
 /* While a lazy target is still mounting the layer only blocks input. */
@@ -112,29 +113,6 @@
 }
 .starter-tour-card[data-side="center"]::before {
   display: none;
-}
-.starter-tour-card .starter-tour-try {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--mx-success);
-  font-weight: var(--mx-weight-semibold);
-}
-/* A recommendation reads as its own tinted callout, apart from the body. */
-.starter-tour-card .starter-tour-tip {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin-top: 10px;
-  padding: 8px 10px;
-  color: var(--mx-accent);
-  background: color-mix(in srgb, var(--mx-accent) 12%, transparent);
-  border-radius: var(--mx-radius-md);
-  font-weight: var(--mx-weight-semibold);
-}
-.starter-tour-tip svg {
-  flex: none;
-  margin-top: 2px;
 }
 .starter-tour-count {
   color: var(--mx-text-faint);

@@ -6,6 +6,6 @@ pub mod runtime;
 pub mod settings;
 
 pub use runtime::{
-    LegLink, LegSend, OnTick, PairCodeSink, PairEffectsFactory, PairWiring, RemoteError, RemoteEvents, RemoteRuntime, RuntimeConfig, RuntimeSink,
+    LegLink, LegSend, LinkState, OnTick, PairCodeSink, PairEffectsFactory, PairWiring, RemoteError, RemoteEvents, RemoteRuntime, RuntimeConfig, RuntimeSink,
 };
 pub use settings::{AccessSettings, SettingsView};

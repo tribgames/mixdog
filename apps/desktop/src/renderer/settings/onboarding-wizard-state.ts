@@ -15,7 +15,7 @@ import { t } from '../i18n';
 import { record } from '../record-utils';
 import { invalidateSidebarReferenceForMutation } from '../sidebar-reference-cache';
 import type { RecordValue } from './capability-data';
-import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, topNestedDialog, trapTab } from './dialog-modality';
+import { FOCUSABLE_SELECTOR, openModal, popupOpen, topNestedDialog, trapTab } from './dialog-modality';
 import { friendlyCapabilityError } from './remote-capability-guard';
 import { invokeOrHeld, readOrHeld, sectionSourceOf } from '../section-capabilities';
 
@@ -267,13 +267,15 @@ export function useOnboardingModality({
         return;
       }
       if (event.key === 'Escape') {
-        if (portaledMenuOpen(dialog)) return;
+        if (popupOpen(dialog)) return;
         event.preventDefault();
         event.stopPropagation();
         requestSkip(closeRef.current);
         return;
       }
       if (event.key !== 'Tab') return;
+      // The model picker stands beside the card and keeps its own tab order.
+      if (popupOpen(dialog) && !dialog.contains(event.target as Node)) return;
       trapTab(event, dialog, Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)));
     };
     document.addEventListener('keydown', onKeyDown, true);

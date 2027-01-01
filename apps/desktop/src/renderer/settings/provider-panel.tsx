@@ -1,17 +1,12 @@
-import { ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { acpAgentGroups } from '../acp-agent-status';
 import { PROVIDER_PREFIX, providerOrder, UNCONNECTED_PROVIDER_PREFIX, useBotOrder } from '../bot-order-store';
-import { isSshConnectionWindow } from '../desktop-connection';
 import { t } from '../i18n';
-import { ErrorNotice, screenNoticeProps, verificationUrlOf } from '../ErrorNotice';
+import { ErrorNotice, screenNoticeProps } from '../ErrorNotice';
 import { record } from '../record-utils';
 import { sectionStoreFor, useSection } from '../section-store';
-import { invalidateSidebarReferenceForMutation } from '../sidebar-reference-cache';
 import { AcpProviders } from './acp-agents';
-import { OAuthLoginDialog, pasteErrorNotice, useOAuthLoginFlow } from './oauth-login-flow';
-import { useOAuthUsageRefresh } from './use-oauth-usage-refresh';
 import {
   ProviderAccountsList,
   PROVIDER_ACCOUNTS_CHANGED,
@@ -22,7 +17,7 @@ import {
 import { ProviderIcon } from '../provider-display';
 import { useProviderReorder } from '../provider-reorder';
 import { subscriptionOrder } from '../subscription-providers';
-import { Group, Row } from '../ui/group';
+import { Group } from '../ui/group';
 import { FieldError } from '../ui/field';
 import { PasswordField, PathField, TextField } from '../ui/fields';
 import { Button, IconButton } from '../ui/primitives';
@@ -38,7 +33,8 @@ import {
   type PanelContext,
   type RecordValue,
 } from './capability-data';
-import { desktopBridge, openExternalOn, openExternalUrl } from './desktop-bridge';
+import { desktopBridge, openExternalOn } from './desktop-bridge';
+import { useProviderOAuthLogin } from './provider-oauth-login';
 import { Select } from '../ui/select';
 
 export function preloadProviderPanel(api: PanelContext['api']): Promise<unknown> {
@@ -647,7 +643,7 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
         confirm={confirm}
       />
       {hasAcpAgents && <AcpProviders api={api} data={data} pending={pending} run={run} confirm={confirm} />}
-      <Group className="settings-api-key-providers" title={t('API-key providers')} bodyRef={apiRows.listRef}>
+      <Group title={t('API-key providers')} bodyRef={apiRows.listRef}>
         {otherApiProviders.map(renderApiProvider)}
         {otherApiProviders.length === 0 && <ListEmpty text={t('No API-key providers available.')} />}
       </Group>
@@ -674,78 +670,15 @@ export function OAuthControl({
   addAccount?: boolean;
   accountId?: string;
 }) {
-  const providerId = String(provider.id || '');
-  const isAntigravityAcp = providerId === 'acp-antigravity';
-  const {
-    flow,
-    mergeFlow,
-    error,
-    pasteError,
-    setPasteError,
-    remote,
-    start: beginFlow,
-    close,
-  } = useOAuthLoginFlow({
+  const { start, error, dialog } = useProviderOAuthLogin({
+    api,
+    providerId: String(provider.id || ''),
+    disabled,
     run,
-    keyId: providerId,
-    deferredPage: isAntigravityAcp,
-    cancelCapability: 'cancelOAuthProviderLogin',
-    statusCapability: 'getOAuthProviderLoginStatus',
-    // The callback belongs to the daemon handling the capability, not this window's PC.
-    remote: isSshConnectionWindow() || undefined,
-    statusError:
-      providerId === 'cursor-oauth'
-        ? t('Cursor OAuth status could not be checked.')
-        : t('OAuth status could not be checked.'),
-    refresh: async () => {
-      invalidateSidebarReferenceForMutation('completeOAuthProviderLogin');
-      const next = await run<RecordValue>(
-        'getProviderSetup',
-        [{ force: true }],
-        `oauth-refresh-${providerId}`,
-        true,
-        true
-      );
-      return next ? undefined : t('Connected, but provider status could not be refreshed.');
-    },
-    onDone: () => {
-      window.dispatchEvent(new window.Event(PROVIDER_ACCOUNTS_CHANGED));
-      onComplete?.();
-    },
+    onComplete,
+    addAccount,
+    accountId,
   });
-  const flowId = String(flow?.flowId || '');
-  const flowState = String(flow?.state || '');
-  useOAuthUsageRefresh(api, flowId, flowState);
-  // A remote client signs in on its own machine, so every provider that can
-  // take the final redirect (or code) back gets a paste step.
-  const manualCodeFlow =
-    providerId === 'anthropic-oauth' ||
-    providerId === 'mimo-oauth' ||
-    providerId === 'command-code-oauth' ||
-    isAntigravityAcp ||
-    remote;
-  const pasteLabels =
-    providerId === 'anthropic-oauth' && !remote
-      ? {
-          title: t('Anthropic authorization code'),
-          placeholder: t('Authorization code or code#state'),
-        }
-      : {
-          title: t('Sign-in redirect URL or code'),
-          placeholder: t('Paste the final redirect URL or code'),
-        };
-  const start = () =>
-    beginFlow((isRemote) => {
-      // The host must not open a browser nobody is sitting at for a remote client.
-      const hostBrowser = isRemote ? { openBrowser: false } : {};
-      let loginArgs: unknown[] = isRemote ? [providerId, hostBrowser] : [providerId];
-      if (addAccount) loginArgs = [providerId, { addAccount: true, ...hostBrowser }];
-      else if (accountId) loginArgs = [providerId, { accountId, ...hostBrowser }];
-      return run<RecordValue>('beginOAuthProviderLogin', loginArgs, `oauth-begin-${providerId}`, false, false, 'throw');
-    });
-  // Google can end the sign-in with an account check of its own: a one-time
-  // verification link, after which the login has to be started over.
-  const verificationUrl = flow ? verificationUrlOf(flow.error) : '';
   return (
     <>
       {addAccount && (
@@ -756,78 +689,8 @@ export function OAuthControl({
           {accountId ? t('Reconnect') : t('Connect')}
         </Button>
       )}
-      {!flow && error && <ErrorNotice {...screenNoticeProps(error)} />}
-      {flow && (
-        <OAuthLoginDialog
-          closeLabel={t(providerId === 'cursor-oauth' ? 'Close Cursor OAuth' : 'Close OAuth login')}
-          flow={flow}
-          error={error}
-          {...(isAntigravityAcp
-            ? {
-                startingLabel: t('Starting the agent and waiting for the sign-in page…'),
-                waitingLabel: t('Finish signing in in your browser.'),
-                settlingLabel: t('Signed in. Reading the models…'),
-                showFailureReason: true,
-              }
-            : {})}
-          paste={
-            manualCodeFlow && flow.manualCodeSupported
-              ? {
-                  title: pasteLabels.title,
-                  placeholder: pasteLabels.placeholder,
-                  error: pasteError,
-                  onSubmit: (code, form) => {
-                    form.reset();
-                    setPasteError('');
-                    void run<RecordValue>(
-                      'completeOAuthProviderLogin',
-                      [flow.flowId, code],
-                      `oauth-complete-${providerId}`,
-                      false,
-                      false,
-                      'throw'
-                    )
-                      .then((next) => {
-                        if (next) mergeFlow(record(next));
-                        else if (form.isConnected) {
-                          setPasteError(t('Sign-in could not be completed with this authorization code.'));
-                        }
-                      })
-                      .catch((reason) => {
-                        if (form.isConnected) setPasteError(pasteErrorNotice(reason));
-                      });
-                  },
-                }
-              : undefined
-          }
-          disabled={disabled}
-          onClose={close}
-        >
-          {verificationUrl && (
-            <div role="alert">
-              <Group>
-                <Row
-                  title={t('Additional verification required')}
-                  description={t(
-                    'Google asks for an extra check on this account before Antigravity can be used. Open the verification page, finish the steps there, then sign in again.'
-                  )}
-                  layout="wide"
-                >
-                  <Button
-                    icon={<ExternalLink size={14} aria-hidden="true" />}
-                    onClick={() => openExternalUrl(verificationUrl)}
-                  >
-                    {t('Open verification page')}
-                  </Button>
-                  <Button variant="quiet" disabled={disabled} onClick={() => void start()}>
-                    {t('Sign in again')}
-                  </Button>
-                </Row>
-              </Group>
-            </div>
-          )}
-        </OAuthLoginDialog>
-      )}
+      {error && <ErrorNotice {...screenNoticeProps(error)} />}
+      {dialog}
     </>
   );
 }

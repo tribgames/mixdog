@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from 'react';
-import { approvalInPlaceOf, focusApprovalCard, questionSettling } from './approval-focus';
+import { approvalInPlaceOf, focusApprovalCard, leaveKeysTo, questionSettling } from './approval-focus';
 import { isMobileRemoteSurface } from './mobile-surface';
 import {
   holdsUserFocus,
@@ -85,6 +85,24 @@ export function useComposerFocus({
   }, [textarea, paneActive, transitioning]);
 }
 
+/** The field `selector` names in pane `leafId`. A pane also holds its retained (inert, unpainted) conversations: the shown
+ *  one is the composer outside every inert subtree, wherever it sits in document order. */
+function shownPaneField(leafId: string, selector: string): HTMLTextAreaElement | undefined {
+  const pane = document.querySelector<HTMLElement>(`[data-pane-id="${leafId}"]`);
+  return [...(pane?.querySelectorAll<HTMLTextAreaElement>(selector) ?? [])].find(
+    (candidate) => !candidate.closest('[inert]')
+  );
+}
+
+/** Focuses the composer pane `leafId` shows; while a card still stands in its place, as that leaves. */
+export function focusPaneComposer(leafId: string): void {
+  const field = shownPaneField(leafId, 'form.composer textarea');
+  if (!field) return;
+  const card = approvalInPlaceOf(field);
+  if (card) leaveKeysTo(card, field);
+  scheduleComposerAutoFocus({ current: field });
+}
+
 /** Move focus during keydown capture, before the browser commits the first
  *  character or starts IME composition. Do not cancel or replay the key. */
 export function usePaneTypingFocus(focusedLeafId: string, selectionKind: string | undefined): void {
@@ -95,13 +113,7 @@ export function usePaneTypingFocus(focusedLeafId: string, selectionKind: string 
       else if (selectionKind === 'session' || selectionKind === 'new') typingSurfaceSelector = 'form.composer textarea';
       if (!typingSurfaceSelector) return;
       if (!shouldFocusComposerFromWindowKey(event) || questionSettling(event.target)) return;
-      const pane = document.querySelector<HTMLElement>(`[data-pane-id="${focusedLeafId}"]`);
-      // A pane also holds its retained (inert, unpainted) conversations: the
-      // shown one is the composer outside every inert subtree, wherever it
-      // sits in document order.
-      const typingSurface = [...(pane?.querySelectorAll<HTMLTextAreaElement>(typingSurfaceSelector) ?? [])].find(
-        (candidate) => !candidate.closest('[inert]')
-      );
+      const typingSurface = shownPaneField(focusedLeafId, typingSurfaceSelector);
       if (!typingSurface) return;
       typingSurface.focus({ preventScroll: true });
     };

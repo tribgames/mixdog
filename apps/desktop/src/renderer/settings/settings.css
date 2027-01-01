@@ -147,20 +147,6 @@
   .onboarding-card {
     display: grid;
   }
-  .onboarding-provider-list {
-    overflow: hidden;
-  }
-  .onboarding-provider-list > form,
-  .onboarding-provider-row {
-    display: flex;
-    align-items: center;
-  }
-  .onboarding-provider-list form > div,
-  .onboarding-provider-row > div {
-    min-width: 150px;
-    flex: 1;
-    display: grid;
-  }
 
   @media (max-width: 860px) {
     .settings-resource {
@@ -170,13 +156,6 @@
     .settings-resource-control {
       width: 100%;
       justify-content: flex-start;
-    }
-  }
-  @media (max-width: 640px) {
-    .onboarding-provider-list > form,
-    .onboarding-provider-row {
-      align-items: stretch;
-      flex-direction: column;
     }
   }
 }

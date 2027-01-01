@@ -6468,8 +6468,8 @@ impl DreaminaCli for TimedRuns {
 #[tokio::test(start_paused = true)]
 async fn pictures_are_asked_about_when_they_finish() {
     // Twentieths of the time 740 picture jobs took, less the ten seconds around their run, out of order.
-    let spread = [44, 24, 60, 37, 51, 30, 41, 78, 34, 46, 28, 54, 39, 66, 32, 43, 56, 36, 48, 40];
-    let lasting: Vec<u64> = (0..5).flat_map(|_| spread).collect();
+    // Each once: no picture's queries depend on those before it, and every job syncs its records to the real disk.
+    let lasting: Vec<u64> = vec![44, 24, 60, 37, 51, 30, 41, 78, 34, 46, 28, 54, 39, 66, 32, 43, 56, 36, 48, 40];
     let count = lasting.len();
     let io = mixdog_rt::testing::tokens().durability_io;
     let dir = tempfile::tempdir().unwrap();

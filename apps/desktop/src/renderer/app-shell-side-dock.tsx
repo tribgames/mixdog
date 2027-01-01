@@ -49,6 +49,7 @@ import { showErrorToast } from './desktop-toasts';
 import { prefetchSessionChanges } from './session-changes-store';
 import { sessionDiffStripHasTabs } from './use-session-diff-tabs';
 import { panelShut, panelWindow } from './separate/out-parts';
+import { focusPaneComposer } from './use-composer-focus';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
 import type { useAppSideDocks } from './use-app-side-docks';
 import type { usePaneWorkspace } from './pane-workspace-state';
@@ -85,7 +86,7 @@ interface PaneDockContext {
   sideViewPlaces: Pick<ReturnType<typeof useAppSideDocks>['sideViewPlaces'], 'revealedFolder'>;
   sideViewDescriptors: ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor>;
   dockBodyWarm: boolean;
-  closePaneRightRegion: (leafId: string) => void;
+  closePaneRightRegion: (leafId: string, agentMayReopen?: boolean) => void;
   selectWorkbenchSideView: (id: WorkbenchSideViewId, paneLeafId?: string) => void;
   openFileTab: (project: string, rel: string, line?: number, accessToken?: string) => void;
   sideFileGuard: ReturnType<typeof createSideFileGuard>;
@@ -275,6 +276,10 @@ export function renderPaneSideDockView(
           onFocusPane={() => context.paneWorkspace.focusLeaf(leaf.id)}
           onSelect={(id) => context.selectWorkbenchSideView(id, leaf.id)}
           onClose={() => context.closePaneRightRegion(leaf.id)}
+          onReturn={() => {
+            context.closePaneRightRegion(leaf.id, true);
+            focusPaneComposer(leaf.id);
+          }}
           onCloseDiff={() => {
             // A session's own diff closes in its session map; the pane entry
             // never held it.
@@ -309,7 +314,7 @@ export function renderPaneSideDockView(
           renderFileSurface={(file, surfaceActive, side) =>
             renderSideFileSurface(leaf.id, focused, context, file, surfaceActive, side)
           }
-          renderBrowserSurface={(surfaceActive, exiting) => {
+          renderBrowserSurface={(surfaceActive, exiting, covering) => {
             if (!sessionId) return null;
             return (
               <SessionBrowserSlot
@@ -318,6 +323,7 @@ export function renderPaneSideDockView(
                 active={surfaceActive}
                 foreground={surfaceActive && focused && !exiting}
                 exiting={exiting}
+                covering={covering}
               />
             );
           }}

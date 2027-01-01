@@ -9,7 +9,6 @@ import {
   type Dispatch,
   type RefObject,
   type SetStateAction,
-  useSyncExternalStore,
 } from 'react';
 
 import type { DesktopRemoteBrowserControl } from '../shared/contract';
@@ -44,8 +43,8 @@ import {
   type StreamFrameMeta,
 } from './use-remote-browser-stream';
 import { useRemoteBrowserTabs } from './use-remote-browser-tabs';
-import { browserTakeoverCovers, browserTakeoverRequest, onBrowserTakeoverChange } from './browser-takeover-input';
-import { useLoginTakeover } from './browser-takeover-state';
+import { browserTakeoverCovers } from './browser-takeover-input';
+import { useFinishableTakeover } from './browser-takeover-state';
 import { sheetHoldsBrowserSurface } from './surface-slots';
 import { SHEET_BACK_EVENT } from './touch-gestures';
 import { stepZoom } from './zoom-range';
@@ -576,6 +575,7 @@ export default function RemoteBrowserPane({
   sessionId,
   viewerSessionId = sessionId,
   active,
+  covering = false,
   onDockClose,
 }: BrowserPaneProps & { viewerSessionId?: string; onDockClose?: () => void }) {
   const api = window.mixdogDesktop;
@@ -945,13 +945,8 @@ export default function RemoteBrowserPane({
   const fieldPending = frame?.focusedField?.pending === true;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the page having told its field is a trigger; the client reads the field itself.
   useEffect(() => settle(streaming ? documentId : ''), [settle, streaming, documentId, fieldPending]);
-  const signIn = useSyncExternalStore(onBrowserTakeoverChange, () =>
-    browserTakeoverRequest(ownerSessionId, documentId, frame?.tabs)
-  );
-  // A PC that says nothing of its sign-in pages keeps the view it always had, and there is nothing to be done with on a
-  // page whose provider refused the sign-in: its card offers what else there is.
-  const takeover = useLoginTakeover(ownerSessionId, signIn?.id ?? '', signIn !== null);
-  const signInOpen = takeover !== null && !takeover.refusedProvider;
+  const takeover = useFinishableTakeover(ownerSessionId, documentId, viewerSessionId, frame?.tabs);
+  const finishesHere = takeover !== null && (phone || covering || !takeover.step);
   const pictureActions = useRemoteMoreActions({
     api,
     ownerSessionId,
@@ -1100,7 +1095,7 @@ export default function RemoteBrowserPane({
           />
         )}
       </div>
-      {picture && signIn && signInOpen && <RemoteTakeoverRow key={signIn.id} request={signIn} />}
+      {picture && finishesHere && <RemoteTakeoverRow key={takeover.id} request={takeover} />}
       {phone && picture && keyboardBar}
     </div>
   );

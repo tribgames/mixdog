@@ -332,7 +332,7 @@ function ContextPanel({ data, pending, run, save }: PanelContext) {
         <SelectRow
           title={t('Compaction summary model')}
           description={t(
-            'Smart reuses the conversation’s cache while it is warm, otherwise the Maintainer or a lighter model.'
+            'Smart uses the conversation model for a short work note and the Maintainer or a lighter model for the rest.'
           )}
           value={String(compaction.summaryMode || 'smart')}
           disabled={busy}

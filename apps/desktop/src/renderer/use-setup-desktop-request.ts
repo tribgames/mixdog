@@ -39,12 +39,26 @@ import {
 import { getActiveUserThemeId, listColorThemes, setActiveUserTheme } from './appearance/user-theme';
 import { BUILTIN_THEME_ID } from './appearance/theme-presets';
 import {
+  BUILTIN_SKINS,
+  getCustomSkinImage,
+  getSkinAccent,
+  getSkinId,
   getSkinMainTransparency,
   getSkinOuterTransparency,
+  getSkinPhoto,
+  getSkinPlate,
+  setSkin,
+  setSkinAccent,
   setSkinMainTransparency,
   setSkinOuterTransparency,
+  setSkinPhoto,
+  setSkinPlate,
   setSkinTransparency,
+  type SkinPlate,
 } from './desktop-skin';
+import { type ConversationWidth, getConversationWidth, setConversationWidth } from './conversation-width-preference';
+import { getLinkOpenPlace, type LinkOpenPlace, setLinkOpenPlace } from './link-open-place-preference';
+import { getPromptRail, setPromptRail } from './prompt-rail-preference';
 import {
   setToolActivityExpansion,
   storedToolActivityExpansion,
@@ -68,6 +82,12 @@ const SIDE_PANEL_POSITIONS = ['right', 'bottom', 'auto'];
 const TIME_FORMATS = ['system', '12h', '24h'];
 const START_SCREENS = ['last', 'new-projectless'];
 const SESSION_TABS = ['multiple', 'single'];
+const CONVERSATION_WIDTHS = ['default', 'wide', 'full'];
+const LINK_OPEN_PLACES = ['inside', 'default-app'];
+const SKIN_PLATES = ['light', 'dark', 'tint'];
+const DEVICE_SWITCHES = ['messageList', 'skinPhoto'] as const;
+/** What `read` answers only as the choices of another field. */
+const CHOICE_LISTS = ['themes', 'languages', 'colorThemes', 'skins'];
 
 /** When each of these per-device choices reaches what is already open. */
 const APPLIES_TO: Readonly<Record<string, string>> = {
@@ -118,6 +138,18 @@ async function readDesktopAppearance(api: DesktopApi) {
     startScreen: getStartupView(),
     sessionTabs: getSessionTabMode(),
     terminalScrollback: getTerminalScrollback(),
+    conversationWidth: getConversationWidth(),
+    linkOpenPlace: getLinkOpenPlace(),
+    messageList: getPromptRail(),
+    skin: getSkinId(),
+    skins: [
+      { value: 'none', label: 'None' },
+      ...BUILTIN_SKINS.map((entry) => ({ value: entry.id, label: entry.label })),
+      ...(getCustomSkinImage() ? [{ value: 'custom', label: 'My image' }] : []),
+    ],
+    skinPlate: getSkinPlate(),
+    skinAccent: getSkinAccent() ?? '',
+    skinPhoto: getSkinPhoto(),
   };
 }
 
@@ -129,6 +161,10 @@ function assertAppearanceInput(
   before: Awaited<ReturnType<typeof readDesktopAppearance>>,
   api: DesktopApi
 ): void {
+  const unknown = Object.keys(input).filter(
+    (key) => key !== 'skinTransparency' && (!Object.hasOwn(before, key) || CHOICE_LISTS.includes(key))
+  );
+  if (unknown.length) throw new Error(`This Desktop does not support appearance.${unknown.join(', appearance.')}`);
   if (input.markdownDefaultView !== undefined) {
     if (!MARKDOWN_DEFAULT_VIEWS.includes(String(input.markdownDefaultView)))
       throw new Error('markdownDefaultView must be preview, rich or source');
@@ -197,6 +233,20 @@ function assertAppearanceInput(
     !(TERMINAL_SCROLLBACK_CHOICES as readonly unknown[]).includes(input.terminalScrollback)
   )
     throw new Error(`terminalScrollback must be one of ${TERMINAL_SCROLLBACK_CHOICES.join(', ')} lines`);
+  if (input.conversationWidth !== undefined && !CONVERSATION_WIDTHS.includes(String(input.conversationWidth)))
+    throw new Error('conversationWidth must be default, wide or full');
+  if (input.linkOpenPlace !== undefined && !LINK_OPEN_PLACES.includes(String(input.linkOpenPlace)))
+    throw new Error('linkOpenPlace must be inside or default-app');
+  if (input.skin !== undefined && !before.skins.some((entry) => entry.value === input.skin))
+    throw new Error('Unknown skin; read status appearance skins');
+  if (input.skinPlate !== undefined && !SKIN_PLATES.includes(String(input.skinPlate)))
+    throw new Error('skinPlate must be light, dark or tint');
+  if (input.skinAccent !== undefined && !/^(#[0-9a-f]{6})?$/i.test(String(input.skinAccent)))
+    throw new Error('skinAccent must be #rrggbb, or "" for the picture\'s own');
+  for (const field of DEVICE_SWITCHES) {
+    if (input[field] !== undefined && typeof input[field] !== 'boolean')
+      throw new Error(`${field} must be true or false`);
+  }
 }
 
 export function desktopSetupPreferences(
@@ -322,6 +372,36 @@ export function desktopSetupPreferences(
           getTerminalScrollback() !== input.terminalScrollback
         )
           throw new Error('Terminal scrollback was not persisted');
+      }
+      if (input.conversationWidth !== undefined) {
+        setConversationWidth(input.conversationWidth as ConversationWidth);
+        if (getConversationWidth() !== input.conversationWidth) throw new Error('Conversation width was not persisted');
+      }
+      if (input.linkOpenPlace !== undefined) {
+        if (!setLinkOpenPlace(input.linkOpenPlace as LinkOpenPlace) || getLinkOpenPlace() !== input.linkOpenPlace)
+          throw new Error('Link open place was not persisted');
+      }
+      if (input.messageList !== undefined) {
+        if (!setPromptRail(input.messageList as boolean) || getPromptRail() !== input.messageList)
+          throw new Error('Message list was not persisted');
+      }
+      // A skin brings its own plate: it is chosen before a named plate.
+      if (input.skin !== undefined) {
+        setSkin(String(input.skin));
+        if (getSkinId() !== input.skin) throw new Error('Skin was not persisted');
+      }
+      if (input.skinPlate !== undefined) {
+        setSkinPlate(input.skinPlate as SkinPlate);
+        if (getSkinPlate() !== input.skinPlate) throw new Error('Skin panel color was not persisted');
+      }
+      if (input.skinAccent !== undefined) {
+        const accent = String(input.skinAccent).toLowerCase();
+        setSkinAccent(accent || null);
+        if ((getSkinAccent() ?? '') !== accent) throw new Error('Skin accent was not persisted');
+      }
+      if (input.skinPhoto !== undefined) {
+        setSkinPhoto(input.skinPhoto as boolean);
+        if (getSkinPhoto() !== input.skinPhoto) throw new Error('Skin photo was not persisted');
       }
       // Times are formatted where they render: a reload is reported, never performed.
       const timeFormatChanged = input.timeFormat !== undefined && input.timeFormat !== before.timeFormat;

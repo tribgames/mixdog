@@ -1,12 +1,10 @@
 import type { DesktopCapability, DesktopModelSelection } from '../shared/contract';
-import type { CommandSurface as CommandSurfaceName, SettingsSection } from './slash-commands';
 import type { SurfaceApi } from './command-surface-cache';
-import { commandSurfaceDisplaySnapshot } from './command-surface-state';
+import { commandSurfaceDisplaySnapshot, type FramedSurface } from './command-surface-state';
 import { ContextBody } from './ContextBody';
 import { UsageSurfaceBody } from './UsageSurface';
 import type { UsageSurfaceMode } from './usage-surface-mode';
 import { InheritBody } from './command-surface-inherit';
-import { DoctorBody } from './command-surface-doctor';
 
 type SurfaceRun = (capability: DesktopCapability, args?: unknown[]) => Promise<unknown>;
 
@@ -17,31 +15,23 @@ export function SurfaceBody({
   sessionId,
   onInherit,
   onClose,
-  onOpenSettings,
   loading,
-  pending,
-  run,
   request,
   api,
   usageMode = 'tokens',
 }: {
-  surface: CommandSurfaceName;
+  surface: FramedSurface;
   data: Record<string, unknown>;
   snapshot?: unknown;
   sessionId?: string;
   onInherit?: (sourceSessionId: string, route: DesktopModelSelection, options?: { compact: boolean }) => Promise<void>;
   onClose?: () => void;
-  /** /doctor only: open the settings page that fixes a failing check. */
-  onOpenSettings?: (section: SettingsSection) => void;
   loading?: boolean;
-  pending: string;
-  run: SurfaceRun;
   request: SurfaceRun;
   api: SurfaceApi;
   /** Which question the usage dialog shows (its header tabs choose). */
   usageMode?: UsageSurfaceMode;
 }) {
-  const busy = Boolean(pending);
   if (surface === 'context') {
     return (
       <ContextBody
@@ -59,26 +49,13 @@ export function SurfaceBody({
       <UsageSurfaceBody data={data} request={request} api={api} loading={loading} mode={usageMode} onClose={onClose} />
     );
   }
-  if (surface === 'inherit') {
-    return (
-      <InheritBody
-        snapshot={commandSurfaceDisplaySnapshot(data, snapshot)}
-        sessionId={sessionId ?? ''}
-        loading={loading}
-        onInherit={onInherit}
-        onClose={onClose}
-      />
-    );
-  }
-  if (surface === 'doctor') {
-    return (
-      <DoctorBody
-        value={data.runDoctor}
-        running={busy}
-        onRerun={() => void run('runDoctor')}
-        onOpenSettings={onOpenSettings}
-      />
-    );
-  }
-  return null;
+  return (
+    <InheritBody
+      snapshot={commandSurfaceDisplaySnapshot(data, snapshot)}
+      sessionId={sessionId ?? ''}
+      loading={loading}
+      onInherit={onInherit}
+      onClose={onClose}
+    />
+  );
 }

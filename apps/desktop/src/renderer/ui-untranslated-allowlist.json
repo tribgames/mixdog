@@ -241,7 +241,8 @@
       "Tools": "established developer loanword in German UI",
       "Overhead": "established IT loanword in German UI",
       "Reasoning {{levels}}": "established AI loanword in German UI",
-      "Releases": "established GitHub feature name in German UI"
+      "Releases": "established GitHub feature name in German UI",
+      "Tutorial": "same spelling for a tutorial in German UI"
     },
     "es": {
       "{{points}} pts": "same abbreviation of points in Spanish",
@@ -298,7 +299,8 @@
       "Audio {{count}}": "same spelling in Spanish",
       "Web": "same spelling in Spanish",
       "Cookies {{count}}": "established web term in Spanish UI",
-      "{{count}} worktrees": "established Git term in Spanish UI"
+      "{{count}} worktrees": "established Git term in Spanish UI",
+      "Tutorial": "same spelling for a tutorial in Spanish UI"
     },
     "fr": {
       "{{points}} pts": "same abbreviation of points in French",
@@ -493,7 +495,8 @@
       "Skill": "established feature loanword in Italian UI",
       "Overhead": "established IT loanword in Italian UI",
       "Media": "established loanword in Italian UI",
-      "Skin": "established UI loanword in Italian UI"
+      "Skin": "established UI loanword in Italian UI",
+      "Tutorial": "same spelling for a tutorial in Italian UI"
     },
     "ja": {
       "OK": "standard confirmation button label in Japanese UI",
@@ -575,7 +578,8 @@
       "Tag": "established Git term in Portuguese UI",
       "Manual": "same spelling in Portuguese",
       "App": "established software loanword in Portuguese UI",
-      "{{count}} cookies": "established web term in Portuguese UI"
+      "{{count}} cookies": "established web term in Portuguese UI",
+      "Tutorial": "same spelling for a tutorial in Portuguese UI"
     },
     "vi": {
       "Pull request": "established GitHub term in Vietnamese UI",

@@ -184,7 +184,9 @@ function useRailPanels({
 
 function useCommandSurfaceState() {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<SettingsViewSection | null>(null);
+  // New at each opening: Settings that are open already go to its page as well.
+  const [settingsOpening, setSettingsOpening] = useState<{ section: SettingsViewSection | null }>({ section: null });
+  const setSettingsSection = useCallback((section: SettingsViewSection | null) => setSettingsOpening({ section }), []);
   const [commandSurface, setCommandSurface] = useState<CommandSurfaceName | null>(null);
   const [commandSurfaceSessionId, setCommandSurfaceSessionId] = useState('');
   const commandSurfaceLane = useSessionLane(
@@ -201,7 +203,7 @@ function useCommandSurfaceState() {
   return {
     settingsOpen,
     setSettingsOpen,
-    settingsSection,
+    settingsOpening,
     setSettingsSection,
     commandSurface,
     setCommandSurface,
@@ -272,7 +274,7 @@ export function useAppShellPanels(activeBottomPanelPaneId: string) {
   const {
     settingsOpen,
     setSettingsOpen,
-    settingsSection,
+    settingsOpening,
     setSettingsSection,
     commandSurface,
     setCommandSurface,
@@ -443,7 +445,7 @@ export function useAppShellPanels(activeBottomPanelPaneId: string) {
     setSettingsOpen,
     setSettingsSection,
     settingsOpen,
-    settingsSection,
+    settingsOpening,
     sidebarMotion,
     sidebarOpen,
     sidebarOpenIntent,

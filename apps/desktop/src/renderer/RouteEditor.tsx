@@ -277,6 +277,7 @@ export function RouteEditor({
   const { closing, visible, mounted, pane, setPane, drill, phoneSheet, sheetBox, flyoutBox, refs } = sheetState;
   const { layout, layoutFor, paneDrills, show, toggle, closeAll, closePane } = sheetState;
   const { trigger, sheet, optionFlyout, modelFlyout, rowButtons, morphFrom } = refs;
+  const connectProvider = connectsProvider ? onOpenProviders : undefined;
   // Opened before the start-up reads told that no provider is connected: the trigger has no sheet from then on.
   useEffect(() => {
     if (connectsProvider && visible) closeAll(true);
@@ -284,7 +285,7 @@ export function RouteEditor({
   const { modelCatalogReady, openPane, focusPane } = useRoutePaneNavigation({
     tuningDisabled,
     respondsToModelPicker: answersModelPickerRequests && surfaceActive && !modelDisabled,
-    onConnectProvider: connectsProvider ? onOpenProviders : undefined,
+    onConnectProvider: connectProvider,
     onOpenModelPane,
     setPane,
     layoutFor,
@@ -412,7 +413,7 @@ export function RouteEditor({
         fieldLabel={fieldLabel}
         onShow={show}
         onToggle={toggle}
-        onConnectProvider={connectsProvider ? onOpenProviders : undefined}
+        onConnectProvider={connectProvider}
       />
       {mounted &&
         panelBox &&

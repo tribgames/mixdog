@@ -41,7 +41,7 @@ const defaultProps = {
   discardAndClosePendingTab: () => {},
   cancelPendingTabClose: () => {},
   settingsOpen: false,
-  settingsSection: null,
+  settingsOpening: { section: null },
   setSettingsOpen: () => {},
   commandSurface: null,
   commandSurfaceSessionId: '',

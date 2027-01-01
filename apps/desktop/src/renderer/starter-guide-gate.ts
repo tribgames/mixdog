@@ -6,6 +6,9 @@ import { useSyncExternalStore } from 'react';
 /** The guide's local copy (StarterGuide keeps it; the config file is the durable one). */
 export const STARTER_GUIDE_STORAGE_KEY = 'mixdog.desktop.starter-guide.v1';
 
+/** Asks for the whole tour from its first stop, also after the guide was closed or finished. */
+export const START_STARTER_TOUR_EVENT = 'mixdog:start-starter-tour';
+
 /** The local copy says the guide was closed for good: its chunk need not load. */
 export function starterGuideRetiredLocally(): boolean {
   try {

@@ -1,6 +1,6 @@
 // What a conversation in a window of its own opens outside itself goes to the main window: another session, settings,
-// projects, the palette, a new task, and a panel of its that stands elsewhere. The main window does with each what it does
-// when its own conversation asks.
+// the app update, projects, the palette, a new task, and a panel of its that stands elsewhere. The main window does with
+// each what it does when its own conversation asks.
 import { OPEN_TASK_SESSION_EVENT } from '../agent-task-events';
 import { OPEN_CONNECTORS_EVENT } from '../connector-connect';
 import { OPEN_AGENTS_VIEW_EVENT } from '../mixy-identity';
@@ -12,6 +12,7 @@ import { NEW_SCHEDULE_REQUEST_EVENT } from '../routine-editor-request';
 import { OPEN_SESSION_LINK_EVENT } from '../session-link-events';
 import { SESSION_SEARCH_OPEN_EVENT } from '../session-search';
 import { activeSessionTerminalId, queueTerminalInput, takePendingTerminalInput } from '../session-terminal-tabs';
+import type { BuiltInFeatureId } from '../settings/built-in-feature-registry';
 import type { SettingsCategory } from '../settings/settings-items';
 import type { SettingsSection } from '../slash-commands';
 import { onTerminalRevealRequested, revealSessionTerminalTab } from '../terminal-command-request';
@@ -40,7 +41,9 @@ export interface ConversationRequests {
   'open-sessions': Record<string, never>;
   'open-projects': Record<string, never>;
   'add-project': Record<string, never>;
-  'open-settings': { section: SettingsSection | SettingsCategory | null };
+  'open-settings': { section: SettingsSection | SettingsCategory | null; builtIn?: BuiltInFeatureId };
+  /** The dialog of a downloaded app update. */
+  'open-update': Record<string, never>;
   'reveal-terminal': { sessionId: string; terminalId?: string; input: string[] };
   /** What the conversation's lane asks of this PC's settings, or changed in them. */
   'setup-lane': { sessionId: string; lane: SetupLane };

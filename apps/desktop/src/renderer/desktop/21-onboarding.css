@@ -4,17 +4,15 @@
 /* Guided setup — full-window welcome flow (mixdog primitives):
    hero card, clickable progress bars, per-step titles, step transitions. */
 /* The layer (scrim, centring, caption reserve) and the card skin (plate,
-   hairline, elevation, entry motion, fixed 720 height) are the dialog
-   system's (30-dialogs.css); this layer owns only the wizard's own width,
-   inner gutter and type. Fixed height: the card must not
-   resize between steps; sparse steps fill it with taller portrait cards. */
+   hairline, elevation, entry motion) are the dialog system's (30-dialogs.css);
+   this layer owns only the wizard's own size, inner gutter and type. */
 .onboarding-dialog {
   /* Fixed height across steps so the frame and footer stay pinned;
      long steps scroll inside .onboarding-body. */
-  height: min(720px, 100%);
+  height: min(600px, 100%);
   min-height: 0;
-  max-height: min(720px, 100%);
-  width: min(980px, calc(100vw - 48px));
+  max-height: min(600px, 100%);
+  width: min(760px, calc(100vw - 48px));
   padding: 26px 34px 22px;
   font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-regular);
@@ -92,7 +90,7 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
 .onboarding-dialog h1 {
   margin: 0;
   color: var(--mx-text);
-  font-size: 29px;
+  font-size: 24px;
   font-weight: var(--mx-weight-semibold);
   line-height: 1.15;
   letter-spacing: -0.45px;
@@ -119,13 +117,13 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
 }
 /* The shared gate is a flex sheet (workspace background, own clipping); the
    wizard body owns scrolling and width, so the gate must become a transparent
-   block that grows with its content (the sheet made the 뜬 dark strip). */
+   block that grows with its content. */
 .onboarding-body > .pane-surface-gate {
   min-height: 240px;
   width: 100%;
   flex: 0 0 auto;
-  /* Steps pin to the top under the hero: a vertically centered card moved
-     every time a step or its state changed height. */
+  /* Steps pin to the top under the hero: a vertically centered card would
+     move every time a step or its state changed height. */
   margin-block: 0;
   display: block;
   overflow: visible;
@@ -152,8 +150,8 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   display: flex;
   flex-direction: column;
 }
-/* Step entry fades only: a translateY pushed the incoming step past the
-   scroll box for a few frames, so a scrollbar flashed on every step change. The 20px gap is the
+/* Step entry fades only: a translateY would push the incoming step past the
+   scroll box for a few frames, flashing a scrollbar. The 20px gap is the
    wizard's section rhythm at the default install size. */
 .onboarding-step-view {
   flex: 1;
@@ -206,10 +204,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
 .onboarding-card:not(.onboarding-profile-card) .onboarding-card-actions {
   min-width: 150px;
 }
-.onboarding-card:not(.onboarding-profile-card) .onboarding-card-actions > small {
-  margin: 0 0 4px;
-  text-align: center;
-}
 @keyframes onboarding-step-in {
   from {
     opacity: 0;
@@ -226,61 +220,43 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
     transition: none;
   }
 }
-/* Separated row cards instead of one tall sheet: the stack keeps an even
-   rhythm and no half-cut hairline at the fold. The rows are FLAT — a hairline ring on the card's own
-   plate, a hover wash, no lift gradient and no drop shadow. */
+/* Only the provider list scrolls: the model row under it stays in sight. An open keyboard leaves no room for both, so
+   the whole body scrolls then. */
+html:not([data-mixdog-keyboard="open"]) .onboarding-body[data-step="providers"] {
+  margin-right: 0;
+  padding-right: 0;
+  overflow: visible;
+}
+html:not([data-mixdog-keyboard="open"])
+  .onboarding-body[data-step="providers"]
+  :is(
+    .pane-surface-gate[data-ready="true"],
+    .pane-surface-gate-content,
+    .onboarding-ready-content,
+    .onboarding-step-view
+  ) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+}
+html:not([data-mixdog-keyboard="open"]) .onboarding-provider-scroll {
+  min-height: 0;
+  margin-right: -24px;
+  /* With the gutter: the list ends where the model row does. */
+  padding-right: calc(24px - var(--mx-scrollbar-gutter));
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+}
+/* One flat list on the card's own plate, a hairline between its rows. The list owns the two columns, so the names, the
+   buttons and the folds' chevrons line up across rows. */
 .onboarding-provider-list {
   display: grid;
-  gap: 0;
-  border: 0;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  column-gap: 10px;
   border-radius: var(--mx-radius-lg);
-  background: transparent;
   box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
   overflow: hidden;
-}
-.onboarding-provider-list > form,
-.onboarding-provider-row {
-  min-height: 0;
-  padding: 12px 24px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  transition: background-color var(--mx-motion-ink);
-}
-.onboarding-provider-list > form + form,
-.onboarding-provider-row + .onboarding-provider-row {
-  border-top: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.onboarding-provider-list > form:hover,
-.onboarding-provider-row:hover {
-  background: var(--mx-hover);
-}
-/* Provider rows: the state sits under the name for every kind, and the OAuth
-   action shares the API rows' action column. */
-.onboarding-provider-state {
-  color: var(--mx-text-muted);
-}
-.onboarding-provider-state.connected {
-  color: var(--mx-success);
-}
-.onboarding-provider-row > .onboarding-provider-action > button {
-  width: 100%;
-}
-/* Shared control columns: title | get-key link | input 240 |
-   Forget | main action. The list owns the tracks and every row subgrids
-   them, so inputs and buttons line up across rows, the main action always
-   ends on the list's right edge, and an unused Forget slot collapses. */
-.onboarding-provider-list {
-  /* The edge tracks carry the rows' 24px insets (a subgrid's padding lands on
-     its edge tracks): the action slot keeps a full 92px and the name its
-     cell's 150px floor, so a tight card takes width from the input instead of
-     running the name under the get-key link. The link and Forget never wrap;
-     where even this does not fit, the rows wrap (the media rule below). */
-  grid-template-columns:
-    minmax(calc(150px + 24px), 1fr) max-content minmax(150px, 240px) max-content
-    calc(92px + 24px);
-  column-gap: 10px;
 }
 .onboarding-provider-list > form,
 .onboarding-provider-row {
@@ -288,25 +264,54 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   display: grid;
   grid-template-columns: subgrid;
   align-items: center;
+  padding: 12px 24px;
+  transition: background-color var(--mx-motion-ink);
 }
-.onboarding-provider-list > form > *,
-.onboarding-provider-row > * {
-  grid-row: 1;
+.onboarding-provider-row {
+  border: 0;
 }
-.onboarding-provider-list > form > div + button {
-  grid-column: 2;
+.onboarding-provider-list > :is(form, .onboarding-provider-row) + :is(form, .onboarding-provider-row) {
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+.onboarding-provider-list > form:hover,
+.onboarding-provider-row:hover {
+  background: var(--mx-hover);
+}
+.onboarding-provider-action > button {
+  width: 100%;
+}
+.onboarding-provider-fold {
+  color: var(--mx-text-muted);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.onboarding-provider-fold > svg {
+  justify-self: center;
+  transition: transform var(--mx-motion-ink);
+}
+.onboarding-provider-fold[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+.onboarding-provider-fold:focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: -2px;
+}
+/* An API key: the name on one line, its controls on the next with the input taking the room they leave. */
+.onboarding-provider-list > form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.onboarding-provider-list > form > .onboarding-provider-name {
+  flex: 1 0 100%;
 }
 .onboarding-provider-list > form > .mx-field {
-  grid-column: 3;
+  flex: 1 1 150px;
 }
-.onboarding-provider-list > form > .mx-field + button + button,
-.onboarding-provider-row > button:last-child {
-  grid-column: 4;
-}
-.onboarding-provider-list > form > .mx-field + button,
-.onboarding-provider-row > .onboarding-provider-action,
-.onboarding-provider-row:not(:has(> .onboarding-provider-action)) > button:last-child {
-  grid-column: 5;
+.onboarding-provider-list > form > button[type="submit"] {
+  order: 1;
 }
 .onboarding-model-section {
   display: grid;
@@ -331,15 +336,9 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   height: var(--mx-hairline);
   background: var(--mx-border);
 }
-.onboarding-provider-list form > div,
-.onboarding-provider-row > div {
-  min-width: 150px;
-  flex: 1;
+.onboarding-provider-name {
+  min-width: 0;
   display: grid;
-}
-.onboarding-provider-list form > div,
-.onboarding-provider-row > div {
-  grid-column: 1;
   gap: 5px;
 }
 .onboarding-provider-list b {
@@ -354,9 +353,15 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   font-weight: var(--mx-weight-regular);
   line-height: var(--mx-line-meta);
 }
-.onboarding-provider-list .connected {
+.onboarding-provider-list small.connected {
   color: var(--mx-success);
-  font-size: var(--mx-font-meta);
+}
+/* The rows of a card of its own (the model), at the list's inset. */
+.onboarding-rows {
+  flex: none;
+  padding: 0 24px;
+  border-radius: var(--mx-radius-lg);
+  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
 }
 /* Step prose primitives */
 .onboarding-note {
@@ -421,10 +426,9 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   gap: 6px 10px;
 }
 /* Card copy owns its margins: settings.css (which zeroes dialog <p>) is not
-   loaded with the wizard, so the UA's 1em paragraph margins leaked in. */
+   loaded with the wizard, so the UA's 1em paragraph margins would apply. */
 .onboarding-card-title,
-.onboarding-card-text,
-.onboarding-card-meta {
+.onboarding-card-text {
   margin: 0;
 }
 .onboarding-card-title {
@@ -438,11 +442,7 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   font-size: var(--mx-font-code);
   line-height: var(--mx-line-ui);
 }
-.onboarding-card-meta {
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-minor);
-}
-/* Actions sit bottom-right over a hairline; a note takes the left. */
+/* Actions sit bottom-right over a hairline. */
 .onboarding-card-actions {
   margin-top: 4px;
   padding-top: 14px;
@@ -452,11 +452,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   flex-wrap: wrap;
   gap: 8px;
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.onboarding-card-actions > small {
-  margin-right: auto;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
 }
 /* Final completion step (centered milestone emblem, heading, quiet GitHub note). */
 .onboarding-complete {
@@ -569,9 +564,6 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
   .onboarding-dialog {
     padding: 18px 30px 14px;
   }
-  .onboarding-dialog h1 {
-    font-size: 23px;
-  }
   .onboarding-hero p {
     margin-top: 6px;
   }
@@ -586,40 +578,9 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
     width: 176px;
     margin-bottom: 8px;
   }
-  .onboarding-dialog .onboarding-complete-title {
-    font-size: 21px;
-  }
   .onboarding-complete-note {
     margin-top: 14px;
     padding-top: 10px;
-  }
-}
-
-/* Narrower than the one-row grid needs for the longest translation (German
-   needs about 873px in the shipped fonts, so 880px leaves rendering slack),
-   each row wraps instead: an API row's name and state on one line, its
-   controls on the next with the input taking the room they leave, the main
-   action still last. */
-@media (min-width: 641px) and (max-width: 880px) {
-  .onboarding-provider-list {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .onboarding-provider-list > form,
-  .onboarding-provider-row {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px 10px;
-  }
-  .onboarding-provider-list > form > div {
-    flex: 1 0 100%;
-  }
-  .onboarding-provider-list > form > .mx-field {
-    flex: 1 1 150px;
-  }
-  .onboarding-provider-list > form > .mx-field + button,
-  .onboarding-provider-row > .onboarding-provider-action {
-    order: 1;
   }
 }
 
@@ -663,10 +624,18 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
     justify-content: flex-end;
   }
   .onboarding-provider-list > form,
-  .onboarding-provider-row {
+  .onboarding-provider-row:not(.onboarding-provider-fold) {
     display: flex;
     align-items: stretch;
-    flex-direction: column;
+    flex-flow: column;
+    gap: 0;
+  }
+  .onboarding-provider-list > form > :is(.onboarding-provider-name, .mx-field, button[type="submit"]) {
+    flex: none;
+    order: 0;
+  }
+  .onboarding-provider-fold {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
   .onboarding-complete-mark {
     width: 176px;

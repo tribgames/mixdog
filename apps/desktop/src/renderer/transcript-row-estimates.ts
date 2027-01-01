@@ -93,9 +93,8 @@ function itemMarkdownFeatures(item: TranscriptItem | undefined): string {
   return features;
 }
 
-/** A message another session or a bot sent carries its sender's tag: its heights are apart from the reader's own, and
- *  from those stored under `|sent`, when it was drawn another way. '' for the reader's own, whose heights stay as they
- *  were stored. */
+/** A message another session or a bot sent carries its sender's tag: its heights are apart from the reader's own.
+ *  '' for the reader's own, whose heights stay as they were stored. */
 function sentInAs(item: TranscriptItem | undefined): string {
   return messageSenderOf(item) ? '|tagged' : '';
 }

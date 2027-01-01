@@ -270,6 +270,18 @@ impl CycleScheduler {
         Arc::clone(&self.0).start_run(config, options)
     }
 
+    /// A run of its own over the rows that got no recap: one in flight ends first, so a repair is never answered by a run
+    /// that leaves them to their cooldown.
+    pub async fn retry_failed_run(&self, config: Value) -> Result<Cycle1Result> {
+        loop {
+            let running = self.0.in_flight.lock().expect("in flight").as_ref().map(|(_, run)| run.clone());
+            let Some(run) = running else { break };
+            let _ = run.await;
+        }
+        let options = Cycle1Options { retry_failed: true, ..Cycle1Options::default() };
+        self.start_cycle1_run(config, options).await.map_err(run_failure)
+    }
+
     /// `awaitCycle1Run`: the run in flight or a new one; a caller deadline hands back the
     /// skipped marker instead of waiting out a long run.
     pub async fn await_cycle1_run(&self, config: Value, options: Cycle1Options) -> Result<Cycle1Result> {
@@ -324,12 +336,14 @@ impl Inner {
         let now = (self.now)();
         self.set_last_run("cycle1_heartbeat", now).await?;
         let skipped = result.skipped_in_flight;
-        let all_failed = !skipped && result.chunks == 0 && result.processed == 0 && result.skipped > 0;
+        let organized = result.chunks > 0 || result.processed > 0;
+        let all_failed = !skipped && !organized && result.skipped > 0;
         if !skipped && !result.coalesced_retry_noop && !all_failed {
             self.set_last_run("cycle1", now).await?;
         }
-        if !skipped && !result.coalesced_retry_noop {
-            self.ledger.mark_done("cycle1", !all_failed, all_failed.then_some("all rows skipped")).await;
+        // A run that found nothing to do says nothing of the cycle's health: no success, and no end to a row of failures.
+        if !skipped && !result.coalesced_retry_noop && (organized || all_failed) {
+            self.ledger.mark_done("cycle1", organized, all_failed.then_some("all rows skipped")).await;
         }
         Ok(())
     }

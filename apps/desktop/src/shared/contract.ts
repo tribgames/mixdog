@@ -1371,8 +1371,12 @@ export interface DesktopApi {
             };
             /** Click-only submit form field/value rows (secrets masked). */
             formFields?: Array<{ label: string; value: string; masked?: boolean }>;
-            /** The whole text the step sends (secrets redacted, line breaks kept). */
+            /** The text the step sends (secrets redacted, line breaks kept), whole unless `sendTextOmitted`. */
             sendText?: string;
+            /** Characters that are sent but left out of `sendText`. */
+            sendTextOmitted?: number;
+            /** The step may send a text the card has none of. */
+            sendTextUnread?: boolean;
             /** The person may change it before allowing. */
             sendTextEditable?: boolean;
             paths: string[];
@@ -1467,6 +1471,9 @@ export interface DesktopApi {
    *  the phone size-owner claim/release on `termResize`. Absent/false on an
    *  older host, where the phone sends plain fit resizes only. */
   readonly remoteTermSizeOwner?: boolean;
+  /** Paired web app: the current host did not advertise `approvalInstead`, so a hand-over card takes no typed answer.
+   *  Absent on this desktop, whose host always takes one. */
+  readonly remoteInsteadRefused?: boolean;
   /** Paired web app: whether the current host advertised `usageRequests` and
    *  serves `getUsageRequests`. Absent on this desktop, whose host always does. */
   readonly remoteUsageRequests?: boolean;

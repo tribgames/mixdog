@@ -1122,7 +1122,7 @@ html[data-mixdog-mobile-tabs]
   display: none;
 }
 /* ── Mobile dialogs ── the modal layer covers exactly the visible screen, and
-   Settings and the command surfaces (usage, context, doctor, fork) fill it. */
+   Settings and the command surfaces (usage, context, fork) fill it. */
 html[data-mixdog-mobile-tabs] .mixdog-settings-layer {
   --settings-layer-safe-top: max(12px, env(safe-area-inset-top, 0px));
   --settings-layer-safe-bottom: max(12px, env(safe-area-inset-bottom, 0px));
@@ -1165,37 +1165,29 @@ html[data-mixdog-mobile-tabs] .command-surface .command-surface-header-actions {
 html[data-mixdog-mobile-tabs] .command-surface .mixdog-settings__close {
   order: -1;
 }
-/* The diagnostics and fork surfaces stack down to the screen's floor, where their actions rest. */
+/* The fork surface stacks down to the screen's floor, where its actions rest. */
 html[data-mixdog-mobile-tabs]
   .mixdog-settings-layer
-  > .command-surface:is([data-surface="doctor"], [data-surface="inherit"])
+  > .command-surface[data-surface="inherit"]
   :is(
     .mixdog-settings__body,
     .mixdog-settings__body > .pane-surface-gate > .pane-surface-gate-content,
     .command-surface-content,
-    .doctor-surface,
     .inherit-surface
   ) {
   display: flex;
   flex-direction: column;
 }
-html[data-mixdog-mobile-tabs]
-  .mixdog-settings-layer
-  > .command-surface:is([data-surface="doctor"], [data-surface="inherit"])
-  .mixdog-settings__body {
+html[data-mixdog-mobile-tabs] .mixdog-settings-layer > .command-surface[data-surface="inherit"] .mixdog-settings__body {
   flex: 1 1 auto;
 }
 html[data-mixdog-mobile-tabs]
   .mixdog-settings-layer
-  > .command-surface:is([data-surface="doctor"], [data-surface="inherit"])
-  :is(.mixdog-settings__body > .pane-surface-gate, .command-surface-content, .doctor-surface, .inherit-surface) {
+  > .command-surface[data-surface="inherit"]
+  :is(.mixdog-settings__body > .pane-surface-gate, .command-surface-content, .inherit-surface) {
   flex: 1 0 auto;
 }
-html[data-mixdog-mobile-tabs]
-  .mixdog-settings-layer
-  > .command-surface
-  :is(.doctor-surface, .inherit-surface)
-  > footer {
+html[data-mixdog-mobile-tabs] .mixdog-settings-layer > .command-surface .inherit-surface > footer {
   margin-top: auto;
 }
 html[data-mixdog-mobile-tabs] .mixdog-settings-layer > .mixdog-settings-v2 {
@@ -1463,6 +1455,7 @@ html[data-mixdog-mobile-tabs] :is(.onboarding-layer, .schedules-dialog-layer, .m
 html[data-mixdog-mobile-tabs] .onboarding-dialog {
   width: 100%;
   height: 100%;
+  max-height: min(720px, 100%);
   border-radius: var(--mx-popup-radius-card);
 }
 html[data-mixdog-mobile-tabs] :is(.schedules-dialog, .mx-dialog) > header {

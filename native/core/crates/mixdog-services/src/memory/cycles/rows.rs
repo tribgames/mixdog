@@ -54,6 +54,14 @@ pub struct Plan {
     pub preset: Option<Value>,
     pub timeout: f64,
     pub concurrency: f64,
+    /// Takes the rows that got no recap at once, their cooldown and their session's quiet time aside.
+    pub retry_failed: bool,
+}
+impl Plan {
+    /// The time the cooldowns are read at: for a retry, one by which every cooldown is over.
+    pub fn due_at(&self, now: i64) -> i64 {
+        if self.retry_failed { now + OMITTED_COOLDOWN_MAX_MS + 1 } else { now }
+    }
 }
 
 /// `resolveCycle1Plan`; `default_preset` is `resolveMaintenancePreset('memory')`.
@@ -88,6 +96,7 @@ pub fn resolve_cycle1_plan(config: &Value, caller_deadline_ms: Option<f64>, defa
         preset: default_preset,
         timeout: if caller_deadline > 0.0 { js_min(base_timeout, js_max(5000.0, caller_deadline - 1000.0)) } else { base_timeout },
         concurrency,
+        retry_failed: false,
     }
 }
 
@@ -205,16 +214,25 @@ pub async fn fetch_cycle1_rows(db: &Db, plan: &Plan, now: i64, left_out: &[Strin
     let backfill_param = if only { "$5" } else { "$4" };
     let left_out_param = if only { "$6" } else { "$7" };
     let (quiet_cut, force_cut) = (now - plan.session_quiet_ms as i64, now - plan.session_force_age_ms as i64);
+    let missed = if plan.retry_failed {
+        format!(
+            "\n          OR EXISTS (\n            SELECT 1 FROM entries missed\n            WHERE missed.session_id = eligible_sessions.session_id AND missed.reviewed_at IS NOT NULL AND {}\n          )",
+            cycle1_unchunked_sql("missed")
+        )
+    } else {
+        String::new()
+    };
     let due_sql = if only {
         String::new()
     } else {
         let at = 5;
         format!(
-            "WHERE oldest_ts <= ${}\n          OR NOT EXISTS (\n            SELECT 1 FROM entries active\n            WHERE active.session_id = eligible_sessions.session_id AND active.ts > ${}\n          )",
+            "WHERE oldest_ts <= ${}\n          OR NOT EXISTS (\n            SELECT 1 FROM entries active\n            WHERE active.session_id = eligible_sessions.session_id AND active.ts > ${}\n          ){missed}",
             at + 1,
             at
         )
     };
+    let due_at = plan.due_at(now);
     let sql = format!(
         "WITH eligible_sessions AS (
        SELECT session_id, MAX(ts) AS latest_ts, MAX(id) AS latest_id, MIN(ts) AS oldest_ts
@@ -262,9 +280,9 @@ pub async fn fetch_cycle1_rows(db: &Db, plan: &Plan, now: i64, left_out: &[Strin
     // Placeholders are positional: $1 cap, $2 now, $3 rows per session, then either the session
     // filter and the backfill ($4, $5) or the backfill and the quiet and force cut-offs ($4..$6), then the sessions left out.
     let rows = if only {
-        db.query(sql.as_str(), &[&session_cap, &now, &per_session, &plan.only_session_id, &backfill, &left_out]).await?
+        db.query(sql.as_str(), &[&session_cap, &due_at, &per_session, &plan.only_session_id, &backfill, &left_out]).await?
     } else {
-        db.query(sql.as_str(), &[&session_cap, &now, &per_session, &backfill, &quiet_cut, &force_cut, &left_out]).await?
+        db.query(sql.as_str(), &[&session_cap, &due_at, &per_session, &backfill, &quiet_cut, &force_cut, &left_out]).await?
     };
     Ok(rows.iter().map(|row| Fetched { row: row_of(row), item: row.get("item_id"), due: row.get("due") }).collect())
 }

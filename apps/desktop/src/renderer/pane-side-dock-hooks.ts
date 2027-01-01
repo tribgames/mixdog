@@ -12,6 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
+import { onBrowserReturn } from './browser-takeover-input';
 import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
 import { PANE_DOCK_CLOSE_EVENT } from './pane-dock-chrome';
 import { commitWidthPref, paneOverlayRoom } from './pane-side-dock-model';
@@ -27,6 +28,7 @@ import { expandedDockRect } from './surface-slots';
 import { isActiveResize, onActiveResizeEnd, useResizeGesture } from './resize-gesture';
 import { SIDE_FILE_PROBLEMS_DEFAULT_HEIGHT } from './side-file-problems';
 import type { SideFileChrome } from './side-surface-strip';
+import { useStableEvent } from './use-stable-event';
 
 /**
  * Lazy panel mounting. The focused pane may hidden-mount its shell after
@@ -697,4 +699,26 @@ export function useDockCloseRequest(
     window.addEventListener(PANE_DOCK_CLOSE_EVENT, onCloseRequest);
     return () => window.removeEventListener(PANE_DOCK_CLOSE_EVENT, onCloseRequest);
   }, [active, surface, focused, onClose, sessionId, shownSessionId]);
+}
+
+/** The user is done with the page handed to them: a dock `covering` the conversation of `sessionId` gives it back. Where
+ *  they did not press for it here (another device, its time, the agent ended it), only the phone's sheet goes. */
+export function useTakeoverReturn({
+  browserShowing,
+  sessionId,
+  mobileSheet,
+  covering,
+  onReturn,
+}: {
+  browserShowing: boolean;
+  sessionId: string;
+  mobileSheet: boolean;
+  covering: RefObject<boolean>;
+  onReturn: () => void;
+}) {
+  // One subscription for good: a conversation can tell of the end in the very commit that draws the dock again.
+  const comeBack = useStableEvent((viewer: string, here: boolean) => {
+    if (browserShowing && viewer === sessionId && covering.current && (here || mobileSheet)) onReturn();
+  });
+  useEffect(() => onBrowserReturn(comeBack), [comeBack]);
 }

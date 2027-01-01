@@ -193,10 +193,6 @@
 .sidebar-dialog-loading > svg {
   animation: var(--mx-motion-spin);
 }
-/* The guided-setup card is fixed-size, so it follows the shorter layer too. */
-.onboarding-dialog {
-  height: min(720px, 100%);
-}
 /* The card SETTLES into place: a 2% scale under the fade reads as the card
    arriving rather than a cut, and — unlike a translate — never touches the
    layer's scroll box. The scrim fades on its own clock so the shell dims

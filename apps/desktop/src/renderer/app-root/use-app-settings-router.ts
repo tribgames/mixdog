@@ -13,6 +13,7 @@ import type { Snapshot } from '../desktop-types';
 import {
   followSettingsWindow,
   openSettingsWindow,
+  reportSettingsTour,
   settingsHaveWindow,
   type SettingsTour,
 } from '../separate/settings-window';
@@ -88,6 +89,8 @@ export function useAppSettingsRouter({
         return;
       }
       if (!desktopFeatureEnabled('settings')) return;
+      // Settings asked for anything else no longer show the tour's stop.
+      if (!tour) reportSettingsTour('skip');
       const page = section === 'memory' ? 'memory-enabled' : section;
       if (settingsHaveWindow()) {
         setCommandSurface(null);

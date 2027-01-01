@@ -22,6 +22,8 @@ export interface DesktopSessionWorkspace {
   /** Monotonic; pass it back as `expectedRevision` to detect a stale menu. */
   revision: number;
   transition: { state: DesktopWorkspaceTransitionState; txId: string | null };
+  /** When the cleanup's removal of this folder was undone, told once as it stands again. */
+  restoredAt?: number | null;
 }
 
 export type DesktopBranchOccupancyKind = 'current' | 'session' | 'external' | 'free';

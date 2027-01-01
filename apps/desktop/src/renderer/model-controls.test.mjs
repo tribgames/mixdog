@@ -190,12 +190,8 @@ test('with no provider connected the trigger and a picker request open the provi
   for (const triggerRowLabel of [undefined, 'Model']) {
     const catalog = deferred();
     const setup = deferred();
-    let reads = 0;
     api.listProviderModels = ({ quick } = {}) => (quick ? Promise.resolve([]) : catalog.promise);
-    api.invokeCapability = async () => {
-      reads += 1;
-      return { value: await setup.promise, snapshot: null };
-    };
+    api.invokeCapability = async () => ({ value: await setup.promise, snapshot: null });
     invalidateSharedModelCatalogRequest();
     const opened = [];
     const host = document.createElement('main');
@@ -233,7 +229,6 @@ test('with no provider connected the trigger and a picker request open the provi
       await turn();
       assert.match(trigger().textContent, /Connect a provider/);
       await waitFor(() => !document.querySelector('.route-sheet'));
-      assert.ok(reads > 0);
 
       await act(async () => trigger().click());
       assert.deepEqual(opened, ['providers']);

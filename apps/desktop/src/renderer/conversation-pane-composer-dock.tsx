@@ -3,6 +3,7 @@ import {
   type ComponentProps,
   type RefObject,
   useContext,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -31,6 +32,7 @@ import { SessionBranchPicker } from './session-branch-picker';
 import { type SessionRailCategory, useHiddenSessionRailSections } from './session-rail-folds';
 import { type PaneHandOver, PaneHandOverContext, sessionRailPlace, useSessionRailSlot } from './session-rail-layout';
 import { PanePresentationContext } from './pane-presentation';
+import { projectFolderRestored } from './project-file-changes';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
 import { deferredModule, useDeferredModule } from './deferred-module';
 import { useAgentChatSession } from './agent-chat-mode';
@@ -467,6 +469,11 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   if (draftMode) projectScope = activeProjectPath;
   else if (held) projectScope = '';
   const workspace = routeSnapshot.workspace ?? null;
+  const restoredAt = workspace?.restoredAt;
+  const restoredFolder = workspace?.cwd;
+  useEffect(() => {
+    if (restoredAt && restoredFolder) projectFolderRestored(restoredFolder);
+  }, [restoredAt, restoredFolder]);
   const branchPicker = useMemo<ComposerPickers>(
     () => ({
       branch: (

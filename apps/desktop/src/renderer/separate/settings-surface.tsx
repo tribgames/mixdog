@@ -1,4 +1,4 @@
-import { type ComponentType, lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { type ComponentType, lazy, Suspense, useEffect, useState } from 'react';
 
 import type { SeparatePart } from '../../shared/separate-window';
 import { RemoteClaimPrompt } from '../RemoteClaimPrompt';
@@ -9,9 +9,10 @@ import { loadWorktreeSettings } from '../settings/worktree-settings-store';
 import {
   COMPOSE_EVENT,
   SETTINGS_EVENTS,
-  SETTINGS_TOUR_ENDED_EVENT,
+  SETTINGS_TOUR_EVENT,
   type SettingsHandover,
   type SettingsTour,
+  type SettingsTourNews,
 } from './settings-window';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 
@@ -19,11 +20,25 @@ type SettingsPart = Extract<SeparatePart, { kind: 'settings' }>;
 
 void loadWorktreeSettings();
 
-const Tour: ComponentType<{ tour: SettingsTour; onClose(finished: boolean, handedOff: boolean): void }> = lazy(() =>
-  Promise.all([import('../StarterGuide'), import('../StarterTour')]).then(([{ starterTours }, { StarterTour }]) => ({
-    default: ({ tour, onClose }: { tour: SettingsTour; onClose(finished: boolean, handedOff: boolean): void }) => (
-      <StarterTour stops={starterTours()[tour]} onClose={onClose} />
-    ),
+/** The stop of the starter guide's tour that stands in settings; the main window walks the tour. */
+type TourProps = { tour: SettingsTour; onNews(what: SettingsTourNews['what']): void };
+const Tour: ComponentType<TourProps> = lazy(() =>
+  Promise.all([import('../starter-stops'), import('../StarterTour')]).then(([{ starterStops }, { StarterTour }]) => ({
+    default: ({ tour, onNews }: TourProps) => {
+      const stop = starterStops().find(({ id }) => id === tour.stop);
+      return stop ? (
+        <StarterTour
+          stop={stop}
+          turn={tour.turn}
+          total={tour.total}
+          onSeen={() => onNews('seen')}
+          onNext={() => onNews('next')}
+          onBack={tour.turn > 1 ? () => onNews('back') : undefined}
+          onSkip={() => onNews('skip')}
+          onAbsent={() => onNews('absent')}
+        />
+      ) : null;
+    },
   }))
 );
 
@@ -56,13 +71,10 @@ function Surface({ handover, onClose }: SeparateSurfaceProps<SettingsPart>) {
   useState(() => askDialog(handover));
   useEffect(() => askDialog(handover), [handover]);
   const [toured, setToured] = useState<unknown>(null);
-  const endTour = useCallback(
-    (finished: boolean, handedOff: boolean) => {
-      setToured(handover);
-      tell(SETTINGS_TOUR_ENDED_EVENT, { finished, handedOff });
-    },
-    [handover]
-  );
+  const tellTour = (what: SettingsTourNews['what']) => {
+    if (what !== 'seen') setToured(handover);
+    tell(SETTINGS_TOUR_EVENT, { stop: tour?.stop, what } satisfies SettingsTourNews);
+  };
   return (
     <>
       <SettingsView
@@ -76,7 +88,7 @@ function Surface({ handover, onClose }: SeparateSurfaceProps<SettingsPart>) {
       <RemoteClaimPrompt />
       {tour && toured !== handover && (
         <Suspense fallback={null}>
-          <Tour tour={tour} onClose={endTour} />
+          <Tour tour={tour} onNews={tellTour} />
         </Suspense>
       )}
     </>

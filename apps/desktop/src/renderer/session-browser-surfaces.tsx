@@ -46,6 +46,7 @@ type SessionBrowserSurfaceRenderProps = {
   active: boolean;
   foreground: boolean;
   parked: boolean;
+  covering: boolean;
   expanded: boolean;
   onToggleExpanded(): void;
 };
@@ -136,6 +137,7 @@ export function useSessionBrowserSurfaces(
             // Every inactive page keeps its guest laid out at full size (an
             // Electron guest stops repainting otherwise), the exiting one too.
             parked: !active,
+            covering: selected?.[0].dataset.covering === 'true',
             expanded: surface.expanded && foreground,
             onToggleExpanded: () => {
               surface.expanded = !surface.expanded;
@@ -265,12 +267,15 @@ export function SessionBrowserSlot({
   active,
   foreground,
   exiting = false,
+  covering,
 }: {
   controller: SessionBrowserSurfaceController;
   sessionId: string;
   active: boolean;
   foreground: boolean;
   exiting?: boolean;
+  /** The slot's dock lies over its conversation. */
+  covering: boolean;
 }) {
   const slotRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
@@ -279,6 +284,16 @@ export function SessionBrowserSlot({
     controller.registerSlot(sessionId, node, active, foreground, exiting);
     return () => controller.unregisterSlot(sessionId, node);
   }, [active, controller, exiting, foreground, sessionId]);
+  // Not a new registration: an expanded surface without a slot for a moment folds.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `covering` is read from the slot's own attribute
+  useLayoutEffect(() => controller.refresh(sessionId), [controller, covering, sessionId]);
   useSlotRemeasure(slotRef, active, controller, sessionId, true);
-  return <div ref={slotRef} className={BROWSER_SLOT_CLASS} data-browser-session-id={sessionId} />;
+  return (
+    <div
+      ref={slotRef}
+      className={BROWSER_SLOT_CLASS}
+      data-browser-session-id={sessionId}
+      data-covering={covering ? 'true' : undefined}
+    />
+  );
 }

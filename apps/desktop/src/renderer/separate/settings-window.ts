@@ -20,12 +20,19 @@ import {
   takeSshHostRequest,
 } from '../settings/connection-intent';
 import type { SettingsSection } from '../settings/settings-items';
+import { START_STARTER_TOUR_EVENT } from '../starter-guide-gate';
 import { PROVIDER_ACCOUNTS_CHANGED } from '../usage-account-pools';
 import { NEW_TASK_IN_WORKTREE_EVENT } from '../worktree-session-events';
 import { canSeparate } from './surfaces';
 
-/** The tours of the starter guide that point into settings. */
-export type SettingsTour = 'provider' | 'remote';
+/** A stop of the starter guide's tour that points into settings (starter-stops.ts), and its place in the tour. */
+export type SettingsTour = { stop: string; turn: number; total: number };
+
+/** What became of that stop: `closed` is the window's own end and names none. */
+export type SettingsTourNews = {
+  stop?: string;
+  what: 'seen' | 'next' | 'back' | 'skip' | 'absent' | 'closed';
+};
 
 /** What settings start from in their window. */
 export type SettingsHandover = {
@@ -55,13 +62,20 @@ export const SETTINGS_EVENTS: Readonly<Record<string, boolean>> = {
   [NEW_TASK_IN_WORKTREE_EVENT]: true,
   [SHOW_IMPORTED_CHATS_EVENT]: true,
   'mixdog:open-onboarding': true,
+  [START_STARTER_TOUR_EVENT]: true,
 };
 
 export const COMPOSE_EVENT = 'mixdog:compose-text';
-/** `detail: { finished, handedOff }`, as StarterTour ends. */
-export const SETTINGS_TOUR_ENDED_EVENT = 'mixdog:settings-tour-ended';
+/** `detail`: SettingsTourNews. */
+export const SETTINGS_TOUR_EVENT = 'mixdog:settings-tour';
 
 export const settingsHaveWindow = (): boolean => canSeparate('settings');
+
+/** Tells this window what became of the tour's stop in settings. */
+export function reportSettingsTour(what: SettingsTourNews['what']): void {
+  const detail: SettingsTourNews = { what };
+  window.dispatchEvent(new CustomEvent(SETTINGS_TOUR_EVENT, { detail }));
+}
 
 export function openSettingsWindow(page: Pick<SettingsHandover, 'section' | 'tour'>): void {
   const handover: SettingsHandover = {
@@ -71,6 +85,7 @@ export function openSettingsWindow(page: Pick<SettingsHandover, 'section' | 'tou
   };
   void window.mixdogDesktop.separate?.open({ kind: 'settings' }, handover).catch((error: unknown) => {
     console.error('The window of the settings did not open:', error);
+    reportSettingsTour('closed');
   });
 }
 
@@ -86,15 +101,16 @@ export function prepareSettingsWindow(): void {
 function receive(event: SeparateEvent): void {
   if (event.part.kind !== 'settings') return;
   if (event.type === 'closed') {
-    window.dispatchEvent(new CustomEvent(SETTINGS_TOUR_ENDED_EVENT, { detail: { finished: false, handedOff: false } }));
+    reportSettingsTour('closed');
     return;
   }
   if (event.type !== 'message') return;
   const { name, detail, raise } = event.message;
   if (name === COMPOSE_EVENT) sendTextToComposer(String(detail ?? ''));
-  else if (name === SETTINGS_TOUR_ENDED_EVENT || Object.hasOwn(SETTINGS_EVENTS, name))
+  else if (name === SETTINGS_TOUR_EVENT || Object.hasOwn(SETTINGS_EVENTS, name))
     window.dispatchEvent(new CustomEvent(name, { detail }));
-  if (raise) closeSettingsWindow();
+  // The tour closes settings itself, or starts in them.
+  if (raise && name !== START_STARTER_TOUR_EVENT) closeSettingsWindow();
 }
 
 /** The main window's side: what settings say in their window happens in this one too. */

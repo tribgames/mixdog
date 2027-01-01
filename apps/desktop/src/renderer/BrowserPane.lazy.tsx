@@ -40,6 +40,7 @@ import {
 } from './browser-pane-surface';
 import { requestBrowserInMain } from './browser-main-request';
 import { useBrowserRemoteDriving } from './browser-remote-drive';
+import { useFinishableTakeover } from './browser-takeover-state';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 
 import { t } from './i18n';
@@ -65,6 +66,7 @@ import {
   clearBorrowedBrowserTab,
   useBorrowedBrowserTab,
 } from './browser-pane-borrowed-tab';
+import { RemoteTakeoverRow } from './RemoteBrowserChrome';
 import RemoteBrowserPane from './RemoteBrowserPane';
 import { IsolatedBrowserView } from './IsolatedBrowserView';
 import type { BrowserPageElement } from './browser-page-client';
@@ -76,6 +78,8 @@ export interface BrowserPaneProps {
   active: boolean;
   foreground: boolean;
   parked?: boolean;
+  /** The pane lies over its conversation, and with it over the card of a page handed to the user. */
+  covering?: boolean;
   focusAddressOnActivate?: boolean;
   expanded?: boolean;
   onToggleExpanded?(): void;
@@ -297,6 +301,7 @@ function DesktopBrowserPane({
   borrowed = null,
   active,
   parked = false,
+  covering = false,
   focusAddressOnActivate = true,
   expanded = false,
   onToggleExpanded,
@@ -386,7 +391,9 @@ function DesktopBrowserPane({
   useInitialAddress(webviewRef, mainTab, initialUrl, navigate);
   const painted = useGuestPainted(webviewRef);
 
-  const activeTabTitle = tabs.find((tab) => tab.active)?.title ?? '';
+  const activeTab = tabs.find((tab) => tab.active);
+  const activeTabTitle = activeTab?.title ?? '';
+  const takeover = useFinishableTakeover(sessionId, activeTab?.id ?? '', paneSessionId, tabs);
   const ownTabs = useTabsHere('browser', sessionId, tabs);
   const stripTabs = borrowed ? borrowedStripTabs(tabs, borrowed) : ownTabs;
   useBorrowedPageGone(webviewRef, Boolean(borrowed), stripTabs.length, paneSessionId);
@@ -588,6 +595,7 @@ function DesktopBrowserPane({
           </div>
         )}
       </div>
+      {covering && takeover && <RemoteTakeoverRow key={takeover.id} request={takeover} />}
     </div>
   );
 }

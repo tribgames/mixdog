@@ -78,3 +78,16 @@ test('useAppSettingsRouter opens the settings dialog at the requested section', 
   }
   await unmount();
 });
+
+test('settings asked for outside the tour end its stop there; its own opening and the Extensions view do not', async () => {
+  const { hook, unmount } = await mountRouter();
+  const news = [];
+  window.addEventListener('mixdog:settings-tour', (event) => news.push(event.detail));
+  const open = (...request) => act(async () => hook.current.openSettings(...request));
+  await open('connection', { stop: 'remote', turn: 1, total: 1 });
+  await open('plugins');
+  assert.deepEqual(news, []);
+  await open('theme');
+  assert.deepEqual(news, [{ what: 'skip' }]);
+  await unmount();
+});

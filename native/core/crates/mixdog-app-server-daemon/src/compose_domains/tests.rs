@@ -68,7 +68,23 @@ use crate::compose::ComposeConfig;
 use crate::compose::Models;
 use crate::compose::compose;
 use adapters::DoctorHost;
+use adapters::LateDomains;
+use adapters::ServiceDoctor;
+use mixdog_ai::catalog::CatalogSnapshot;
+use mixdog_ai::catalog::ModelRecord;
+use mixdog_ai::catalog::ProviderStatus;
+use mixdog_core_api::CoreRequest;
+use mixdog_core_api::Reply;
+use mixdog_core_api::ids::ConnectionId;
+use mixdog_core_api::ids::Method;
+use mixdog_core_api::service::Admit;
+use mixdog_core_api::service::DomainService;
+use mixdog_core_domains::domains::diagnostics::DoctorSources;
 use mixdog_core_domains::domains::diagnostics::Probe;
+use mixdog_core_domains::domains::diagnostics::Repair;
+use mixdog_protocol::ProviderId;
+use mixdog_remote::access::LinkState;
+use std::path::PathBuf;
 
 const EXPECTED_SETUP_ACTIONS: [&str; 31] = [
     "install_local_model",
@@ -258,10 +274,7 @@ impl DoctorHost for Quiet {
     async fn automation_active(&self) -> Result<bool, mixdog_core_domains::domains::diagnostics::ProbeFailed> {
         Err(mixdog_core_domains::domains::diagnostics::ProbeFailed)
     }
-    async fn hooks_status(&self) -> Probe {
-        Ok(None)
-    }
-    async fn session_log_migration(&self) -> Probe {
+    async fn hooks_status(&self, _: Option<&mixdog_core_api::ids::ThreadId>) -> Probe {
         Ok(None)
     }
     async fn bridge(&self, _: &str) -> mixdog_core_domains::domains::diagnostics::BridgeState {
@@ -311,8 +324,8 @@ impl ExtensionHost for Quiet {
     }
     fn invalidate_skills(&self) {}
     async fn flush_skills_save(&self) {}
-    async fn current_cwd(&self, _: Option<&str>) -> Result<std::path::PathBuf, String> {
-        Ok(std::path::PathBuf::new())
+    async fn current_cwd(&self, thread: Option<&str>) -> Result<std::path::PathBuf, String> {
+        Ok(thread.map(std::path::PathBuf::from).unwrap_or_default())
     }
     async fn plugin_mcp_summary(&self, _: Option<&str>) -> Result<Value, String> {
         Ok(Value::Object(serde_json::Map::new()))
@@ -356,10 +369,14 @@ impl ThreadOpGates for NoThreads {
 }
 
 fn remote(dir: &Path) -> Arc<RemoteRuntime> {
+    remote_at(dir, None)
+}
+
+fn remote_at(dir: &Path, relay_url: Option<String>) -> Arc<RemoteRuntime> {
     Arc::new(RemoteRuntime::new(
         RuntimeConfig {
             dir: dir.to_path_buf(),
-            relay_url: None,
+            relay_url,
             app_version: None,
             durability: mixdog_rt::testing::tokens().durability_io,
             cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
@@ -372,6 +389,106 @@ fn remote(dir: &Path) -> Arc<RemoteRuntime> {
         },
         Box::new(|_| Box::new(Quiet)),
     ))
+}
+
+/// A check of phone access reads what the runtime holds: nothing is written, and access that cannot connect is no
+/// problem to report.
+#[tokio::test]
+#[allow(clippy::disallowed_methods, reason = "the test lays out and looks at its profile files on the test thread")]
+async fn the_phone_check_writes_nothing_and_has_no_problem_without_a_relay() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("device.json"), "{}").unwrap();
+    let remote = remote(dir.path());
+    let state = crate::domain_seams::doctor::phone_state(&remote);
+    assert!(!dir.path().join("remote-activated.json").exists(), "the check wrote to the profile");
+    assert_eq!(state, json!({ "state": "off" }));
+}
+
+#[tokio::test]
+async fn the_phone_link_is_connecting_before_it_is_down() {
+    let dir = tempfile::tempdir().unwrap();
+    // Nothing listens on port 1: the dial goes on without an answer.
+    let remote = remote_at(dir.path(), Some("ws://127.0.0.1:1".to_owned()));
+    remote.start(true).await.unwrap();
+    assert_eq!(crate::domain_seams::doctor::phone_state(&remote), json!({ "state": "connecting" }));
+    assert_eq!(remote.link_state_after(std::time::Duration::ZERO), LinkState::Down);
+    remote.suspend();
+    assert_eq!(crate::domain_seams::doctor::phone_state(&remote), json!({ "state": "off" }));
+    remote.close().await;
+}
+
+#[test]
+fn a_chosen_model_is_gone_only_from_a_complete_listing_that_metadata_does_not_cover() {
+    let mut snapshot = CatalogSnapshot::default();
+    let provider = ProviderId::from("openai");
+    snapshot.models.insert(provider.clone(), vec![ModelRecord::new(provider.clone(), "kept")]);
+    let gone = |snapshot: &CatalogSnapshot, model: &str, known: bool| crate::domain_seams::doctor::model_is_gone(snapshot, "openai", model, || known);
+    assert!(!gone(&snapshot, "old", false), "a listing that did not succeed says nothing");
+    snapshot.status.insert(provider, ProviderStatus::Ok);
+    assert!(gone(&snapshot, "old", false));
+    assert!(!gone(&snapshot, "kept", false));
+    assert!(!gone(&snapshot, "old", true));
+}
+
+#[test]
+fn a_volume_is_low_below_the_disk_watchs_mark_and_unchecked_when_unread() {
+    use mixdog_fsio::space::{GIB, Space};
+    let low = |free: u64| crate::domain_seams::doctor::low_on_space(Some(Space { free, total: 1000 * GIB })).unwrap();
+    assert!(low(14 * GIB));
+    assert!(!low(16 * GIB));
+    assert!(crate::domain_seams::doctor::low_on_space(None).is_err());
+}
+
+struct Folders;
+
+#[async_trait]
+impl crate::domain_seams::doctor::HooksStatus for Folders {
+    async fn status(&self) -> Value {
+        json!({ "folder": Value::Null })
+    }
+    async fn status_at(&self, cwd: PathBuf) -> Value {
+        json!({ "folder": cwd.to_string_lossy() })
+    }
+}
+
+#[tokio::test]
+async fn the_hooks_are_those_of_the_asking_sessions_folder() {
+    let thread = ThreadId::from("session-folder");
+    let of = |thread| crate::domain_seams::doctor::hooks_for(&Quiet, &Folders, thread);
+    assert_eq!(of(Some(&thread)).await.unwrap(), Some(json!({ "folder": "session-folder" })));
+    assert_eq!(of(None).await.unwrap(), Some(json!({ "folder": Value::Null })));
+}
+
+#[derive(Default)]
+struct Reconnects(std::sync::Mutex<Vec<Value>>);
+
+#[async_trait]
+impl DomainService for Reconnects {
+    async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
+        self.0.lock().unwrap().push(req.params);
+        Ok(Reply::Value(json!({})))
+    }
+    fn methods(&self) -> &'static [&'static str] {
+        &["mcp/reconnectMcp"]
+    }
+    fn notify(&self, _: Method, _: Value, _: ConnectionId) -> Admit {
+        Admit::Accepted
+    }
+}
+
+#[tokio::test]
+async fn an_mcp_repair_reconnects_in_the_scope_of_the_session_that_asked() {
+    let reconnects = Arc::new(Reconnects::default());
+    let mut builder = DomainsBuilder::new();
+    builder.register(reconnects.clone()).unwrap();
+    let domains = Arc::new(builder.build());
+    let late = Arc::new(LateDomains::default());
+    assert!(late.bind(domains.clone()).is_ok());
+    let doctor = ServiceDoctor::new(late, Arc::new(Quiet));
+    let thread = ThreadId::from("th-1");
+    doctor.repair(&Repair::Mcp { name: "lost".into(), thread: Some(thread) }).await.unwrap();
+    let asked = reconnects.0.lock().unwrap();
+    assert_eq!((asked.len(), asked[0]["name"].as_str(), asked[0]["threadId"].as_str()), (1, Some("lost"), Some("th-1")));
 }
 
 /// The namespaces this composition builds services for.

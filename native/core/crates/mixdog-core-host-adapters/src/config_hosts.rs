@@ -117,7 +117,7 @@ pub struct ConfigHosts {
 
 impl ConfigHosts {
     /// `resolveRoute(config, {})`: the route a process boots with, from the saved config.
-    fn boot_route(&self) -> Option<Map<String, Value>> {
+    pub fn boot_route(&self) -> Option<Map<String, Value>> {
         let config = self.config.agent();
         resolve_route(&config, &Map::new(), &|provider, full| self.facts.is_known(provider, full)).ok()
     }

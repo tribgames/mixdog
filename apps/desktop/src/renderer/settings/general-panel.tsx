@@ -53,7 +53,8 @@ import {
   type SidePanelPosition,
 } from '../side-panel-preferences';
 import { setSessionTabMode, useSessionTabMode, type SessionTabMode } from '../session-tab-mode';
-import { useMobileRemoteSurface } from '../mobile-surface';
+import { isMobileDeviceSurface, useMobileRemoteSurface } from '../mobile-surface';
+import { START_STARTER_TOUR_EVENT } from '../starter-guide-gate';
 import { followHostDisplay } from '../host-display-sync';
 import { AutoSaveRow, ResourceRow, SelectRow, ToggleRow } from './capability-controls';
 import { label, rows, type PanelContext, sectionError } from './capability-data';
@@ -64,7 +65,7 @@ import { StatsSharingSetting } from './stats-sharing-setting';
 import { NARROW_SHELL_QUERY, TOUCH_POINTER_QUERY, useMediaBand } from '../use-responsive-shell-bands';
 import { reloadPage } from '../separate/reload-page';
 import { desktopBridge } from './desktop-bridge';
-import { Group } from '../ui/group';
+import { Group, Row } from '../ui/group';
 import { Button } from '../ui/primitives';
 
 function UiLanguageChoices({ pending }: Pick<PanelContext, 'pending'>) {
@@ -540,7 +541,14 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
       )}
       <TerminalScrollbackGroup pending={pending} />
       <SessionRetentionSettings pending={pending} />
-      <AutoCleanupSetting pending={pending} />
+      <AutoCleanupSetting pending={pending}>
+        {/* Phones and tablets have no tour. */}
+        {!isMobileDeviceSurface() && (
+          <Row title={t('Tutorial')} description={t('A walk through the main screens')} layout="auto">
+            <Button onClick={() => window.dispatchEvent(new Event(START_STARTER_TOUR_EVENT))}>{t('View again')}</Button>
+          </Row>
+        )}
+      </AutoCleanupSetting>
       <StatsSharingSetting pending={pending} />
     </>
   );

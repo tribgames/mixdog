@@ -4,6 +4,7 @@ import type { DesktopAgentPoolRow } from '../shared/contract';
 import { releaseApprovalSessionState } from './ApprovalCard';
 import { releaseBrowserPageRequests } from './browser-page-request';
 import { noteBrowserRemoteViewer } from './browser-remote-drive';
+import { lowerTakeoverBrowser } from './browser-takeover-input';
 import { releaseSessionDiff } from './session-diff-cache';
 import { releaseFullToolOutputs } from './tool-full-output';
 import { releaseSessionSkillCatalog } from './composer-skill-mentions';
@@ -69,9 +70,9 @@ export type HeldAgentLane = NonNullable<ReturnType<typeof useSessionLane>>;
  *  that session's own file tabs or diff. */
 type PendingDockReveal = 'visualize' | 'routines';
 
-/** The page a waiting browser reveal named (its session-local id, and how
- *  the owner conversation names the session); null when it named none. */
-export type PendingBrowserPage = { tabId: string; ownerName: string } | null;
+/** The page a waiting browser reveal named (its session-local id, how the owner conversation names the session, and the
+ *  session that hands it to the user); null when it named none. */
+export type PendingBrowserPage = { tabId: string; ownerName: string; handedOverBy: string } | null;
 
 /** The stored session surfaces; `stored` is false before this build ever
  *  wrote them (an upgrade: the pane-keyed terminals migrate, useAppSideDocks). */
@@ -308,6 +309,7 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
     (sessionId: string, surface: SessionSideSurface | null) => {
       if (surface && !opensHere(surface, borrowedOwner(sessionId, surface))) return;
       if (surface === 'browser') browserAutoRevealSuppressed.current.delete(sessionId);
+      else lowerTakeoverBrowser(sessionId);
       setPanelViewFront(sessionId, false);
       setSessionSurfaceSources((current) => withSessionSurfaceSource(current, sessionId, null));
       setSessionSideSurfaces((current) => withSessionSideSurface(current, sessionId, surface));
@@ -325,6 +327,7 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
         return;
       }
       if (!opensHere(surface, sourceSessionId)) return;
+      lowerTakeoverBrowser(hostSessionId);
       setPanelViewFront(hostSessionId, false);
       setSessionSurfaceSources((current) =>
         withSessionSurfaceSource(current, hostSessionId, { sessionId: sourceSessionId, surface })
@@ -355,6 +358,7 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
   const hideBrowserSurface = useCallback((sessionId: string) => {
     pendingBrowserAutoReveal.current.delete(sessionId);
     const borrowers = releaseBorrowedBrowserTabsOf(sessionId);
+    for (const viewer of [sessionId, ...borrowers]) lowerTakeoverBrowser(viewer);
     setSessionSideSurfaces((current) =>
       withoutBorrowedBrowsers(
         current.get(sessionId) === 'browser' ? withSessionSideSurface(current, sessionId, null) : current,
@@ -463,6 +467,7 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
       // Owners showing the deleted session's surfaces fold them too; every
       // borrowed page of it is forgotten, on screen or not.
       const borrowers = releaseBorrowedBrowserTabsOf(sessionId);
+      for (const viewer of [sessionId, ...borrowers]) lowerTakeoverBrowser(viewer);
       clearBorrowedBrowserTab(sessionId);
       forgetChildSurfacePages(sessionId);
       forgetPanelTabOrders(sessionId);

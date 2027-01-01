@@ -223,6 +223,8 @@ export function worktreeFailureText(
     case 'WORKTREE_PATH_UNSAFE':
       return t('The worktree folder is not a managed checkout of this project, so nothing was deleted.');
     case 'WORKTREE_MISSING':
+      // The runtime's text names what is in the way and where the saved changes are.
+      if (runtimeText(failure).includes('refs/mixdog/archives/')) return runtimeText(failure);
       return MISSING_BRANCH_TEXTS.has(runtimeText(failure))
         ? t('This branch no longer exists.')
         : t('The worktree folder is missing. Pick a project branch to continue.');

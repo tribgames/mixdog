@@ -149,6 +149,13 @@ test('a separate window has a handler only for the channels of its part', () => 
   assert.deepEqual(handled, [DESKTOP_IPC.openExternal, DESKTOP_IPC.revealFile]);
 });
 
+test('a conversation window is told of an app update, and cannot look for or install one', () => {
+  const { getUpdaterState, updaterState, checkForDesktopUpdate, showDesktopUpdate } = DESKTOP_IPC;
+  const { channels, pushes } = SEPARATE_RIGHTS.conversation;
+  assert.ok(channels.has(getUpdaterState) && pushes.has(updaterState));
+  assert.ok(!channels.has(checkForDesktopUpdate) && !channels.has(showDesktopUpdate));
+});
+
 test('no window may open a file or folder dialog, or read quotas, that nothing in it asks for', () => {
   const { chooseProject, chooseFile, chooseFiles, pcQuotaInvoke, pcQuotaRead } = DESKTOP_IPC;
   for (const [kind, { channels }] of Object.entries(SEPARATE_RIGHTS))

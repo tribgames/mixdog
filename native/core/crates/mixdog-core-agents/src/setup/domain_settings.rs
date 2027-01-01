@@ -148,6 +148,10 @@ impl DomainSettings {
             return Err(failed("Choose mainBufferTokens or mainBufferPercent, not both"));
         }
         let mut input = compaction;
+        // On unsets the key, as Settings does: unset keeps delegated agents off (`precompute_switches`).
+        if input.get("precompute") == Some(&Value::Bool(true)) {
+            input.insert("precompute".into(), Value::Null);
+        }
         if let Some(enabled) = enabled {
             input.insert("auto".into(), enabled.clone());
         }
@@ -190,8 +194,24 @@ impl SetupActions for DomainSettings {
             "set_model_preferences" => self.call("config/setModelPreferences", Self::model_preferences(args)?).await,
             "set_compaction" => {
                 let input = Self::compaction(args)?;
+                let held = self.call("config/getCompactionSettings", json!({})).await?;
+                let previous: Map<String, Value> = input
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(key, _)| {
+                        // Unset is on (`compaction`).
+                        let value = if key == "precompute" {
+                            Value::Bool(held.get(key) != Some(&Value::Bool(false)))
+                        } else {
+                            held.get(key).cloned().unwrap_or(Value::Null)
+                        };
+                        (key.clone(), value)
+                    })
+                    .collect();
                 let mut saved = self.call("config/setCompactionSettings", json!({ "input": input, "threadId": thread })).await?;
                 if let Some(fields) = saved.as_object_mut() {
+                    fields.insert("previous".into(), Value::Object(previous));
                     fields.insert("appliedToCurrentSession".into(), Value::Bool(true));
                 }
                 Ok(saved)

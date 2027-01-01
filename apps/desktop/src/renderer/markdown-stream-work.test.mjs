@@ -35,7 +35,9 @@ const pagesText = (page) =>
 const LINES = Array.from({ length: 4_000 }, (_, index) => `const value${index} = ${index}; // line ${index}`);
 const fence = (count) => `\`\`\`js\n${LINES.slice(0, count).join('\n')}\n`;
 
-test('a long open paragraph growing a few characters a frame parses about what was added, not the whole block each time', async () => {
+test('a long open paragraph growing a few characters a frame parses about what was added, not the whole block each time', async (t) => {
+  // The budget's frames are drawn here, so the time parses take of them is the test's too: a stall of the machine is none.
+  t.mock.method(performance, 'now', () => 0);
   await preloadSyncMarkdownParser();
   const parse = syncMarkdownParser();
   let parsed = 0;

@@ -207,6 +207,12 @@ impl ChannelRuntime {
         }
     }
 
+    /// Whether a start is scheduled or under way: the worker is not running yet, but on its way.
+    pub fn automation_starting(&self) -> bool {
+        let st = self.state.lock().unwrap();
+        st.automation_starting || st.bridge_starting || st.scheduled_start.as_ref().is_some_and(|task| !task.is_finished())
+    }
+
     /// Whether the scheduler is armed by this process (schedules then move through it).
     pub fn automation_running(&self) -> bool {
         self.state.lock().unwrap().automation_running

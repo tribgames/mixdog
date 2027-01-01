@@ -133,6 +133,10 @@ export const DESKTOP_OVERRIDES: Readonly<Record<string, Override>> = {
   // /doctor judges the conversation that asked; one that names none (Settings) judges the default route, never the
   // control thread's.
   runDoctor: ([options], { threadId }) => ({ method: 'diagnostics/runDoctor', params: defined({ options }, threadId) }),
+  repairDoctor: ([issue], { threadId }) => ({
+    method: 'diagnostics/repairDoctor',
+    params: defined({ issue }, threadId),
+  }),
 };
 
 /** Where each desktop override's thread comes from (see `OVERRIDE_THREAD_SOURCE`): the call's session, or for
@@ -151,6 +155,7 @@ export const DESKTOP_OVERRIDE_THREAD_SOURCE: Readonly<Record<string, string>> = 
   setModel: 'session',
   clear: 'session',
   runDoctor: 'session-if-named',
+  repairDoctor: 'session-if-named',
 };
 /** The core request for `capability(...args)` issued by the surface that paints `sessionId` (none = control session).
  *  An action with no Rust op is refused here, before anything is sent: `unknownMethod`. */
@@ -219,6 +224,7 @@ export const VALUE_ONLY_CAPABILITIES: ReadonlySet<string> = new Set([
   'resizeImage',
   'stageAttachmentOriginal',
   'runDoctor',
+  'repairDoctor',
   'getProjectUndoSnapshots',
   'clearProjectUndoSnapshots',
   'setStatsSharing',

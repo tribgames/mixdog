@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { type DesktopLoginTakeover, LOGIN_TAKEOVER_STATE_KEY } from '../shared/contract-browser';
+import { type BrowserTakeoverRequest, browserTakeoverRequest, onBrowserTakeoverChange } from './browser-takeover-input';
 import { asRecord } from './text-format';
 
 function takeoverOf(value: unknown, sessionId: string, id: string): DesktopLoginTakeover | null {
@@ -47,4 +48,22 @@ export function useLoginTakeover(sessionId: string, id: string, waiting: boolean
     };
   }, [sessionId, id, waiting]);
   return state?.id === id ? state : null;
+}
+
+/** The request the shown page waits on where conversation `viewer` can finish it beside that page, else null.
+ *  `documentId`: the page's, or its tab's id. */
+export function useFinishableTakeover(
+  sessionId: string,
+  documentId: string,
+  viewer: string,
+  tabs?: readonly { id: string }[]
+): BrowserTakeoverRequest | null {
+  const request = useSyncExternalStore(onBrowserTakeoverChange, () =>
+    browserTakeoverRequest(sessionId, documentId, viewer, tabs)
+  );
+  const signIn = request !== null && !request.step;
+  // A PC that says nothing of its sign-in pages keeps the view it always had, and there is nothing to be done with on a
+  // page whose provider refused the sign-in: its card offers what else there is.
+  const page = useLoginTakeover(sessionId, request?.id ?? '', signIn);
+  return signIn && (page === null || page.refusedProvider) ? null : request;
 }

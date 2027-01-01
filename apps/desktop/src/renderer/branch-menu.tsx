@@ -830,7 +830,9 @@ function PruneWorktreesButton({
       description={
         empty
           ? t('Nothing to clean up.')
-          : t('Remove clean, merged worktrees no session keeps, and forget deleted worktree folders')
+          : t(
+              'Remove unused worktrees, saving uncommitted work for its conversation, and drop deleted folders from the list'
+            )
       }
       disabled={busy || empty}
       onClick={() => void onPrune()}

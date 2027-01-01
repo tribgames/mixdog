@@ -781,6 +781,21 @@ impl Config {
         .await
     }
 
+    /// Whether [`Config::restore_from_backup`] has a backup to bring a lost or damaged file back from. Changes nothing.
+    pub async fn has_restorable_backup(&self) -> Result<bool, ConfigError> {
+        self.shared.guard.has_backup(self.lanes).await
+    }
+
+    /// Puts the newest backup in place of a lost or damaged file and installs it, waiting for a writer that holds the
+    /// file. False, with nothing touched and nothing installed, when there is no backup to restore.
+    pub async fn restore_from_backup(&self) -> Result<bool, ConfigError> {
+        if !self.shared.guard.restore_file(self.lanes).await? {
+            return Ok(false);
+        }
+        self.reload_read(false).await?;
+        Ok(true)
+    }
+
     /// `reloadFullConfig`: re-reads the file (a change another process made reaches the document
     /// and is published) and answers the agent config. Writes here are durable before they
     /// answer, so there is no pending edit to lay back on the reloaded document.

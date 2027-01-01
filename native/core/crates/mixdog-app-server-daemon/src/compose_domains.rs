@@ -469,6 +469,8 @@ pub async fn compose_domains_post(inputs: &DomainInputs, post: PostSeams, pre: P
             data_dir: inputs.paths.data_dir.clone(),
             package_version: Some(inputs.package_version.clone()),
             check_timeout: DoctorConfig::CHECK_TIMEOUT,
+            repair_answer_limit: DoctorConfig::REPAIR_ANSWER_LIMIT,
+            shutdown: inputs.cancel.child_token(),
         },
         inputs.scopes.scopes("diagnostics")?,
         &inputs.tokens,

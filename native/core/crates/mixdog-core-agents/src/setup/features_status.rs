@@ -1,5 +1,5 @@
 //! The `features` domain of the setup tool's `status` (`featureStatus` of `setup-tool/executor.mjs`):
-//! every built-in's switches, the three bridge-gated tools, Mixy's heartbeat, bot reactions and
+//! every built-in's switches, the three bridge-gated tools, Mixy's and bots' heartbeats, bot reactions and
 //! the voice runtime. The same object is the `features` part of the `summary` domain.
 
 use std::sync::Arc;
@@ -19,6 +19,7 @@ use super::status::StatusReader;
 /// `FEATURE_STATUS_KEYS` and `FEATURE_EXTRA_STATUS_KEYS`.
 const KEYS: [&str; 2] = ["enabled", "installed"];
 const AUTO_EFFORT_KEYS: [&str; 3] = ["supported", "ready", "installing"];
+const JUDGE_KEYS: [&str; 4] = ["kind", "source", "route", "keySaved"];
 const GIT_KEYS: [&str; 3] = ["localGitAvailable", "localGitUnavailableCode", "localGitUnavailableReason"];
 
 /// `builtinFeatureActive(config, id)` for the bridge-gated tools (`browser`, `computer`,
@@ -53,6 +54,7 @@ impl FeatureStatus {
             let extra: &[&str] = match name.as_str() {
                 "autoEffort" => &AUTO_EFFORT_KEYS,
                 "git" => &GIT_KEYS,
+                "autoEffortJudge" => &JUDGE_KEYS,
                 _ => &[],
             };
             let kept: Map<String, Value> =
@@ -63,7 +65,17 @@ impl FeatureStatus {
             out.insert(id.into(), json!({ "active": self.activity.active(id) }));
         }
         let heartbeat = self.settings.heartbeat();
-        out.insert("heartbeat".into(), json!({ "enabled": heartbeat["heartbeat"], "intervalMinutes": heartbeat["intervalMinutes"] }));
+        let mut shown_heartbeat = json!({ "enabled": heartbeat["heartbeat"], "intervalMinutes": heartbeat["intervalMinutes"] });
+        let bots: Vec<Value> = self
+            .settings
+            .heartbeat_bot_ids()
+            .into_iter()
+            .map(|id| json!({ "agent": id, "intervalMinutes": self.settings.bot_heartbeat(&id)["intervalMinutes"] }))
+            .collect();
+        if !bots.is_empty() {
+            shown_heartbeat["bots"] = Value::Array(bots);
+        }
+        out.insert("heartbeat".into(), shown_heartbeat);
         out.insert("reactions".into(), json!({ "enabled": self.settings.reactions()["reactions"] }));
         let voice = self.domains.call("voice/getVoiceStatus", json!({})).await.map_err(refused)?;
         let flag = |key: &str| voice.get(key) == Some(&Value::Bool(true));

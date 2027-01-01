@@ -9,6 +9,7 @@ import type { AppWorkbenchHubs } from '../app-root/use-app-workbench-hubs';
 import type { AppWorkspaceShell } from '../app-root/use-app-workspace-shell';
 import { useComposerElementActionValues } from '../app-root/use-composer-element-actions';
 import { requestOpenDockTab } from '../open-dock-tab-event';
+import { requestBuiltInFeature } from '../settings/built-in-feature-request';
 import { useStableEvent } from '../use-stable-event';
 import {
   answerConversationRequests,
@@ -54,7 +55,11 @@ export function useConversationRequests(
     'open-sessions': composer.openSessions,
     'open-projects': taskLifecycle.conversationOpenProjects,
     'add-project': () => hubs.openProjectAdd(),
-    'open-settings': ({ section }) => commands.openSettings(section),
+    'open-settings': ({ section, builtIn }) => {
+      if (builtIn) requestBuiltInFeature(builtIn);
+      commands.openSettings(section);
+    },
+    'open-update': lifecycle.openDesktopUpdate,
   } satisfies ConversationRequestHandlers);
 
   const reveal = useStableEvent((name: string, detail: unknown) => {

@@ -346,6 +346,8 @@ test('an interval opens with its values, follows its fields and saves its minute
   const firstAt = new Date(2030, 0, 1, 15, 0, 27).toISOString();
   const stored = { name: 'limit', everyMinutes: 305, firstAt, instructions: 'Hi', owner: 'lead' };
   const saves = [];
+  // The first run of a new interval is the next full hour: no hour may pass between the choice and its check.
+  t.mock.timers.enable({ apis: ['Date'], now: new Date(2029, 5, 1, 10, 30).getTime() });
   const { document, window, name, instructions, submit } = await mountSchedules(t, ({ capability, args }) => {
     if (capability === 'getChannelSetup') return { value: { schedules: [stored] } };
     if (capability === 'saveSchedule') {

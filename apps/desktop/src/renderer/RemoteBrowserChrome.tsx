@@ -17,7 +17,7 @@ import type { DesktopBrowserTab, DesktopRemoteBrowserControl } from '../shared/c
 import type { DesktopRemoteBrowserFocusedField } from '../shared/contract-browser';
 import type { useHistorySuggestions } from './browser-pane-hooks';
 import { BrowserTabStrip } from './BrowserTabStrip';
-import { type BrowserTakeoverRequest, finishBrowserTakeover } from './browser-takeover-input';
+import { type BrowserTakeoverRequest, finishBrowserTakeover, returnFromBrowser } from './browser-takeover-input';
 import { BrowserZoomPill } from './BrowserZoomPill';
 import { emptyStateHost } from './empty-state-host';
 import { ErrorNotice, WordedError } from './ErrorNotice';
@@ -360,31 +360,31 @@ export function RemoteKeyboardBar({
   );
 }
 
-/** Under the page while it is handed over for a sign-in: the user finishes the
- *  request from here, without going back to its card. */
+/** Under the page while it is handed over: the user finishes the request from
+ *  here, without going back to its card. */
 export function RemoteTakeoverRow({ request }: { request: BrowserTakeoverRequest }) {
   const [answer, setAnswer] = useState<'none' | 'sending' | 'failed' | 'taken'>('none');
   if (answer === 'taken') return null;
   const finish = () => {
+    if (request.value) return returnFromBrowser(request.viewer, true);
     setAnswer('sending');
     finishBrowserTakeover(request).then(
       (taken) => setAnswer(taken ? 'taken' : 'failed'),
       () => setAnswer('failed')
     );
   };
+  const words = request.step ? t("Press Done once you've finished") : t("Press Done once you're signed in");
   return (
     <div className="browser-remote-takeover" aria-busy={answer === 'sending' || undefined}>
       <span className="browser-remote-takeover-icon" aria-hidden="true">
         {request.favicon ? <img src={request.favicon} alt="" draggable={false} /> : <Globe strokeWidth={1.5} />}
       </span>
       <p aria-live="polite" data-failed={answer === 'failed' || undefined}>
-        {answer === 'failed'
-          ? t('This decision could not be saved. Please try again.')
-          : t("Press Done once you're signed in")}
+        {answer === 'failed' ? t('This decision could not be saved. Please try again.') : words}
       </p>
       <button
         type="button"
-        disabled={answer === 'sending'}
+        disabled={answer === 'sending' || request.stopping}
         // The soft keyboard stays: closing it would move the button from under the finger.
         onMouseDown={(event) => event.preventDefault()}
         onClick={finish}

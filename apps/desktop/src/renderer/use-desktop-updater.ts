@@ -35,26 +35,30 @@ export function updaterBusyNotice(busyTasks: number | null): string {
     : t('{{count}} agent tasks running. Installing now stops them.', { count: busyTasks });
 }
 
-export function useDesktopUpdater(invoke: Invoke) {
+/** `announces`: a download's outcome shows as a toast, once in the window: a card beside the app shell passes false. */
+export function useDesktopUpdater(invoke: Invoke, announces = true) {
   const [state, setStateRaw] = useState<DesktopUpdaterState>({ status: 'disabled' });
   const latest = useRef(state);
   const invokeRef = useRef(invoke);
   invokeRef.current = invoke;
-  const setState = useCallback((next: DesktopUpdaterState) => {
-    const toast = updaterOutcomeToast(latest.current, next);
-    latest.current = next;
-    setStateRaw(next);
-    if (toast?.details !== undefined) {
-      showDesktopToast(toast.text, toast.tone, {
-        details: toast.details,
-        action: {
-          label: t('Try again'),
-          // The new state arrives through subscribeUpdaterState.
-          run: () => void invokeRef.current(() => window.mixdogDesktop.checkForDesktopUpdate()),
-        },
-      });
-    } else if (toast) showDesktopToast(toast.text, toast.tone);
-  }, []);
+  const setState = useCallback(
+    (next: DesktopUpdaterState) => {
+      const toast = announces ? updaterOutcomeToast(latest.current, next) : null;
+      latest.current = next;
+      setStateRaw(next);
+      if (toast?.details !== undefined) {
+        showDesktopToast(toast.text, toast.tone, {
+          details: toast.details,
+          action: {
+            label: t('Try again'),
+            // The new state arrives through subscribeUpdaterState.
+            run: () => void invokeRef.current(() => window.mixdogDesktop.checkForDesktopUpdate()),
+          },
+        });
+      } else if (toast) showDesktopToast(toast.text, toast.tone);
+    },
+    [announces]
+  );
   const [ready, setReady] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
 
