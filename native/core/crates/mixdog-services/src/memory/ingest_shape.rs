@@ -155,7 +155,7 @@ pub fn project_session_messages_for_ingest(messages: &Value) -> Vec<Value> {
 }
 
 /// [`conversation_row`] of a message memory takes; `None` for one it keeps out.
-pub(crate) fn memory_row(message: &Value) -> Option<Value> {
+pub fn memory_row(message: &Value) -> Option<Value> {
     let message = without_runtime_context(message);
     if should_exclude_ingest_message(&message) { None } else { shaped_row(&message) }
 }

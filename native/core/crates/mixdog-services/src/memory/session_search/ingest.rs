@@ -7,6 +7,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::memory::error::{MemoryError, Result};
+use crate::memory::ingest_shape::memory_row;
 use crate::memory::session_search::db::{HistoryMessage, SessionSearchDb, search_row};
 
 /// Values a user marked sensitive in a session, which must never reach the index.
@@ -38,6 +39,16 @@ pub enum SessionStamp {
     Gone,
 }
 
+/// Which messages of a stored conversation are read.
+#[derive(Debug, Clone, Copy)]
+pub enum Wanted<'a> {
+    All,
+    /// Those of these items.
+    Items(&'a [String]),
+    /// Those that say one of these texts (trimmed), wherever they are: the words of the whole conversation are read for them.
+    Saying(&'a [String]),
+}
+
 /// The session store, for backfill.
 #[async_trait]
 pub trait StoredSessions: Send + Sync {
@@ -56,6 +67,13 @@ pub trait StoredSessions: Send + Sync {
     /// The messages of the stored history past the place `after` (all of them when `None`), those a compaction took
     /// out of the model context included; `None` when a read cannot establish them.
     async fn read(&self, session_id: &str, after: Option<u64>) -> Option<IngestSession>;
+    /// The `wanted` messages memory takes of the stored history, each as it takes them ([`memory_row`]), and no tool's
+    /// result: also of a conversation being written, its running turn included. Others may come with them. `None` when a read
+    /// cannot establish them. Given here over [`Self::read`], for a store whose whole history costs nothing.
+    async fn messages(&self, session_id: &str, _wanted: Wanted<'_>) -> Option<Vec<HistoryMessage>> {
+        let held = self.read(session_id, None).await?.messages.into_iter();
+        Some(held.filter_map(|held| Some(HistoryMessage { message: memory_row(&held.message)?, ..held })).collect())
+    }
 }
 
 /// A session's write queue, present only while a write of it is queued or running.

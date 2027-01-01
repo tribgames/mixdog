@@ -26,6 +26,7 @@ use mixdog_rt::LaneToken;
 use mixdog_services::memory::session_search::db::HistoryMessage;
 use mixdog_services::memory::session_search::db::search_rows;
 use mixdog_services::memory::session_search::ingest::StoredSessions;
+use mixdog_services::memory::session_search::ingest::Wanted;
 use mixdog_store::sqlite::SqliteStore;
 use serde_json::Value;
 use serde_json::json;
@@ -256,4 +257,197 @@ async fn a_changed_record_is_stamped_anew_and_a_deleted_one_is_not_listed() {
     let ids = stored.session_ids().await.expect("listing");
     assert!(!ids.iter().any(|id| id == "sess_child"), "{ids:?}");
     assert!(ids.iter().any(|id| id == "sess_plain"), "{ids:?}");
+}
+
+type Log = Arc<std::sync::Mutex<Box<dyn crate::session::seams::SessionLog>>>;
+
+fn commit(value: Value) -> crate::session::seams::CommitRecord {
+    let record: mixdog_store::schema::record::Record = serde_json::from_value(value).expect("a record");
+    let encoded = crate::session::seams::EncodedRecord(mixdog_store::encode::encode_record(record.clone()).expect("encodes"));
+    crate::session::seams::CommitRecord { record: Arc::new(record), encoded }
+}
+
+fn row(iid: &str, turn: usize, role: &str, body: Value) -> Value {
+    json!({"k":"item","iid":iid,"turn":format!("r{turn}"),"role":role,"form":"message","model":true,"visible":true,"refs":[],"body":{"inline":body}})
+}
+
+async fn append(log: &Log, batches: impl Iterator<Item = Vec<Value>> + Send + 'static) {
+    let log = log.clone();
+    let job = move |lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>| {
+        for records in batches {
+            let records: Vec<_> = records.into_iter().map(commit).collect();
+            log.lock().expect("log").commit(lane, &records).expect("appended");
+        }
+    };
+    mixdog_rt::testing::tokens().durability_io.submit(&CancellationToken::new(), job).expect("lane").await.expect("job ran");
+}
+
+/// A conversation of `exchanges`, ten seconds apart, each a prompt, a reply that calls a tool and the tool's `result`; the last
+/// turn still runs. Its rows are `u0`, `a0`, `t0`, `u1`, .., the records of an exchange five.
+async fn long_conversation(threads: &Arc<StoreThreads>, id: &str, exchanges: usize, result: usize) -> Log {
+    use crate::session::seams::ThreadStore;
+    let (threads, id) = (threads.clone(), ThreadId::from(id));
+    let create = move |lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>| {
+        let session = json!({"k":"session","v":2,"id":id.as_str(),"log_id":"4f1c2a9e0b7d3c5a6e8f9012","header":{"inline":{"title":"t"}}});
+        threads.create_log(lane, &id, &commit(session)).expect("created").0
+    };
+    let log = mixdog_rt::testing::tokens().durability_io.submit(&CancellationToken::new(), create).expect("lane").await.expect("job ran");
+    let log = Arc::new(std::sync::Mutex::new(log));
+    let exchange = move |at: usize| {
+        let said = json!({ "transcript": { "at": 1_700_000_000_000_u64 + at as u64 * 10_000 } });
+        let call = json!([{ "id": format!("c{at}"), "name": "shell", "arguments": {} }]);
+        let mut records = vec![
+            row(&format!("u{at}"), at, "user", json!({ "role": "user", "content": format!("prompt {at}"), "meta": said })),
+            json!({"k":"run","rid":format!("r{at}"),"phase":"started"}),
+            row(&format!("a{at}"), at, "assistant", json!({ "role": "assistant", "content": format!("reply {at}"), "toolCalls": call, "meta": said })),
+            row(&format!("t{at}"), at, "tool", json!({ "role": "tool", "toolCallId": format!("c{at}"), "content": "x".repeat(result) })),
+        ];
+        if at + 1 < exchanges {
+            records.push(json!({"k":"run","rid":format!("r{at}"),"phase":"completed"}));
+        }
+        records
+    };
+    append(&log, (0..exchanges).map(exchange)).await;
+    log
+}
+
+async fn iids(stored: &StoredSearchSessions, id: &str, wanted: Wanted<'_>) -> Option<Vec<String>> {
+    Some(stored.messages(id, wanted).await?.into_iter().map(|held| held.iid).collect())
+}
+
+/// What a compaction or a cycle asks memory about is read at the cost of those messages, however long the conversation and while
+/// its turn runs and its log is written; who says the same is found wherever it stands, and no tool's result is read for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn some_messages_of_a_busy_conversation_cost_no_more_in_a_longer_one() {
+    let (_dir, threads, lanes) = migrated(&golden()).await;
+    let stored = StoredSearchSessions::new(threads.clone(), lanes);
+    let mut costs = Vec::new();
+    for (id, exchanges) in [("sess_short", 80), ("sess_longer", 240)] {
+        let log = long_conversation(&threads, id, exchanges, 64).await;
+        // The words of `u60` once more, far from it and without a time.
+        let again = row("again", exchanges - 1, "user", json!({ "role": "user", "content": " prompt 60\n" }));
+        append(&log, std::iter::once(vec![again])).await;
+        let _written = mixdog_store::log_epoch::appending_dir(&threads.sessions_dir().join(id));
+        let running = format!("a{}", exchanges - 1);
+        mixdog_store::read_count::take(id);
+        let named = iids(&stored, id, Wanted::Items(&["a60".to_owned(), running.clone(), "gone".to_owned()])).await;
+        costs.push(mixdog_store::read_count::take(id));
+        assert_eq!(named, Some(vec!["a60".to_owned(), running]), "the running turn is part of it");
+        let same = iids(&stored, id, Wanted::Saying(&["prompt 60".to_owned()])).await;
+        assert_eq!(same, Some(vec!["u60".to_owned(), "again".to_owned()]));
+        // Two reads of a message: its index row and its frame.
+        assert_eq!(mixdog_store::read_count::take(id), 2 * (2 * exchanges as u64 + 1));
+        assert_eq!(iids(&stored, id, Wanted::All).await.map(|all| all.len()), Some(2 * exchanges + 1));
+    }
+    assert_eq!(costs[0], costs[1]);
+}
+
+/// Beside a rewind, no message is given of a history half the old one and half the new: it is waited for, in the log and in the
+/// index; where the index lost a write, nothing is given.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_beside_a_rewind_are_read_of_the_history_it_leaves() {
+    use crate::session::seams::HeldBy;
+    let (_dir, threads, lanes) = migrated(&golden()).await;
+    let stored = Arc::new(StoredSearchSessions::new(threads.clone(), lanes));
+    let id = "sess_rewound";
+    let log = long_conversation(&threads, id, 20, 64).await;
+    threads.projected().await;
+    let held = async || {
+        let (threads, id) = (threads.clone(), ThreadId::from(id));
+        let read = move |lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>| {
+            let page = threads.said_page(lane, &id, None, 8).expect("a read").err();
+            assert_eq!(threads.said_items(lane, &id, None, &["u12".to_owned()]).expect("a read").err().is_some(), page.is_some());
+            page
+        };
+        lanes.io.submit(&CancellationToken::new(), read).expect("lane").await.expect("job ran")
+    };
+    assert_eq!(held().await, None);
+    let writing = mixdog_store::log_epoch::writing(id);
+    assert!(matches!(held().await, Some(HeldBy::Writer { .. })));
+    drop(writing);
+    let (reached, release) = threads.hold_index();
+    reached.await.expect("index held");
+    append(&log, std::iter::once(vec![json!({"k":"rewind","to_ordinal":51,"reason":"edit"})])).await;
+    assert!(matches!(held().await, Some(HeldBy::Index { behind: Some(_) })));
+    let reading = tokio::spawn({
+        let stored = stored.clone();
+        async move { (iids(&stored, id, Wanted::All).await, iids(&stored, id, Wanted::Items(&["u9".to_owned(), "u12".to_owned()])).await) }
+    });
+    drop(release);
+    let (all, named) = reading.await.expect("joined");
+    assert_eq!((all.map(|all| all.len()), named), (Some(20), Some(vec!["u9".to_owned()])));
+    // Items are read a part at a time: one of another revision than the part before it is not added to it.
+    let parts = {
+        let (threads, id) = (threads.clone(), ThreadId::from(id));
+        move |lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>| {
+            let part = |rev| threads.said_items(lane, &id, rev, &["u9".to_owned()]).expect("a read").map(|(said, rev)| (said.len(), rev));
+            let (said, rev) = part(None).expect("settled");
+            (said, part(Some(rev)) == Ok((1, rev)), part(Some(rev - 1)))
+        }
+    };
+    let parts = lanes.io.submit(&CancellationToken::new(), parts).expect("lane").await.expect("job ran");
+    assert_eq!(parts, (1, true, Err(HeldBy::Index { behind: None })));
+    threads.lose_rows(id);
+    assert_eq!(iids(&stored, id, Wanted::All).await, None);
+}
+
+/// Fails the sync of a batch that carries a rewind, and the rollback after it, in a process that asks for it.
+fn fail_rewind_and_rollback(step: mixdog_store::fsio::AppendStep, records: &[mixdog_store::schema::record::Record]) -> std::io::Result<()> {
+    use mixdog_store::fsio::AppendStep;
+    use mixdog_store::schema::record::Record;
+    let rewind = step == AppendStep::Sync && records.iter().any(|record| matches!(record, Record::Rewind(_)));
+    if rewind || step == AppendStep::Truncate { Err(std::io::Error::other("EIO: injected")) } else { Ok(()) }
+}
+
+/// The answer that `id` cannot be read, given at once and with a stamp that stays, so that the cycle leaves it out until its log
+/// changes.
+async fn refused_at_once(stored: &StoredSearchSessions, id: &str, why: &str) {
+    use mixdog_services::memory::session_search::ingest::SessionStamp;
+    let stamp = stored.stamp(id).await.expect("a stamp");
+    assert!(matches!(stamp, SessionStamp::At(_)), "{stamp:?}");
+    let (threads, thread) = (stored.threads.clone(), ThreadId::from(id));
+    let read = move |lane: &mixdog_rt::InLane<mixdog_rt::InteractiveIo>| threads.said_page(lane, &thread, None, 8).map(drop);
+    let refusal = format!("{:?}", stored.lanes.io.submit(&CancellationToken::new(), read).expect("lane").await.expect("job ran"));
+    assert!(refusal.contains(why), "{refusal}");
+    for wanted in [Wanted::All, Wanted::Items(&["u3".to_owned()])] {
+        let read = mixdog_rt::time::timeout(std::time::Duration::from_secs(20), iids(stored, id, wanted)).await;
+        assert_eq!(read.expect("nobody waits for what is not under way"), None);
+    }
+    assert_eq!(stored.stamp(id).await.expect("a stamp"), stamp);
+}
+
+/// A rewind whose sync and rollback both failed stays in the log, and no projection of it is ever sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_beside_a_rewind_that_could_not_be_cut_are_refused_at_once() {
+    mixdog_store::fsio::set_append_hook(fail_rewind_and_rollback);
+    let (_dir, threads, lanes) = migrated(&golden()).await;
+    let stored = StoredSearchSessions::new(threads.clone(), lanes);
+    let log = long_conversation(&threads, "sess_uncut", 20, 64).await;
+    threads.projected().await;
+    let rewind = {
+        let log = log.clone();
+        move |lane: &mixdog_rt::InLane<mixdog_rt::DurabilityIo>| {
+            log.lock().expect("log").commit(lane, &[commit(json!({"k":"rewind","to_ordinal":51,"reason":"edit"}))]).is_err()
+        }
+    };
+    assert!(lanes.durability.submit(&CancellationToken::new(), rewind).expect("lane").await.expect("job ran"));
+    refused_at_once(&stored, "sess_uncut", "the log holds a rewind no one was told of").await;
+}
+
+/// A log that lost a rewind the index took is at an older revision than the index for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn messages_of_a_log_that_lost_a_rewind_are_refused_at_once() {
+    let (_dir, threads, lanes) = migrated(&golden()).await;
+    let stored = StoredSearchSessions::new(threads.clone(), lanes);
+    let id = "sess_cut";
+    let log = long_conversation(&threads, id, 20, 64).await;
+    let file = threads.sessions_dir().join(id).join(mixdog_store::log::log_name(0));
+    let whole = std::fs::read(&file).expect("the log before the rewind");
+    append(&log, std::iter::once(vec![json!({"k":"rewind","to_ordinal":51,"reason":"edit"})])).await;
+    threads.projected().await;
+    drop(log);
+    let writing = mixdog_store::log_epoch::writing(id);
+    std::fs::write(&file, whole).expect("the log without it");
+    drop(writing);
+    refused_at_once(&stored, id, "the log lacks a rewind the index holds").await;
 }

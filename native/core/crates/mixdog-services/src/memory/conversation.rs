@@ -10,17 +10,18 @@ use serde_json::Value;
 use super::cycles::rows::Fetched;
 use super::error::{MemoryError, Result};
 use super::ingest::SAME_MESSAGE_MS;
-use super::ingest_shape::{memory_row, row_time_ms, with_item_id};
+use super::ingest_shape::{row_time_ms, with_item_id};
 use super::marked::mask_entries;
 use super::pg::db::Db;
 use super::sensitive::{SensitiveStore, marker_parts, searchable};
-use super::session_search::ingest::{SessionStamp, StoredSessions};
+use super::session_search::ingest::{SessionStamp, StoredSessions, Wanted};
 
 /// A user or assistant message of a stored conversation.
 pub(crate) struct Said {
     pub item: String,
     pub user: bool,
     pub text: String,
+    /// `None` where it records no time.
     pub at: Option<i64>,
     /// The message as memory takes it.
     pub row: Value,
@@ -54,12 +55,12 @@ impl Conversations {
         &self.sensitive
     }
 
-    /// The messages of `session` memory takes, compacted ones included; `None` for a session with no record. An error where
-    /// there is one that cannot be read now.
-    pub(crate) async fn read(&self, session: &str) -> Result<Option<Vec<Said>>> {
+    /// The `wanted` messages of `session` memory takes, compacted ones included, also while it is written; `None` for a session
+    /// with no record. An error where there is one that cannot be read now.
+    pub(crate) async fn read(&self, session: &str, wanted: Wanted<'_>) -> Result<Option<Vec<Said>>> {
         let Some(stored) = &self.stored else { return Ok(None) };
         let before = stored.stamp(session).await.ok();
-        let Some(history) = stored.read(session, None).await else {
+        let Some(messages) = stored.messages(session, wanted).await else {
             let after = stored.stamp(session).await.ok();
             if after == Some(SessionStamp::Gone) {
                 return Ok(None);
@@ -69,12 +70,12 @@ impl Conversations {
             }
             return Err(MemoryError::Io(std::io::Error::other("the stored conversation cannot be read now")));
         };
-        let said = history.messages.into_iter().filter_map(|held| {
-            let row = memory_row(&held.message)?;
+        let said = messages.into_iter().filter_map(|held| {
+            let row = held.message;
             Some(Said {
                 user: row["role"] == "user",
                 text: row["content"].as_str()?.to_owned(),
-                at: row_time_ms(&row),
+                at: row_time_ms(&row).filter(|at| *at > 0),
                 row: with_item_id(row, &held.iid),
                 item: held.iid,
             })
@@ -102,7 +103,17 @@ impl Conversations {
     /// Has `rows`, entries of `session`, read as they may be passed on, here and in memory: as the stored conversation words
     /// them where it masks a value, and without what is marked now. A recap that says such a value is thrown away.
     pub(crate) async fn mask(&self, db: &Db, session: &str, rows: &mut [Fetched]) -> Result<()> {
-        let conversation = self.read(session).await?.unwrap_or_default();
+        let items: Vec<String> = rows.iter().filter_map(|fetched| fetched.item.clone()).collect();
+        let named = if items.is_empty() { Some(Vec::new()) } else { self.read(session, Wanted::Items(&items)).await? };
+        let conversation = match named {
+            Some(named) => {
+                let found: HashSet<&str> = named.iter().map(|said| said.item.as_str()).collect();
+                // A row of 1.5.10, or of an item that is gone, is found by what it says alone.
+                let by_words = rows.iter().any(|fetched| fetched.item.as_deref().is_none_or(|item| !found.contains(item)));
+                if by_words { self.read(session, Wanted::All).await?.unwrap_or_default() } else { named }
+            }
+            None => Vec::new(),
+        };
         let by_item: HashMap<&str, &Said> = conversation.iter().map(|said| (said.item.as_str(), said)).collect();
         let masked: Vec<(&Said, Vec<&str>)> = conversation.iter().filter_map(|said| Some((said, marker_parts(&said.text)?))).collect();
         let plain: HashSet<(bool, &str)> = conversation.iter().map(|said| (said.user, js_trim(&said.text))).collect();

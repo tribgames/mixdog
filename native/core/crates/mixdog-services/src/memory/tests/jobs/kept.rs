@@ -107,6 +107,10 @@ async fn old_recaps_are_used_only_over_consecutive_rows_that_are_certain() {
     let twice = self::store(&db, Arc::default(), &again);
     assert_eq!(stored(&twice, &again).await, [recap(3, 4)]);
     assert_eq!(stored(&twice, &rows[..6]).await, [recap(3, 4)]);
+    // So it is with one far from it that does not say when it was said.
+    let mut untimed = rows.clone();
+    untimed.push(RecapRow { id: "itm_y".into(), ts_ms: 0, ..rows[5].clone() });
+    assert_eq!(stored(&self::store(&db, Arc::default(), &untimed), &rows).await, [recap(3, 4)]);
     // A row that does not say when it was said has its message's time.
     let untimed: Vec<RecapRow> = rows.iter().map(|row| RecapRow { ts_ms: 0, ..row.clone() }).collect();
     assert_eq!(stored(&store, &untimed).await, [recap(3, 4), recap(5, 5)]);

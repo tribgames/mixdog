@@ -314,8 +314,8 @@ impl Cycle1Runner {
         });
     }
 
-    /// Has each session's rows read as they may be passed on. A session whose conversation cannot be read now, as one in use,
-    /// is left to a later run: nothing was reviewed.
+    /// Has each session's rows read as they may be passed on. A session whose conversation cannot be read now is
+    /// left to a later run: nothing was reviewed.
     async fn mask(&self, sessions: Vec<(String, Vec<Fetched>)>) -> Vec<(String, Vec<Fetched>)> {
         let mut readable = Vec::with_capacity(sessions.len());
         for (session, mut rows) in sessions {

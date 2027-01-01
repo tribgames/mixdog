@@ -52,8 +52,8 @@ pub struct KeptCopy {
     pub idx: u32,
 }
 
-/// One live visible `Form::Message` row that may be a `user` message (`facets` names `user` or is
-/// absent), carrying only the frame locations needed to read its body.
+/// One live `Form::Message` row by the frame locations needed to read its body: one that may be a `user` message, of
+/// [`SqliteStore::user_candidates_after_on_lane`], or one with words, of [`SqliteStore::said_after_on_lane`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UserCandidateRow {
     pub session: String,
@@ -281,7 +281,31 @@ impl SqliteStore {
         cursor: Option<AfterCursor>,
         limit: usize,
     ) -> Result<(Vec<UserCandidateRow>, Option<AfterCursor>), DbError> {
-        self.with_of(&levels(lineage), |c| counted(c, lineage, |c| user_candidates_after_on(c, lineage, cut, cursor, limit)))
+        self.with_of(&levels(lineage), |c| counted(c, lineage, |c| candidates_after_on(c, USER_CANDIDATES_AFTER_SQL, lineage, cut, cursor, limit)))
+    }
+
+    /// Where the model rows `iids` of `lineage` are, oldest first, each as where [`Self::said_after_on_lane`] starts with it.
+    pub fn said_places_on_lane(
+        &self,
+        _lane: &InLane<InteractiveIo>,
+        lineage: &[LineageLevel],
+        cut: Option<u64>,
+        iids: &[String],
+    ) -> Result<Vec<AfterCursor>, DbError> {
+        self.with_of(&levels(lineage), |c| counted(c, lineage, |c| said_places_on(c, lineage, cut, iids)))
+    }
+
+    /// The user and assistant messages of the model with text, listed in the transcript or not, from `cursor` on (oldest
+    /// first), at most `limit`. What lies between them, as the tools' results, is passed over in the index.
+    pub fn said_after_on_lane(
+        &self,
+        _lane: &InLane<InteractiveIo>,
+        lineage: &[LineageLevel],
+        cut: Option<u64>,
+        cursor: AfterCursor,
+        limit: usize,
+    ) -> Result<(Vec<UserCandidateRow>, Option<AfterCursor>), DbError> {
+        self.with_of(&levels(lineage), |c| counted(c, lineage, |c| candidates_after_on(c, SAID_AFTER_SQL, lineage, cut, Some(cursor), limit)))
     }
 
     /// One page of occurrences, newest first: the rows of [`Self::history_page_on_lane`] and, with `boundaries`, the
@@ -1731,8 +1755,9 @@ pub(super) fn page_after_on(
     Ok((items_of(units), next))
 }
 
-pub(super) fn user_candidates_after_on(
+pub(super) fn candidates_after_on(
     c: &Connection,
+    sql: &str,
     lineage: &[LineageLevel],
     cut: Option<u64>,
     cursor: Option<AfterCursor>,
@@ -1751,7 +1776,7 @@ pub(super) fn user_candidates_after_on(
         let (before, floor) = level_bounds(lineage, cut, cur.level, u64::MAX);
         let want = (limit - out.len()) as i64;
         let bound = amend_bound(lineage, cut, cur.level);
-        let mut stmt = c.prepare_cached(USER_CANDIDATES_AFTER_SQL)?;
+        let mut stmt = c.prepare_cached(sql)?;
         let mut rows = stmt.query(params![level.session, clamp_i64(before), floor, want, clamp_i64(cur.from), bound])?;
         let mut got = 0i64;
         while let Some(r) = rows.next()? {
@@ -1775,6 +1800,26 @@ pub(super) fn user_candidates_after_on(
         }
     }
     Ok((out, left.then_some(cur)))
+}
+
+pub(super) fn said_places_on(c: &Connection, lineage: &[LineageLevel], cut: Option<u64>, iids: &[String]) -> Result<Vec<AfterCursor>, DbError> {
+    let own = read_snapshot(c)?;
+    let c: &Connection = own.as_deref().unwrap_or(c);
+    let history_rev = history_rev_on(c, lineage)?;
+    let mut places = Vec::new();
+    for level in (0..lineage.len()).rev() {
+        let (before, floor) = level_bounds(lineage, cut, level, u64::MAX);
+        let mut stmt = c.prepare_cached(SAID_PLACE_SQL)?;
+        let mut own = Vec::new();
+        for iid in iids {
+            let ordinals = stmt.query_map(params![lineage[level].session, clamp_i64(before), floor, iid], |r| r.get::<_, i64>(0))?;
+            own.extend(ordinals.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        own.sort_unstable();
+        own.dedup();
+        places.extend(own.into_iter().map(|from| AfterCursor { history_rev, level, from: from as u64 }));
+    }
+    Ok(places)
 }
 
 /// [`unit_page_on`] from the other end: the occurrences from `cursor` on, oldest first, under the same limits.
@@ -1905,6 +1950,19 @@ pub(crate) const PAGE_AFTER_SQL: &str = "SELECT h.ordinal, h.iid, h.turn, h.form
      WHERE h.session = ?1 AND h.ordinal < ?2 AND h.ordinal >= ?5 AND h.visible = 1
        AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
      ORDER BY h.ordinal ASC LIMIT ?4";
+
+/// The rows of [`SqliteStore::said_after_on_lane`] of a level from `?5` on, with whether any live amend exists.
+pub(crate) const SAID_AFTER_SQL: &str = "SELECT h.ordinal, h.file_no, h.frame_offset, h.frame_len,
+       EXISTS(SELECT 1 FROM amends x WHERE x.session = h.session AND x.target_ordinal = h.ordinal
+         AND x.ordinal < ?6 AND (x.superseded_rev IS NULL OR x.superseded_rev >= ?6))
+     FROM history h
+     WHERE h.session = ?1 AND h.ordinal < ?2 AND h.ordinal >= ?5 AND h.form = 0 AND h.model = 1
+       AND (h.superseded_rev IS NULL OR h.superseded_rev >= ?3)
+       AND (h.facets IS NULL OR (json_extract(h.facets, '$.role') IN ('user', 'assistant') AND json_extract(h.facets, '$.text') = 1))
+     ORDER BY h.ordinal ASC LIMIT ?4";
+/// The model rows `?4` of a level below `?2`, live for the reader at `?3`.
+pub(crate) const SAID_PLACE_SQL: &str = "SELECT ordinal FROM history INDEXED BY history_iid
+     WHERE session = ?1 AND iid = ?4 AND ordinal < ?2 AND form = 0 AND model = 1 AND (superseded_rev IS NULL OR superseded_rev >= ?3)";
 
 /// Visible `Form::Message` rows from `?5` on that may be `user` messages (`facets` names `user` or
 /// is absent), oldest first, with whether any live amend exists.

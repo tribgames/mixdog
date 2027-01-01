@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_base::support::on_lane_wait;
+use mixdog_js::js_trim;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::LaneToken;
 use mixdog_services::memory::error::MemoryError;
@@ -27,6 +28,7 @@ use mixdog_services::memory::session_search::db::MESSAGE_POSITION;
 use mixdog_services::memory::session_search::ingest::IngestSession;
 use mixdog_services::memory::session_search::ingest::SessionStamp;
 use mixdog_services::memory::session_search::ingest::StoredSessions;
+use mixdog_services::memory::session_search::ingest::Wanted;
 use mixdog_store::schema::blob::Slot;
 use mixdog_store::schema::record::Form;
 use mixdog_store::schema::record::Header;
@@ -34,6 +36,7 @@ use mixdog_store::sqlite::lead::LeadRow;
 
 use super::SessionLanes;
 use super::delete::is_session_id;
+use super::seams::HeldBy;
 use super::seams::ThreadStore;
 use super::store::StoreThreads;
 use super::store::search_session;
@@ -172,6 +175,59 @@ impl StoredSessions for StoredSearchSessions {
         // The history can be rewritten between pages; neither that nor a changed fork base can be paired with an
         // earlier header.
         shape.is_current().then(|| IngestSession { held, ..search_session(&id, &header, messages) })
+    }
+
+    /// Needs no log at rest: a value marked meanwhile is the reader's to mask. Waits only for what is under way.
+    async fn messages(&self, session_id: &str, wanted: Wanted<'_>) -> Option<Vec<HistoryMessage>> {
+        let id = ThreadId::from(session_id);
+        loop {
+            self.threads.page_ready(&id).await.ok()?;
+            match self.said(&id, wanted).await.ok()? {
+                Ok(said) => return Some(said),
+                Err(by) => self.threads.page_held(&by).await.ok()?,
+            }
+        }
+    }
+}
+
+/// How many messages one lane job reads of what was said.
+const SAID_ROWS: usize = 64;
+
+impl StoredSearchSessions {
+    /// The `wanted` messages, or what to wait for before they are asked for again.
+    async fn said(&self, id: &ThreadId, wanted: Wanted<'_>) -> std::result::Result<std::result::Result<Vec<HistoryMessage>, HeldBy>, CoreError> {
+        let cancel = CancellationToken::new();
+        let mut out = Vec::new();
+        if let Wanted::Items(items) = wanted {
+            let mut rev = None;
+            for items in items.chunks(SAID_ROWS) {
+                let (threads, id, items) = (self.threads.clone(), id.clone(), items.to_vec());
+                match on_lane_wait(self.lanes.io, &cancel, move |lane| threads.said_items(lane, &id, rev, &items)).await?? {
+                    Ok((said, of)) => {
+                        out.extend(said);
+                        rev = Some(of);
+                    }
+                    Err(by) => return Ok(Err(by)),
+                }
+            }
+            return Ok(Ok(out));
+        }
+        let mut at = None;
+        loop {
+            let (threads, id) = (self.threads.clone(), id.clone());
+            let (said, next) = match on_lane_wait(self.lanes.io, &cancel, move |lane| threads.said_page(lane, &id, at, SAID_ROWS)).await?? {
+                Ok(page) => page,
+                Err(by) => return Ok(Err(by)),
+            };
+            out.extend(said.into_iter().filter(|said| match wanted {
+                Wanted::Saying(texts) => said.message["content"].as_str().is_some_and(|says| texts.iter().any(|text| js_trim(says) == text)),
+                _ => true,
+            }));
+            if next.is_none() {
+                return Ok(Ok(out));
+            }
+            at = next;
+        }
     }
 }
 

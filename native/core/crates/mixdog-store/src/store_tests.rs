@@ -1623,6 +1623,8 @@ fn every_interactive_query_is_index_backed() {
     check("batch kept entry", crate::archive_index::BATCH_KEPT_ENTRY_SQL, false);
     check("batch dropped", crate::archive_index::BATCH_DROPPED_SQL, false);
     check("user candidates after", crate::sqlite::USER_CANDIDATES_AFTER_SQL, false);
+    check("said after", crate::sqlite::SAID_AFTER_SQL, false);
+    check("said place", crate::sqlite::SAID_PLACE_SQL, false);
     check("boundaries", crate::sqlite::BOUNDARIES_SQL, false);
     check("boundaries newest first", crate::sqlite::BOUNDARIES_NEWEST_SQL, false);
     check("boundary named", crate::sqlite::BOUNDARY_NAMED_SQL, false);

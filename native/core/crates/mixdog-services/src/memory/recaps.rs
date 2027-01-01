@@ -19,6 +19,7 @@ use super::cycles::stretch::RecapWriter;
 use super::error::Result;
 use super::ingest::{SAME_MESSAGE_MS, SessionIngest};
 use super::marked::mask_entries;
+use super::session_search::ingest::Wanted;
 
 /// What every conversation's store shares.
 pub(crate) struct Recaps {
@@ -46,8 +47,10 @@ fn role(row: &RecapRow) -> &'static str {
 }
 
 /// The entry of each row: under its item's id; else the only one that says the same at the same moment; else the only one near
-/// it stored without an id, where the row is the only message of the whole `conversation` that can have been it.
-fn matched(rows: &[RecapRow], entries: &[Entry], conversation: &[Said]) -> Vec<Option<i64>> {
+/// it stored without an id, where the row is the only message of the whole conversation that can have been it: of those that
+/// say the same, `told`. Without them such rows have none, and their places come second.
+fn matched(rows: &[RecapRow], entries: &[Entry], told: Option<&[Said]>) -> (Vec<Option<i64>>, Vec<usize>) {
+    let mut untold = Vec::new();
     let named: HashMap<&str, i64> = entries.iter().filter_map(|entry| Some((entry.item.as_deref()?, entry.row.id))).collect();
     let mut found: Vec<Option<i64>> = rows.iter().map(|row| named.get(row.id.as_str()).copied()).collect();
     let mut taken: HashSet<i64> = found.iter().flatten().copied().collect();
@@ -66,17 +69,24 @@ fn matched(rows: &[RecapRow], entries: &[Entry], conversation: &[Said]) -> Vec<O
         };
         let near = |a: i64, b: i64| (a - b).abs() <= SAME_MESSAGE_MS;
         let said_once = |entry: &&Entry| {
-            let mut said =
-                conversation.iter().filter(|said| said.user == row.user && js_trim(&said.text) == text && said.at.is_none_or(|at| near(at, entry.row.ts)));
+            let mut said = told
+                .iter()
+                .copied()
+                .flatten()
+                .filter(|said| said.user == row.user && js_trim(&said.text) == text && said.at.is_none_or(|at| near(at, entry.row.ts)));
             said.next().is_some_and(|said| said.item == row.id) && said.next().is_none()
         };
-        let entry = only(&|entry| entry.row.ts == row.ts_ms).or_else(|| only(&|entry| entry.item.is_none() && near(entry.row.ts, row.ts_ms)).filter(said_once));
-        if let Some(entry) = entry {
+        let certain = only(&|entry| entry.row.ts == row.ts_ms);
+        let likely = if certain.is_none() { only(&|entry| entry.item.is_none() && near(entry.row.ts, row.ts_ms)) } else { None };
+        if likely.is_some() && told.is_none() {
+            untold.push(at);
+        }
+        if let Some(entry) = certain.or_else(|| likely.filter(said_once)) {
             taken.insert(entry.row.id);
             found[at] = Some(entry.row.id);
         }
     }
-    found
+    (found, untold)
 }
 
 /// What memory holds of a compaction's rows.
@@ -84,7 +94,7 @@ struct Held {
     entries: Vec<Entry>,
     /// Each row's entry.
     found: Vec<Option<i64>>,
-    /// The stored conversation, read where `found` has a gap.
+    /// The messages of the rows `found` has a gap for, as the conversation stored them.
     conversation: Vec<Said>,
 }
 
@@ -128,18 +138,23 @@ impl ConversationRecaps {
 
     async fn placed(&self, rows: &[RecapRow]) -> Result<Held> {
         let entries = self.entries(rows).await?;
-        let found = matched(rows, &entries, &[]);
+        let (found, _) = matched(rows, &entries, None);
         if !found.contains(&None) {
             return Ok(Held { entries, found, conversation: Vec::new() });
         }
-        let conversation = match self.shared.writer.conversations.read(&self.session).await {
-            Ok(conversation) => conversation.unwrap_or_default(),
+        let missing: Vec<String> = rows.iter().zip(&found).filter(|(_, id)| id.is_none()).map(|(row, _)| row.id.clone()).collect();
+        let conversation = self.said(Wanted::Items(&missing)).await;
+        self.held_beside(rows, conversation).await
+    }
+
+    async fn said(&self, wanted: Wanted<'_>) -> Vec<Said> {
+        match self.shared.writer.conversations.read(&self.session, wanted).await {
+            Ok(said) => said.unwrap_or_default(),
             Err(error) => {
                 super::cycles::log(&format!("[recaps] rows without an id stay unmatched: {}\n", error.message()));
                 Vec::new()
             }
-        };
-        self.held_beside(rows, conversation).await
+        }
     }
 
     async fn held_beside(&self, rows: &[RecapRow], conversation: Vec<Said>) -> Result<Held> {
@@ -149,7 +164,14 @@ impl ConversationRecaps {
             .map(|row| RecapRow { ts_ms: if row.ts_ms > 0 { row.ts_ms } else { at.get(row.id.as_str()).copied().unwrap_or(0) }, ..row.clone() })
             .collect();
         let entries = self.entries(&timed).await?;
-        let found = matched(&timed, &entries, &conversation);
+        let (mut found, untold) = matched(&timed, &entries, None);
+        let stored: HashSet<&str> = conversation.iter().map(|said| said.item.as_str()).collect();
+        let texts: HashSet<&str> =
+            untold.into_iter().map(|at| &timed[at]).filter(|row| stored.contains(row.id.as_str())).map(|row| js_trim(&row.text)).collect();
+        if !texts.is_empty() {
+            let texts: Vec<String> = texts.into_iter().map(str::to_owned).collect();
+            found = matched(&timed, &entries, Some(&self.said(Wanted::Saying(&texts)).await)).0;
+        }
         Ok(Held { entries, found, conversation })
     }
 
