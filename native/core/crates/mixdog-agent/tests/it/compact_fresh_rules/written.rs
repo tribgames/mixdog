@@ -556,7 +556,7 @@ async fn a_condensing_leaves_out_units_or_nothing() {
     use mixdog_js::token_estimate::estimate_tokens;
     let (messages, history) = long_history(700);
     assert!((6_001..9_000).contains(&estimate_tokens(&history)), "{}", estimate_tokens(&history));
-    for bad in ["I would rather not\nEND", "DROP: 1-200", "<cut>", "DROP: 1-3\nEND", "DROP: 1-9999\nEND"] {
+    for bad in ["I would rather not\nEND", "DROP: 1-200", "<cut>", "DROP: 1-3\nEND", "DROP: 900-9999\nEND"] {
         let down = Arc::new(AtomicBool::new(true));
         let model = Model::new(0, {
             let down = down.clone();

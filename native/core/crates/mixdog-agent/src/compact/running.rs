@@ -284,13 +284,26 @@ impl<'a> Selection<'a> {
 
     /// The units without those the reply names, in its order, until the target is reached.
     pub fn read(&self, reply: &str) -> Result<String, String> {
-        let lines: Vec<&str> = reply.lines().collect();
-        let end = end_of(&lines)?;
-        let mut written = lines[..end].iter().map(|line| line.trim()).filter(|line| !line.is_empty() && !line.starts_with("```"));
-        let (Some(line), None) = (written.next(), written.next()) else {
-            return Err("the condensing reply is not one line".to_owned());
+        const NO_FORM: &str = "the condensing reply names no units in its form";
+        let mut written: Vec<&str> = reply.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with("```")).collect();
+        let ended = written.last_mut().is_some_and(|last| {
+            let before = last.strip_suffix("END").filter(|before| before.is_empty() || before.ends_with(char::is_whitespace));
+            before.inspect(|before| *last = before.trim_end()).is_some()
+        });
+        written.retain(|line| !line.is_empty());
+        let list = match written[..] {
+            [line] if ended => line.strip_prefix("DROP:").ok_or(NO_FORM)?,
+            _ if ended => return Err("the condensing reply is not one line".to_owned()),
+            // A reply that stopped by itself may leave END out. Its last entry could be half a number, so it is not taken.
+            [line] => {
+                let (list, last) = line.strip_prefix("DROP:").and_then(|list| list.rsplit_once(',')).ok_or(CUT_OFF)?;
+                // Words there may take back what the list names.
+                let of_number = |c: char| c.is_ascii_digit() || c == '-' || c.is_whitespace();
+                last.chars().all(of_number).then_some(list).ok_or(NO_FORM)?
+            }
+            _ => return Err(CUT_OFF.to_owned()),
         };
-        let named = line.strip_prefix("DROP:").and_then(|list| self.named(list)).ok_or("the condensing reply names no units in its form")?;
+        let named = self.named(list).ok_or(NO_FORM)?;
         let mut stays = vec![true; self.units.len()];
         let mut text = self.text.to_owned();
         for unit in named {
@@ -305,7 +318,8 @@ impl<'a> Selection<'a> {
         if size > self.most { Err(format!("without the units named the history has {size} tokens, not {}", self.target)) } else { Ok(text) }
     }
 
-    /// The units of a list like `12-30, 4, 7-9`; `None` where any of it is not one that can be named.
+    /// The units of a list like `12-30, 4, 7-9` that can be named; `None` where any of it is not a number or a range of them.
+    /// A number past those is one of the units that stay anyway.
     fn named(&self, list: &str) -> Option<Vec<usize>> {
         let mut named = Vec::new();
         for part in list.split(',') {
@@ -314,10 +328,10 @@ impl<'a> Selection<'a> {
                 Some((first, last)) => (number(first)?, number(last)?),
                 None => (number(part)?, number(part)?),
             };
-            if first == 0 || first > last || last > self.nameable {
+            if first == 0 || first > last {
                 return None;
             }
-            named.extend(first - 1..last);
+            named.extend(first - 1..last.min(self.nameable));
         }
         Some(named)
     }
@@ -780,10 +794,29 @@ mod tests {
         assert_eq!(read("```text\nDROP: 1-9\n\nEND\n```\n").unwrap(), without(&|n| n <= 9));
         assert_ne!(read("DROP: 1\nEND").unwrap_err(), CUT_OFF);
 
-        for cut in ["DROP: 1-40", "DROP: 1-40 END", ""] {
+        // A list the model gave, with END beside it, and without END, where its last entry is not taken.
+        let real = "DROP: 40, 3, 5, 6, 12, 32-33, 4, 7-9, 35, 2, 36, 37, 39, 25, 17, 38";
+        let whole = read(&format!("{real}\nEND")).unwrap();
+        assert_eq!(read(&format!("{real} END")).unwrap(), whole);
+        assert_eq!(read(&format!("```\n{real} END\n```")).unwrap(), whole);
+        assert_eq!(read(real).unwrap(), read(&format!("{}\nEND", real.strip_suffix(", 38").unwrap())).unwrap());
+        // Cut inside a number, or after a comma.
+        for cut in ["DROP: 2-60, 7", "DROP: 2-60, 70-", "DROP: 2-60,"] {
+            assert_eq!(read(cut).unwrap(), read("DROP: 2-60\nEND").unwrap(), "{cut}");
+        }
+
+        for cut in ["DROP: 1-40", "DROP: 1-4", "## Summary\n- the history written out, 1, 2", ""] {
             assert_eq!(read(cut).unwrap_err(), CUT_OFF, "{cut}");
         }
-        let not_nameable = format!("DROP: 1-40, {}\nEND", stays + 1);
+        assert!(read("DROP: 1-60, except 12").is_err());
+        // What always stays can be named and stays: a number past the end is skipped, a range cut there.
+        for (past, within) in [
+            (format!("DROP: 2-60, {}", stays + 1), "DROP: 2-60".to_owned()),
+            (format!("DROP: 900, 41-900, {}-{}", stays + 1, stays + 9), format!("DROP: 41-{stays}")),
+        ] {
+            assert_eq!(read(&format!("{past}\nEND")).unwrap(), read(&format!("{within}\nEND")).unwrap(), "{past}");
+        }
+        let only_what_stays = format!("DROP: {}-900\nEND", stays + 1);
         for bad in [
             "END",
             "I would rather not\nEND",
@@ -793,11 +826,11 @@ mod tests {
             "DROP: 1-40,\nEND",
             "DROP: 40-1\nEND",
             "DROP: 0-40\nEND",
-            "DROP: 1-40, 1-900\nEND",
+            "DROP: 900-50\nEND",
             "DROP: 1-40, x\nEND",
             "DROP: 1-20-40\nEND",
             "DROP: +1-40\nEND",
-            not_nameable.as_str(),
+            only_what_stays.as_str(),
         ] {
             assert_ne!(read(bad).unwrap_err(), CUT_OFF, "{bad}");
         }
