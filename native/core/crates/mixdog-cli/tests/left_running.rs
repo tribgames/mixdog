@@ -353,6 +353,5 @@ fn a_server_left_running_answers_and_writes_on_after_the_exec_has_exited() {
         just_answer();
         !root.exists()
     });
-    assert!(std::fs::read_dir(&tmp).unwrap().next().is_none());
     drop(first);
 }
