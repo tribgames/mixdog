@@ -157,6 +157,7 @@ pub fn report_of(payload: &Value) -> TaskReport {
         hop: finite(number("hop")),
         watch_id: text("watchId"),
         from: text("from"),
+        run: payload.get("run").and_then(|run| serde_json::from_value(run.clone()).ok()),
     }
 }
 

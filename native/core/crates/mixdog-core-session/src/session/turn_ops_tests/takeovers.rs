@@ -503,6 +503,7 @@ async fn a_pending_retry_does_not_start_ahead_of_the_message_sent_now() {
         provenance: None,
         prior: None,
         by_user: false,
+        goes_on: Default::default(),
     };
     handle.cell.stop_latches.plant_retry(&handle.id, retry);
     assert_eq!(take_over(&handle, running.as_str(), &queued, "send-now").await["kind"], json!("accepted"));

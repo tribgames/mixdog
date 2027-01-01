@@ -54,8 +54,8 @@ async fn final_answer_of(directory: &SessionDirectory, id: &str) -> Value {
     }
 }
 
-/// The scheduler's auto-resume of the session's queued quota stop, once nothing holds it back.
-async fn auto_resume(rig: &Rig, handle: &SessionHandle) {
+/// The scheduler fires the session's queued quota stop, once nothing holds it back.
+async fn fire_auto_resume(rig: &Rig, handle: &SessionHandle) {
     use super::super::actor::Inbox;
     use super::super::quota_resume_scheduler::FireOutcome;
     use std::sync::atomic::Ordering::SeqCst;
@@ -64,6 +64,11 @@ async fn auto_resume(rig: &Rig, handle: &SessionHandle) {
     let (tx, rx) = tokio::sync::oneshot::channel();
     handle.inbox.send(Inbox::QuotaResumeFire { generation: entry.generation, tx }).await.expect("fire sent");
     assert_eq!(rx.await.expect("fire answered"), Ok(FireOutcome::Fired));
+}
+
+/// [`fire_auto_resume`] of a turn that then ends well.
+async fn auto_resume(rig: &Rig, handle: &SessionHandle) {
+    fire_auto_resume(rig, handle).await;
     eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(handle.id.as_str()).is_none().then_some(())).await;
     eventually_on!(&[&handle.cell.stepped], || super::super::tests::settled_idle(handle).then_some(())).await;
 }
@@ -96,6 +101,145 @@ async fn a_persons_retry_stays_theirs_through_a_restart_and_the_auto_resume_afte
     assert_eq!((&answer["status"], &answer["text"]), (&json!("done"), &json!("Done.")), "{answer}");
     assert!(answer.get("requester").is_none(), "the person's work is told: {answer}");
     reopened.shutdown().await;
+}
+
+/// The runtime's retry of a routine's turn that failed on quota, or of the wake for its work, is that routine's again, as often as
+/// it is retried and after a restart, whether the failed message is resent or the turn goes on. A person's Retry is their own
+/// turn, and so is the runtime's retry of it.
+#[tokio::test(start_paused = true)]
+async fn the_runtimes_retry_of_a_routines_turn_keeps_the_routine_and_a_persons_does_not() {
+    use super::super::ItemCommit;
+    use mixdog_services::bots::{RoutineKind, RoutineTrigger, RoutineTurn, TurnSettle, live::UnattendedRun};
+    let rig = Rig::new();
+    let ran: Arc<std::sync::Mutex<Vec<Option<String>>>> = Arc::default();
+    let log = ran.clone();
+    rig.set_script(Arc::new(move |run| {
+        let log = log.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let at = {
+                let mut ran = super::super::testing::lock(&log);
+                ran.push(run.restored_routine.as_ref().map(|routine| routine.name.clone()));
+                ran.len()
+            };
+            if at == 1 {
+                let body = json!({ "role": "assistant", "content": "Partial answer" });
+                let iid = mixdog_core_api::ids::ItemId::from("partial");
+                run.port.commit_item(ItemCommit { iid, role: Some("assistant".into()), model: true, visible: true, body, prompt: None }).await.expect("commit");
+            }
+            if matches!(at, 3 | 7) { answer_done(&run).await } else { RunOutcome::Failed(super::super::testing::quota_error(5000)) }
+        })
+    }));
+    let directory = record_directory(&rig);
+    let handle = start_routed_thread(&directory).await;
+    let id = handle.id.clone();
+    let failed_after = |count: usize, handle: &Arc<SessionHandle>| {
+        let (handle, ran, rig) = (handle.clone(), ran.clone(), &rig);
+        async move {
+            eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || {
+                (super::super::testing::lock(&ran).len() == count && super::super::tests::settled_idle(&handle)).then(|| rig.quota.entry(handle.id.as_str()))?
+            })
+            .await
+        }
+    };
+    let fire = RoutineTurn {
+        id: "routine_1".into(),
+        session_id: id.as_str().into(),
+        agent_id: "lead".into(),
+        kind: RoutineKind::Schedule,
+        name: "daily".into(),
+        content: json!("Check the build"),
+        skill_selection: "Check the build".into(),
+        trigger: RoutineTrigger { kind: RoutineKind::Schedule, name: "daily".into(), event: None },
+    };
+    let settled = directory.run_routine_turn(fire, Box::new(|| {}), mixdog_rt::CancellationToken::new()).await;
+    assert!(matches!(settled, TurnSettle::Failed(_)), "{settled:?}");
+    failed_after(1, &handle).await;
+    fire_auto_resume(&rig, &handle).await;
+    failed_after(2, &handle).await;
+    drop(handle);
+    directory.shutdown().await;
+
+    let directory = record_directory(&rig);
+    let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("reopened");
+    auto_resume(&rig, &handle).await;
+    let daily = || Some("daily".to_owned());
+    assert_eq!(*super::super::testing::lock(&ran), [None, daily(), daily()], "the fire's own host marks it");
+
+    let run = UnattendedRun { kind: RoutineKind::Webhook, name: "hook".into() };
+    assert!(directory.wake_turn(&id, "A task reported back", "wake_1", 1, Some(run)).await.is_some());
+    failed_after(4, &handle).await;
+    fire_auto_resume(&rig, &handle).await;
+    let key = failed_after(5, &handle).await.turn_key;
+    retry_when_settled(&handle, &key, "r-user").await;
+    failed_after(6, &handle).await;
+    auto_resume(&rig, &handle).await;
+    let hook = || Some("hook".to_owned());
+    assert_eq!(super::super::testing::lock(&ran)[3..], [hook(), hook(), None, None]);
+    directory.shutdown().await;
+}
+
+/// The runtime's retry goes on at the hop and bot chain the failed turn ended with, a message steered in included, for a bot's
+/// send and a routine's wake alike, as often as it fails and after a restart; a person's Retry starts at none.
+#[tokio::test(start_paused = true)]
+async fn the_runtimes_retry_goes_on_at_the_hop_the_failed_turn_ended_with_and_a_persons_at_none() {
+    use super::super::run::{DrainRequest, DrainStage, Priority};
+    use mixdog_services::bots::{RoutineKind, live::UnattendedRun};
+    use std::sync::atomic::Ordering::SeqCst;
+    let rig = Rig::new();
+    let (ran, steer) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(tokio::sync::Notify::new()));
+    let (count, gate) = (ran.clone(), steer.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (count, gate) = (count.clone(), gate.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            if count.fetch_add(1, SeqCst) == 0 {
+                gate.notified().await;
+                run.port.take_steers(DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next }).await.expect("take");
+            }
+            RunOutcome::Failed(super::super::testing::quota_error(5000))
+        })
+    }));
+    let failed_at = |count: usize, handle: &Arc<SessionHandle>| {
+        let (handle, ran, rig) = (handle.clone(), ran.clone(), &rig);
+        async move {
+            let entry = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || {
+                (ran.load(SeqCst) == count && super::super::tests::settled_idle(&handle)).then(|| rig.quota.entry(handle.id.as_str()))?
+            })
+            .await;
+            (entry.turn_key, handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots())
+        }
+    };
+    let directory = record_directory(&rig);
+    let handle = start_routed_thread(&directory).await;
+    let id = handle.id.clone();
+    let bob = vec!["bob".to_owned()];
+    assert!(directory.submit_session_message(&id, &json!("From a bot"), "send_1", 1, &bob, Some("bob")).await);
+    eventually_on!(&[&handle.cell.stepped], || (ran.load(SeqCst) == 1).then_some(())).await;
+    assert!(directory.submit_session_message(&id, &json!("And this"), "send_2", 10, &bob, Some("bob")).await);
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    steer.notify_one();
+    let at = |(_, hop, bots): (String, u32, Vec<String>)| (hop, bots);
+    assert_eq!(at(failed_at(1, &handle).await), (10, bob.clone()));
+    fire_auto_resume(&rig, &handle).await;
+    assert_eq!(at(failed_at(2, &handle).await), (10, bob.clone()));
+    drop(handle);
+    directory.shutdown().await;
+
+    let directory = record_directory(&rig);
+    let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("reopened");
+    fire_auto_resume(&rig, &handle).await;
+    let (key, hop, bots) = failed_at(3, &handle).await;
+    assert_eq!((hop, bots), (10, bob));
+    retry_when_settled(&handle, &key, "r-user").await;
+    assert_eq!(at(failed_at(4, &handle).await), (0, Vec::new()), "a person's");
+
+    let run = UnattendedRun { kind: RoutineKind::Webhook, name: "hook".into() };
+    assert!(directory.wake_turn(&id, "A task reported back", "wake_1", 10, Some(run)).await.is_some());
+    failed_at(5, &handle).await;
+    fire_auto_resume(&rig, &handle).await;
+    assert_eq!(at(failed_at(6, &handle).await), (10, Vec::new()));
+    directory.shutdown().await;
 }
 
 #[tokio::test(start_paused = true)]

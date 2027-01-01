@@ -39,7 +39,7 @@ pub(crate) async fn relay_over(runner: &Arc<Fake>) -> (MemberRelay<Mem, Fake>, A
 }
 
 pub(crate) fn options(id: &str, hop: u32) -> WakeOptions {
-    WakeOptions { id: id.into(), hop }
+    WakeOptions { id: id.into(), hop, run: None }
 }
 
 #[tokio::test]

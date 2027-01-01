@@ -6,6 +6,7 @@ use async_trait::async_trait;
 use mixdog_ai::service::admin_route::Obj;
 use mixdog_core_api::call::CallContext;
 use mixdog_core_api::ids::ThreadId;
+use mixdog_services::bots::RoutineKind;
 use mixdog_services::bots::WakeHost;
 use mixdog_services::bots::delivery::env::DeliveryConfig;
 use mixdog_services::bots::delivery::env::HomeAgent;
@@ -15,11 +16,14 @@ use mixdog_services::bots::delivery::env::LiveSlot;
 use mixdog_services::bots::delivery::env::Presence;
 use mixdog_services::bots::delivery::env::RetryTimer;
 use mixdog_services::bots::delivery::env::RoomRelay;
+use mixdog_services::bots::delivery::env::SleepRetry;
 use mixdog_services::bots::delivery::env::ThreadSnapshot;
 use mixdog_services::bots::delivery::env::WakeFollow;
+use mixdog_services::bots::delivery::home::TaskReport;
 use mixdog_services::bots::delivery::queue::Handoffs;
 use mixdog_services::bots::delivery::queue::QUEUE_CAPS;
 use mixdog_services::bots::delivery::queue::RoutineResultQueue;
+use mixdog_services::bots::live::UnattendedRun;
 use mixdog_services::bots::live::WakeOptions;
 use mixdog_services::bots::live::WakeTurn;
 use mixdog_services::bots::state_json::StateJson;
@@ -30,6 +34,7 @@ use serde_json::json;
 use super::*;
 use crate::eventually_on;
 use crate::session::Clock;
+use crate::session::home_threads::DirectoryHomeThreads;
 use crate::session::seams::RunOutcome;
 use crate::session::testing::Rig;
 use crate::session::testing::lock;
@@ -119,19 +124,19 @@ impl Handoffs for NoHomeYet {
 
 /// The home chats' delivery over `routine-results.json` in `dir`.
 fn delivery(dir: &std::path::Path) -> (Arc<RoutineResultQueue>, Arc<AgentHomeDelivery>) {
+    delivery_into(dir, Arc::new(NoHomeYet), LiveSlot::new(), Arc::new(NoHomeYet))
+}
+
+fn delivery_into(
+    dir: &std::path::Path,
+    threads: Arc<dyn HomeThreads>,
+    live: Arc<LiveSlot>,
+    retry: Arc<dyn RetryTimer>,
+) -> (Arc<RoutineResultQueue>, Arc<AgentHomeDelivery>) {
     let state = StateJson::new(dir.join("routine-results.json"), mixdog_rt::testing::tokens().durability_io);
     let queue = Arc::new(RoutineResultQueue::new(state, 50, QUEUE_CAPS, Arc::new(SystemClock), Arc::new(NoHomeYet)));
     let world = Arc::new(NoHomeYet);
-    let home = AgentHomeDelivery::new(
-        world.clone(),
-        world.clone(),
-        LiveSlot::new(),
-        world.clone(),
-        queue.clone(),
-        Arc::new(SystemClock),
-        world,
-        DeliveryConfig::node(),
-    );
+    let home = AgentHomeDelivery::new(threads, world.clone(), live, world, queue.clone(), Arc::new(SystemClock), retry, DeliveryConfig::node(Arc::new(|| 1)));
     (queue, home)
 }
 
@@ -280,6 +285,115 @@ async fn a_tombstone_that_does_not_land_leaves_the_session_open() {
     assert!(!wake.close_hidden_session(&id).await.unwrap());
     let handle = directory.handle(&thread).expect("still loaded");
     assert_ne!(handle.cell.header.load().get("closed"), Some(&json!(true)));
+}
+
+/// The live surface over a directory. `busy_first`: a person's turn begins between the relay's look at the home and its wake,
+/// and another prompt is queued behind the wake.
+struct Surface {
+    directory: Arc<SessionDirectory>,
+    busy_first: bool,
+    wakes: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl mixdog_services::bots::live::LiveSurface for Surface {
+    fn busy(&self, session: &str) -> bool {
+        self.directory.thread_busy(&ThreadId::from(session))
+    }
+    async fn notice(&self, _: &str, _: Value) -> Result<bool, String> {
+        Ok(false)
+    }
+    async fn wake(&self, session: &str, prompt: &str, options: WakeOptions) -> Result<Option<WakeTurn>, String> {
+        let thread = ThreadId::from(session);
+        lock(&self.wakes).push(options.id.clone());
+        let Some(handle) = self.directory.handle(&thread) else { return Ok(None) };
+        if self.busy_first {
+            turn(&handle, "user work", "op-work").await;
+        }
+        let settled = self.directory.wake_turn(&thread, prompt, &options.id, options.hop, options.run).await;
+        if self.busy_first {
+            let run = Some(UnattendedRun { kind: RoutineKind::Schedule, name: "other".into() });
+            self.directory.wake_turn(&thread, "behind it", "behind", 0, run).await.expect("queued");
+        }
+        Ok(settled.map(|settled| WakeTurn { settled }))
+    }
+}
+
+/// A run's wake the core stopped over while it was queued runs once after the restart, with its run's limits and depth and
+/// ahead of what was queued behind it, though no client resumes the home, and its end retires the batch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_still_queued_at_a_restart_runs_once_and_settles_its_batch() {
+    let rig = Rig::new();
+    let ran: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let record = ran.clone();
+    rig.set_script(Arc::new(move |run| {
+        let record = record.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let of = run.restored_routine.as_ref().map(|routine| routine.name.clone());
+            let content = run.input_body["content"].as_str().unwrap_or_default().to_owned();
+            lock(&record).push(json!([of, run.unattended, run.input_body["meta"]["transcript"]["hop"]]));
+            if content == "user work" {
+                run.cancel.cancelled().await;
+                return RunOutcome::Interrupted;
+            }
+            RunOutcome::Completed(Box::default())
+        })
+    }));
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home = "sess_home_scout";
+    let id = ThreadId::from(home);
+    let start = |busy_first| {
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let surface = Arc::new(Surface { directory: directory.clone(), busy_first, wakes: Mutex::default() });
+        let live = LiveSlot::new();
+        live.set(Some(surface.clone()));
+        let (queue, messages) = delivery_into(dir.path(), Arc::new(DirectoryHomeThreads::new(directory.clone())), live, Arc::new(SleepRetry));
+        (directory, surface, queue, messages)
+    };
+
+    let (directory, surface, queue, messages) = start(true);
+    let header = json!({ "agent": "scout", "provider": crate::session::tests::ROUTE_PROVIDER, "model": crate::session::tests::ROUTE_MODEL });
+    directory.create_with_id(id.clone(), obj(header), json!({})).await.expect("the home chat");
+    let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("opened");
+    let report = TaskReport {
+        run_id: "run_1".into(),
+        task_session_id: "sess_task".into(),
+        title: "Build".into(),
+        status: "completed".into(),
+        text: "Green.".into(),
+        hop: 3.0,
+        run: Some(UnattendedRun { kind: RoutineKind::Webhook, name: "hook".into() }),
+        ..TaskReport::default()
+    };
+    messages.enqueue_task("scout", &report).await.expect("queued");
+    eventually_on!(&[&handle.cell.stepped], || {
+        (handle.cell.queue.load().len() == 2 && handle.cell.unacked.load(Ordering::SeqCst) == 0 && lock(&ran).len() == 1).then_some(())
+    })
+    .await;
+    let batch = lock(&surface.wakes)[0].clone();
+    drop(handle);
+    directory.shutdown().await;
+    // What the stop itself makes of the wake is done before the next process reads the queue.
+    messages.drain(home).wait().await;
+    assert_eq!(queue.wakes(home).await.unwrap().batches[0]["id"], json!(batch), "the stop kept the batch under its id");
+
+    let (directory, surface, queue, messages) = start(false);
+    let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("read");
+    assert_eq!((handle.cell.queue.load().len(), lock(&ran).len()), (2, 1), "a read starts nothing");
+    assert!(!directory.thread_busy(&id), "nor does it keep the relay waiting");
+    messages.recover().await.expect("recovered");
+    eventually_on!(&[&handle.cell.stepped], || (lock(&ran).len() == 3 && handle.cell.queue.load().is_empty() && idle(&handle)).then_some(())).await;
+    assert_eq!(*lock(&ran), [json!([null, false, null]), json!(["hook", true, 3]), json!(["other", true, null])]);
+    assert_eq!(*lock(&surface.wakes), [batch], "one submission, under the stored id");
+    mixdog_rt::time::timeout(std::time::Duration::from_secs(20), async {
+        while !queue.wakes(home).await.unwrap().batches.is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("its end retired the batch");
+    directory.shutdown().await;
 }
 
 /// Her reply is queued for her home chat as `deliverAgentMessage` queues it; an empty reply is

@@ -5,7 +5,6 @@ use mixdog_agent::agent_tool::flow::handoff::handoff_content;
 use mixdog_ai::service::admin_route::resolve_route;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
-use mixdog_core_base::rooms::ids::agent_home_session_id;
 use mixdog_core_base::rooms::ids::agent_id_of_home_session;
 use mixdog_core_base::rooms::ids::room_member_of_session;
 use mixdog_core_session::session::SessionDirectory;
@@ -544,8 +543,7 @@ impl SessionSend {
         // run) starts an independent session it follows by reading it.
         let attended_agent = call.caller.attended_agent.as_str();
         let acting_bot = call.caller.acting_bot.as_str();
-        let home_run = attended_agent.is_empty() && agent_home_session_id(acting_bot).as_deref() == Some(caller);
-        let agent_id = if home_run { acting_bot } else { attended_agent };
+        let agent_id = super::session_send::reporting_bot(call);
         let owned = !agent_id.is_empty();
         // Every session a session creates without the user is one step further down its chain, so creates cannot go on
         // without them.
@@ -594,6 +592,11 @@ impl SessionSend {
             let sent = Map::from_iter([("reportsBackReason".to_owned(), json!(super::session_send::NOT_BOT_REASON))]);
             return Ok(created_answer(&session_id, &title, place.project.as_deref(), &sent, true));
         }
+        let run = self.runs.chain_of(caller);
+        if run.is_some() {
+            // What a run creates has the run's limits from its brief's turn on.
+            self.rebind.rebind(&session_id, caller).await?;
+        }
         let (started, ready) = tokio::sync::watch::channel(false);
         let bot_chain = bot_chain_of(self.chains.bot_chain(caller).await.iter().map(String::as_str));
         let origin = Origin {
@@ -605,8 +608,10 @@ impl SessionSend {
             text_only: false,
             envelope_name: None,
             agent_name: self.names.name(agent_id).await,
-            hop: self.chains.hop(caller),
+            // A run's wakes resume at this depth, so a run that goes on creating reaches the limit too.
+            hop: if attended_agent.is_empty() { independent_hop } else { self.chains.hop(caller) },
             bot_chain,
+            run,
         };
         let sent = self.tasks.send_as(&session_id, &prompt, &origin, &request_id, Some(ready)).await?;
         if sent.get("accepted") != Some(&Value::Bool(true)) {

@@ -20,6 +20,8 @@ use mixdog_core_base::rooms::ids::MIXY_AGENT_ID;
 use mixdog_core_base::rooms::ids::room_member_of_session;
 use mixdog_core_config::workflow::ids::truthy;
 use mixdog_core_ports::ports::gate::GateRun;
+use mixdog_services::bots::RoutineKind;
+use mixdog_services::bots::live::UnattendedRun;
 
 #[async_trait]
 impl ContactBots for ContactIds {
@@ -93,6 +95,14 @@ impl UnattendedRunRegistry {
         self.marked.lock().unwrap_or_else(PoisonError::into_inner).insert(thread.to_owned(), run.clone());
         self.human.lock().unwrap_or_else(PoisonError::into_inner).remove(thread);
         Some(RunMark { registry: self.clone(), thread: thread.to_owned(), run })
+    }
+
+    /// The run marked on `thread` now, as the work it hands on carries it.
+    pub fn chain_of(&self, thread: &str) -> Option<UnattendedRun> {
+        let marked = self.marked.lock().unwrap_or_else(PoisonError::into_inner);
+        let run = marked.get(thread)?;
+        let kind = if run.kind == RunKind::Webhook { RoutineKind::Webhook } else { RoutineKind::Schedule };
+        Some(UnattendedRun { kind, name: run.name.clone() })
     }
 }
 

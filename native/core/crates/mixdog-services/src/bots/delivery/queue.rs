@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::sync::Arc;
 
+use mixdog_core_base::rooms::ids::{room_member_of_session, room_session_id};
 use mixdog_js::json_number;
 use serde_json::{Map, Value, json};
 
@@ -74,7 +75,7 @@ impl fmt::Display for WatchError {
 
 type Section = Map<String, Value>;
 
-/// The seven sections of the file, in the order the file keeps them.
+/// The sections of the file, in the order the file keeps them.
 #[derive(Clone, Default)]
 struct Doc {
     homes: Section,
@@ -171,12 +172,15 @@ pub fn send_depth(value: Option<&Value>) -> f64 {
 
 /// `homeId`'s wake obligations: posted task results not in a batch yet (`owed`), those past the
 /// cap collapsed into one marker (`overflow`: `{ count, oldest, newest }`) the next batch takes
-/// over, and batches (`{ id, runIds, overflow? }`) stored before their wake turn was submitted.
+/// over, the unattended run any of them reports the work of (`run`: `{ kind, name, hop }`, at its
+/// deepest send), and batches (`{ id, runIds, overflow?, run? }`) stored before their wake turn
+/// was submitted.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WakeState {
     pub owed: Vec<Value>,
     pub batches: Vec<Value>,
     pub overflow: Option<Value>,
+    pub run: Option<Value>,
 }
 
 impl WakeState {
@@ -203,7 +207,8 @@ fn wake_state(wakes: &Section, home: &str) -> WakeState {
                 _ => Vec::new(),
             };
             let overflow = raw.and_then(|r| r.get("overflow")).filter(|o| count_of(o.get("count")) > 0.0 && truthy(o)).cloned();
-            WakeState { owed, batches, overflow }
+            let run = raw.and_then(|r| r.get("run")).cloned();
+            WakeState { owed, batches, overflow, run }
         }
     }
 }
@@ -215,6 +220,9 @@ fn with_wake_state(doc: &mut Doc, home: &str, state: WakeState) {
         entry.insert("batches".into(), Value::Array(state.batches));
         if let Some(overflow) = state.overflow {
             entry.insert("overflow".into(), overflow);
+        }
+        if let Some(run) = state.run {
+            entry.insert("run".into(), run);
         }
         doc.wakes.insert(home.into(), Value::Object(entry));
     } else {
@@ -271,8 +279,15 @@ fn appended_items(doc: &Doc, home: &str, items: &[Value], limit: usize, omitted_
     Ok(Some(out))
 }
 
-/// `doc.wakes` with the run ids `wake` owes `home`, at most `cap` per home: past it the oldest
-/// owed collapse into the overflow marker. Stored batches never change.
+/// The unattended run of queued `item`, at the hop of its send.
+fn run_of(item: &Value) -> Option<Value> {
+    let mut run = item.get("run")?.as_object()?.clone();
+    run.insert("hop".into(), json_num(hop_of(item.get("hop"))));
+    Some(Value::Object(run))
+}
+
+/// `doc.wakes` with the run ids `wake` (still queued) owes `home`, at most `cap` per home: past it
+/// the oldest owed collapse into the overflow marker. Stored batches never change.
 fn owed_wakes(doc: &mut Doc, home: &str, wake: &[Value], cap: usize) -> usize {
     let state = wake_state(&doc.wakes, home);
     let batched: Vec<Value> = state.batches.iter().flat_map(|batch| batch["runIds"].as_array().cloned().unwrap_or_default()).collect();
@@ -301,7 +316,10 @@ fn owed_wakes(doc: &mut Doc, home: &str, wake: &[Value], cap: usize) -> usize {
             "newest": excess[excess.len() - 1],
         }))
     };
-    with_wake_state(doc, home, WakeState { owed: kept, batches: state.batches, overflow });
+    let queued = list_of(&doc.homes, home);
+    let runs = queued.iter().filter(|row| row.get("runId").is_some_and(|id| wake.contains(id))).filter_map(run_of);
+    let run = state.run.into_iter().chain(runs).max_by(|a, b| hop_of(a.get("hop")).total_cmp(&hop_of(b.get("hop"))));
+    with_wake_state(doc, home, WakeState { owed: kept, batches: state.batches, overflow, run });
     excess_len
 }
 
@@ -407,6 +425,11 @@ fn with_folded_report(doc: &Doc, home: &str, item: &Value) -> Option<Doc> {
         if omitted > 0.0 {
             map.insert("omitted".into(), json_num(omitted));
         }
+        // The wake reports an unattended run's work too.
+        if let Some(run) = item.get("run") {
+            map.insert("run".into(), run.clone());
+            map.insert("hop".into(), json_num(hop_of(row.get("hop")).max(hop_of(item.get("hop")))));
+        }
     }
     let (folded_text, row_text) = (folded.to_string(), row.to_string());
     if folded_text == row_text {
@@ -433,10 +456,10 @@ fn drop_watches(base: &mut Doc, unwatch: &[String]) -> bool {
 
 /// A task turn's end counts one round trip, once per run id, per home and target: the user's next
 /// message in that home starts over (`reset_rounds`), and so does a count idle past `ROUND_TTL_MS`.
-/// Only a send made in a bot-descended turn counts.
+/// Only a send made in a bot-descended turn counts; in an unattended run's the hop limit alone bounds the chain.
 fn counted_round_trip(doc: &Doc, home: &str, item: &Value, limit: usize, round_targets: usize, now: f64) -> Result<Option<Doc>, String> {
     let own = fresh_round_counts(doc.rounds.get(home), now, round_targets);
-    let counts = send_depth(Some(item)) > 0.0;
+    let counts = item.get("run").is_none() && send_depth(Some(item)) > 0.0;
     let target = super::rows::js_str(item.get("taskSessionId"));
     let round = if counts { count_of(own.get(&target).and_then(|c| c.get("n"))) + 1.0 } else { 0.0 };
     let mut counted_item = item.clone();
@@ -576,8 +599,11 @@ impl RoutineResultQueue {
             if let Some(overflow) = state.overflow {
                 batch.insert("overflow".into(), overflow);
             }
+            if let Some(run) = state.run {
+                batch.insert("run".into(), run);
+            }
             let batch = Value::Object(batch);
-            with_wake_state(&mut doc, &home, WakeState { owed: Vec::new(), batches: [state.batches, vec![batch.clone()]].concat(), overflow: None });
+            with_wake_state(&mut doc, &home, WakeState { batches: [state.batches, vec![batch.clone()]].concat(), ..WakeState::default() });
             Ok((Some(doc), Some(batch)))
         })
         .await
@@ -820,15 +846,13 @@ impl RoutineResultQueue {
         .await
     }
 
-    /// The user spoke in `home`: its round trips count from zero again.
+    /// The user spoke in `home`, or in the room whose log it is: its round trips, or its members', count from zero again.
     pub async fn reset_rounds(&self, home: &str) -> Result<(), String> {
         let home = home.to_string();
         self.update(move |mut doc, _| {
-            if !doc.rounds.get(&home).is_some_and(truthy) {
-                return Ok((None, ()));
-            }
-            doc.rounds.shift_remove(&home);
-            Ok((Some(doc), ()))
+            let counted = doc.rounds.len();
+            doc.rounds.retain(|own, _| own != &home && room_member_of_session(own).and_then(|member| room_session_id(&member.room_id)).as_ref() != Some(&home));
+            Ok(((doc.rounds.len() < counted).then_some(doc), ()))
         })
         .await
     }

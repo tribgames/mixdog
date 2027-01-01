@@ -169,7 +169,7 @@ impl RetryTimer for SleepRetry {
 }
 
 /// The delivery's timings and limits (the options of `createAgentHomeDelivery`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DeliveryConfig {
     /// A busy thread is tried again after this.
     pub busy_retry: Duration,
@@ -179,16 +179,20 @@ pub struct DeliveryConfig {
     pub wake_retry_delays_ms: Vec<u64>,
     /// Refused wake submissions of one batch before it is given up.
     pub wake_refusal_limit: u64,
+    /// The user's bot handoff limit, read afresh on each pass: the round trips with one session before each report asks the
+    /// agent to check with the user, and past which a report wakes nobody.
+    pub round_cap: Arc<dyn Fn() -> u32 + Send + Sync>,
 }
 
 impl DeliveryConfig {
     /// The values the daemon runs with.
-    pub fn node() -> Self {
+    pub fn node(round_cap: Arc<dyn Fn() -> u32 + Send + Sync>) -> Self {
         Self {
             busy_retry: Duration::from_millis(1000),
             missing_retry: Duration::from_millis(60_000),
             wake_retry_delays_ms: vec![30_000, 120_000, 600_000],
             wake_refusal_limit: 10,
+            round_cap,
         }
     }
 }

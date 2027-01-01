@@ -591,6 +591,7 @@ impl DirInner {
             turn_held: Default::default(),
             turn_pending: Default::default(),
             queue_holds_work: Default::default(),
+            restored_queue: Default::default(),
             undo_blocking: Default::default(),
             ui_busy: Default::default(),
             compacting: Default::default(),

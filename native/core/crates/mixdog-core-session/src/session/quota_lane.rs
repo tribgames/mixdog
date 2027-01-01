@@ -259,6 +259,17 @@ pub(crate) struct RetryTurn {
     pub prior: Option<Prior>,
     /// A person asked for it from a connection; else the runtime did. Stored on the retry row as [`RETRIED_BY`].
     pub by_user: bool,
+    /// What the retry's transcript meta goes on with ([`goes_on_from`]): nothing for a person's, which is their own turn.
+    pub goes_on: serde_json::Map<String, Value>,
+}
+
+/// The transcript meta the runtime's retry of the newest turn of `header` goes on with: that turn's routine run
+/// ([`super::pending::UNATTENDED_RUN`]), and the hop and bot chain it ended at, so failures never renew a chain's budget.
+pub(crate) fn goes_on_from(header: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    let run = super::reads::turn_run(header).map(|run| (super::pending::UNATTENDED_RUN, run));
+    let hop = header.get("turnHop").filter(|hop| hop.as_u64() > Some(0)).map(|hop| ("hop", hop));
+    let chain = header.get("turnBotChain").filter(|chain| chain.as_array().is_some_and(|bots| !bots.is_empty())).map(|chain| ("botChain", chain));
+    [run, hop, chain].into_iter().flatten().map(|(key, value)| (key.to_owned(), value.clone())).collect()
 }
 
 /// `failedTurnProvenance(messages, input)` as the object a retry row stores: the `{ source, origin }` of the

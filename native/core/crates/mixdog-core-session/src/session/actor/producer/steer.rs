@@ -119,19 +119,18 @@ impl SessionActor {
         }
     }
 
-    /// The immediate take: the surviving candidates are dequeued now, their hops raised, and their inputs answered.
+    /// The immediate take: the surviving candidates are dequeued now, the turn's hop and chain moved, and their inputs answered.
     fn deliver_taken_steers(&mut self, turn: &TurnId, candidates: TakenSteerCandidates, surviving: &[usize], reply: oneshot::Sender<Vec<SteerInput>>) {
         let TakenSteerCandidates { steered, rest: rest_candidates, dropped } = candidates;
         let steered_count = steered.len();
         let mut taken: Vec<QueuedId> = Vec::new();
         let mut out: Vec<SteerInput> = Vec::new();
         let mut deliver: Vec<(QueuedId, Value)> = Vec::new();
+        let mut joined: Vec<(QueuedId, Value)> = Vec::new();
         for &idx in surviving {
             if idx < steered_count {
                 let candidate = &steered[idx];
-                // `raiseTurnHop(opts.session, merged.transcriptMeta)` (`steering.mjs:145`): a
-                // bot's message at a higher hop makes the running turn bot-descended at that hop.
-                self.cell.turn_chain.raise(pending::steered_meta(&candidate.entry).as_ref());
+                joined.push((candidate.qid.clone(), candidate.entry.clone()));
                 out.push(candidate.input.clone());
                 taken.push(candidate.qid.clone());
             } else {
@@ -140,19 +139,19 @@ impl SessionActor {
             }
         }
         self.steer_marked.retain(|qid| !taken.contains(qid));
-        self.sync_turn_chain();
         if !deliver.is_empty() {
             let groups = pending::groups(&deliver);
             // Nothing that carries content is released back to the queue.
             if !groups.is_empty() {
-                for meta in pending::group_metas(&deliver) {
-                    self.cell.turn_chain.raise(Some(&meta));
-                }
-                self.sync_turn_chain();
-                taken.extend(deliver.into_iter().map(|(qid, _)| qid));
+                taken.extend(deliver.iter().map(|(qid, _)| qid.clone()));
+                joined.extend(deliver);
                 out.extend(groups);
             }
         }
+        for meta in pending::queued_metas(joined, &self.projected.queue) {
+            self.cell.turn_chain.raise(Some(&meta));
+        }
+        self.sync_turn_chain();
         self.finish_steers(turn, &taken, &dropped);
         let _ = reply.send(out);
     }
@@ -224,11 +223,10 @@ impl SessionActor {
         let steered_count = steered.len();
         let mut claimed_qids: Vec<QueuedId> = Vec::new();
         let mut out: Vec<SteerInput> = Vec::new();
-        let mut chain_metas: Vec<Value> = Vec::new();
+        let mut joined: Vec<(QueuedId, Value)> = Vec::new();
         let mut delivery_ids: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
         let mut previously_uncertain: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut kept_id_set: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut kept_rest: Vec<(QueuedId, Value)> = Vec::new();
         for &idx in &surviving {
             if idx < steered_count {
                 let candidate = &steered[idx];
@@ -242,9 +240,7 @@ impl SessionActor {
                 if super::super::super::control::is_delivery_uncertain(&candidate.entry) {
                     previously_uncertain.insert(candidate.qid.as_str().to_owned());
                 }
-                if let Some(meta) = pending::steered_meta(&candidate.entry) {
-                    chain_metas.push(meta);
-                }
+                joined.push((candidate.qid.clone(), candidate.entry.clone()));
                 out.push(candidate.input.clone());
             } else {
                 let candidate = &rest[idx - steered_count];
@@ -263,13 +259,11 @@ impl SessionActor {
                 if super::super::super::control::is_delivery_uncertain(&candidate.entry) {
                     previously_uncertain.insert(candidate.qid.as_str().to_owned());
                 }
-                kept_rest.push((candidate.qid.clone(), candidate.delivered.clone()));
+                joined.push((candidate.qid.clone(), candidate.delivered.clone()));
                 out.extend(non_empty);
             }
         }
-        if !kept_rest.is_empty() {
-            chain_metas.extend(pending::group_metas(&kept_rest));
-        }
+        let chain_metas = pending::queued_metas(joined, &self.projected.queue);
         if !dropped.is_empty() {
             self.steer_marked.retain(|qid| !dropped.contains(qid));
             self.finish_steers(&turn, &[], &dropped);
@@ -333,7 +327,7 @@ impl SessionActor {
     }
 
     /// Atomically dequeues a reserved native steer attempt's entries and commits the caller-built
-    /// transcript rows (plus any raised turn chain) in one outbox unit guarded by [`Effect::MarkAck`].
+    /// transcript rows (plus any moved turn chain) in one outbox unit guarded by [`Effect::MarkAck`].
     pub(in crate::session::actor) fn finish_native_steer_commit(
         &mut self,
         turn: TurnId,
@@ -869,7 +863,7 @@ impl SessionActor {
         let mut out: Vec<SteerInput> = Vec::new();
         let mut claimed_qids: Vec<QueuedId> = Vec::new();
         let mut rest_pairs: Vec<(QueuedId, Value)> = Vec::new();
-        let mut chain_metas: Vec<Value> = Vec::new();
+        let mut joined: Vec<(QueuedId, Value)> = Vec::new();
         let mut delivery_ids: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
         let mut previously_uncertain: std::collections::HashSet<String> = std::collections::HashSet::new();
         for &idx in &surviving {
@@ -880,9 +874,7 @@ impl SessionActor {
                 if super::super::super::control::is_delivery_uncertain(entry) {
                     previously_uncertain.insert(qid.as_str().to_owned());
                 }
-                if let Some(meta) = pending::steered_meta(entry) {
-                    chain_metas.push(meta);
-                }
+                joined.push((qid.clone(), entry.clone()));
                 out.push(steered.clone());
             } else {
                 let (_, qid, entry) = &candidate_rest[idx - steered_count];
@@ -896,9 +888,10 @@ impl SessionActor {
             }
         }
         if !rest_pairs.is_empty() {
-            chain_metas.extend(pending::group_metas(&rest_pairs));
             out.extend(pending::groups(&rest_pairs));
+            joined.extend(rest_pairs);
         }
+        let chain_metas = pending::queued_metas(joined, &self.projected.queue);
         let stale = out.is_empty() || expected.as_deref().is_some_and(|exp| !Self::matches_expected_groups(&out, exp));
         if stale {
             self.cell.stop_latches.unclaim(&self.id, &turn, &added);
@@ -1328,19 +1321,19 @@ impl SessionActor {
         }
         let chain_before = self.cell.turn_chain.snapshot();
         let mut taken: Vec<QueuedId> = Vec::new();
+        let mut joined: Vec<(QueuedId, Value)> = Vec::new();
         for &idx in &surviving {
             if idx < steered_count {
                 let (_, qid, entry, _) = &candidate_steered[idx];
-                self.cell.turn_chain.raise(pending::steered_meta(entry).as_ref());
+                joined.push((qid.clone(), entry.clone()));
                 taken.push(qid.clone());
             }
         }
         self.steer_marked.retain(|qid| !taken.contains(qid));
-        if !delivered_rest.is_empty() {
-            for meta in pending::group_metas(&delivered_rest) {
-                self.cell.turn_chain.raise(Some(&meta));
-            }
-            taken.extend(delivered_rest.into_iter().map(|(qid, _)| qid));
+        taken.extend(delivered_rest.iter().map(|(qid, _)| qid.clone()));
+        joined.extend(delivered_rest);
+        for meta in pending::queued_metas(joined, &self.projected.queue) {
+            self.cell.turn_chain.raise(Some(&meta));
         }
         let out = delivered_out;
         if let Some(before) = prepared_before.as_ref() {

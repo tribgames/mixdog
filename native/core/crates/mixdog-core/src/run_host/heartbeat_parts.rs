@@ -123,7 +123,7 @@ impl LiveSurface for DirectoryLiveSurface {
     }
 
     async fn wake(&self, session_id: &str, prompt: &str, options: WakeOptions) -> Result<Option<WakeTurn>, String> {
-        let settled = self.directory.wake_turn(&ThreadId::from(session_id), prompt, &options.id, options.hop).await;
+        let settled = self.directory.wake_turn(&ThreadId::from(session_id), prompt, &options.id, options.hop, options.run).await;
         Ok(settled.map(|settled| WakeTurn { settled }))
     }
 }

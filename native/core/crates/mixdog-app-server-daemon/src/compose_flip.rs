@@ -1298,20 +1298,26 @@ impl mixdog_core_session::session::TurnStarts for HomeTurnStarts {
             return;
         }
         let Some(delivery) = self.delivery.get().cloned() else { return };
-        let home = home.to_owned();
-        drop(mixdog_rt::spawn("home-rounds-reset", mixdog_rt::TaskClass::Work, async move {
-            if let Err(error) = delivery.reset_rounds(&home).await {
-                mixdog_rt::node_stderr!("resetting the round trips of {home} failed: {error}");
-            }
-        }));
+        start_rounds_over(delivery, home.to_owned());
     }
 }
 
-/// A user's message into a room, which runs no turn of the room's own thread, counted as the user's activity too.
+/// A person wrote in `home`, an agent's home or a room's log: its round trips start over.
+fn start_rounds_over(delivery: Arc<mixdog_services::bots::delivery::home::AgentHomeDelivery>, home: String) {
+    drop(mixdog_rt::spawn("home-rounds-reset", mixdog_rt::TaskClass::Work, async move {
+        if let Err(error) = delivery.reset_rounds(&home).await {
+            mixdog_rt::node_stderr!("resetting the round trips of {home} failed: {error}");
+        }
+    }));
+}
+
+/// A user's message into a room, which runs no turn of the room's own thread, counted as the user's activity too; the members'
+/// round trips start over with it.
 struct NotedRoomSend {
     inner: Arc<dyn mixdog_core_rooms::rooms::user_send::RoomSend>,
     activity: Arc<mixdog_services::bots::beat::UserActivity>,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+    delivery: Arc<mixdog_services::bots::delivery::home::AgentHomeDelivery>,
 }
 
 #[async_trait::async_trait]
@@ -1320,6 +1326,7 @@ impl mixdog_core_rooms::rooms::user_send::RoomSend for NotedRoomSend {
         let posted = self.inner.send(message).await?;
         if posted {
             self.activity.note_user_turn((self.now_ms)());
+            start_rounds_over(self.delivery.clone(), message.session_id.clone());
         }
         Ok(posted)
     }
@@ -4482,6 +4489,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     // Node's `agentRoomHost()` registry: the delivery asks it on every relay, and it refuses with Node's text while no host is registered. The rooms stack below
     // registers its `MemberRelay` once the rooms are recovered, and `Real::runtime_stop_steps` unregisters it (the desktop service's dispose in Node).
     let room_hosts = Arc::new(mixdog_core_rooms::rooms::room_hosts::RoomHostRegistry::default());
+    // The user's `desktop.botHandoffLimit`: how deep a chain of sends goes, and how many round trips one goes on for.
+    let handoff_limit: Arc<dyn Fn() -> u32 + Send + Sync> = {
+        let config = config.clone();
+        Arc::new(move || config.bot_handoff_limit() as u32)
+    };
     let home_delivery = mixdog_services::bots::delivery::home::AgentHomeDelivery::new(
         Arc::new(mixdog_core_session::session::home_threads::DirectoryHomeThreads::new(directory.clone())),
         Arc::new(mixdog_core::run_host::home_directory::DefinitionsDirectory::new(agents.clone())),
@@ -4490,7 +4502,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         routine_queue,
         scheduler_clock,
         Arc::new(mixdog_services::bots::delivery::env::SleepRetry),
-        mixdog_services::bots::delivery::env::DeliveryConfig::node(),
+        mixdog_services::bots::delivery::env::DeliveryConfig::node(handoff_limit.clone()),
     );
     home_delivery.redact_with(sensitive.clone());
     home_turn_starts.delivery.set(home_delivery.clone()).map_err(|_| ComposeError::AlreadyBound("home turn starts delivery"))?;
@@ -5425,6 +5437,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             inner: Arc::new(mixdog_core_rooms::rooms::user_send::UserSend::new(rooms.clone(), live_rooms.clone(), room_calls.clone())),
             activity: user_activity.clone(),
             now_ms: now_ms.clone(),
+            delivery: home_delivery.clone(),
         }),
     )))?;
     // A room member's tool approval (wp-session-36) is wired through the ports above: `SessionRoomApprovals` is `RoomPorts.approvals` (`answer_member_approval`) and publishes the
@@ -5827,11 +5840,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     io: b.tokens.interactive_io,
                 }),
                 rooms: room_hosts.clone(),
-                hop_limit: {
-                    let config = config.clone();
-                    Arc::new(move || config.bot_handoff_limit() as u32)
-                },
+                hop_limit: handoff_limit,
                 media: recipient_media,
+                runs: unattended.clone(),
             }))
             .map_err(ComposeError::AlreadyBound)?;
         late_bot_sources

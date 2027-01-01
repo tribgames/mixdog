@@ -3042,6 +3042,7 @@ impl SessionActor {
         self.settle_idle_loop();
         self.pump();
         self.cell.queue_holds_work.store(self.queue_holds_work(), SeqCst);
+        self.cell.restored_queue.store(self.restored_queue, SeqCst);
         // Nobody watches it until a client attaches (a worker, a headless run never does): it starts on the idle clock.
         self.arm_idle_evict();
         // `applyResolvedCwd` of the opened session's cwd (`resume.mjs:158`): unchanged.
@@ -3063,6 +3064,7 @@ impl SessionActor {
         self.cell.turn_held.store(self.ask_lock_held(), SeqCst);
         self.cell.turn_pending.store(self.turn_pending(), SeqCst);
         self.cell.queue_holds_work.store(self.queue_holds_work(), SeqCst);
+        self.cell.restored_queue.store(self.restored_queue, SeqCst);
         self.cell.undo_blocking.store(self.pending_undo_blocking(), SeqCst);
         self.cell.ui_busy.store(self.ui_busy(), SeqCst);
         self.cell.compacting.store(self.compactions > 0, SeqCst);
@@ -3968,6 +3970,7 @@ impl SessionActor {
         match found {
             Ok(Some(answer)) => {
                 self.submissions.remember(&id, answer.clone());
+                self.take_up_known(&id);
                 self.answer_op(&req, tx, answer);
             }
             Ok(None) => {

@@ -25,6 +25,7 @@ use super::rows::{
 };
 use crate::bots::host::{AnnouncedRun, DeliveryItem};
 use crate::bots::ids::{MIXY_AGENT_ID, agent_home_session_id, schedule_owner_agent_id};
+use crate::bots::live::UnattendedRun;
 use crate::bots::routine::RoutineKind;
 use crate::scheduler::Clock;
 
@@ -53,6 +54,8 @@ pub struct TaskReport {
     pub watch_id: String,
     /// The session the work was sent from (a room member's own work reports to its member session).
     pub from: String,
+    /// The unattended run that sent the work.
+    pub run: Option<UnattendedRun>,
 }
 
 /// The queued item of one task report (`taskReportItem`).
@@ -85,6 +88,9 @@ fn task_report_item(report: &TaskReport, now: i64) -> Value {
     item.insert("roundTrip".into(), json!(!QUIET_TASK_STATUSES.contains(&report.status.as_str())));
     if report.hop > 0.0 {
         item.insert("hop".into(), mixdog_js::json_number(report.hop));
+    }
+    if let Some(run) = &report.run {
+        item.insert("run".into(), json!(run));
     }
     item.insert("at".into(), json!(now));
     Value::Object(item)
@@ -438,7 +444,8 @@ impl AgentHomeDelivery {
         self.queue.owned().await
     }
 
-    /// A user's own message in `home`: its round trips with every target restart.
+    /// A user's own message in `home`, a home or a room's log: its round trips with every target restart, in a room those of
+    /// every member there.
     pub async fn reset_rounds(&self, home: &str) -> Result<(), String> {
         self.queue.reset_rounds(home).await
     }
@@ -466,13 +473,13 @@ impl AgentHomeDelivery {
     /// possibly raised by the very turn that keeps its thread busy: shown at once; the stored row
     /// (same message id) replaces it once the thread is idle.
     async fn show_held_live(&self, home: &str, items: &[Value]) {
-        let now = self.now_ms();
+        let (now, round_cap) = (self.now_ms(), (self.config.round_cap)());
         for item in items.iter().filter(|item| str_of(item.get("kind")) == "held-request") {
             let message_id = message_id_of(&run_id_of(item));
             if !lock(&self.held_shown).insert(message_id.clone()) {
                 continue;
             }
-            let notice = delivered_row(item, &message_id, now).notice;
+            let notice = delivered_row(item, &message_id, now, round_cap).notice;
             self.notice_live(home, stamped_notice(notice, json!(message_id), item.get("at").cloned())).await;
         }
     }
@@ -480,9 +487,9 @@ impl AgentHomeDelivery {
     /// Appends to `thread` the omission notice and the queued `items` not posted before, stores it
     /// and shows the new rows live. The run ids owed a wake (every dequeued task result, posted
     /// now or before).
-    async fn post_rows(&self, home: &str, thread: &ThreadSnapshot, items: &[Value], omitted: Option<&Value>) -> Result<Vec<String>, String> {
+    async fn post_rows(&self, home: &str, thread: &ThreadSnapshot, items: &[Value], omitted: Option<&Value>, round_cap: u32) -> Result<Vec<String>, String> {
         let now = self.now_ms();
-        let (fresh, to_wake) = fresh_rows(thread, items, omitted, now);
+        let (fresh, to_wake) = fresh_rows(thread, items, omitted, now, round_cap);
         {
             let mut shown = lock(&self.held_shown);
             for item in items {
@@ -521,11 +528,13 @@ impl AgentHomeDelivery {
 
     async fn post_before(&self, home: &str) -> Result<(), String> {
         let additions = self.queue.additions();
-        let items: Vec<Value> = self.queue.items(home).await?.into_iter().filter(|item| !wakes_agent(item)).collect();
+        // One reading for the choice and the rows: a row held not to wake here must not owe a wake nobody keeps.
+        let round_cap = (self.config.round_cap)();
+        let items: Vec<Value> = self.queue.items(home).await?.into_iter().filter(|item| !wakes_agent(item, round_cap)).collect();
         let omitted = self.queue.omitted(home).await?;
         if !items.is_empty() || omitted.is_some() {
             let Some(thread) = self.threads.load(home).await?.filter(|thread| !thread.closed) else { return Ok(()) };
-            self.post_rows(home, &thread, &items, omitted.as_ref()).await?;
+            self.post_rows(home, &thread, &items, omitted.as_ref(), round_cap).await?;
             self.queue.remove(home, run_ids_of(&items), omitted, Vec::new()).await?;
         }
         lock(&self.clear).insert(home.to_string(), additions);
@@ -687,7 +696,7 @@ impl AgentHomeDelivery {
             return Ok(false);
         };
         lock(&self.wait_logged).remove(home);
-        let to_wake = self.post_rows(home, &thread, &items, omitted.as_ref()).await?;
+        let to_wake = self.post_rows(home, &thread, &items, omitted.as_ref(), (self.config.round_cap)()).await?;
         // Dequeuing and owing the wake are one write: no restart between posting and waking
         // loses the wake.
         let overflowed = self.queue.remove(home, run_ids_of(&items), omitted, to_wake).await?;
@@ -710,7 +719,7 @@ fn stamped_notice(mut notice: Value, message_id: Value, at: Option<Value>) -> Va
 
 /// The messages and live notices of the omission notice and the `items` the thread does not hold yet, and
 /// the run ids owed a wake (every dequeued task result, posted now or before).
-fn fresh_rows(thread: &ThreadSnapshot, items: &[Value], omitted: Option<&Value>, now: i64) -> (Vec<(Value, Value)>, Vec<String>) {
+fn fresh_rows(thread: &ThreadSnapshot, items: &[Value], omitted: Option<&Value>, now: i64, round_cap: u32) -> (Vec<(Value, Value)>, Vec<String>) {
     let posted: HashSet<&str> = thread
         .messages
         .iter()
@@ -730,7 +739,7 @@ fn fresh_rows(thread: &ThreadSnapshot, items: &[Value], omitted: Option<&Value>,
     for item in items {
         let run_id = run_id_of(item);
         let message_id = message_id_of(&run_id);
-        let QueuedRow { message, notice, wake } = delivered_row(item, &message_id, now);
+        let QueuedRow { message, notice, wake } = delivered_row(item, &message_id, now, round_cap);
         if wake {
             to_wake.push(run_id);
         }

@@ -10,9 +10,6 @@ pub const ROUTINE_RESULT_SOURCE: &str = "schedule-result";
 const HELD_REQUEST_SOURCE: &str = "held-request";
 const SUMMARY_LIMIT: usize = 600;
 pub const REPLY_LIMIT: usize = 6000;
-/// Bot-descended round trips on one task session before each report asks the agent to check
-/// with the user.
-pub const TASK_LOOP_CAP: f64 = 3.0;
 /// Reply text one wake message carries across all its reports.
 const WAKE_TEXT_BUDGET: usize = 24000;
 /// The most files a report carries (`HANDOFF_LIMITS.count`).
@@ -377,8 +374,8 @@ fn progress_line(text: &str) -> String {
 }
 
 /// `agentTaskMessage` of a stored task-report `item`; `woken` false says the report did not
-/// wake the agent (the round-trip cap).
-pub fn agent_task_message(item: &Value, message_id: &str, woken: Option<bool>, now: i64) -> Value {
+/// wake the agent (the round-trip cap `round_cap`).
+pub fn agent_task_message(item: &Value, message_id: &str, woken: Option<bool>, now: i64, round_cap: u32) -> Value {
     let field = |name: &str| item.get(name);
     let text = text_of(field("text"));
     let text_chars = field("textChars").map_or(0.0, |v| to_number_of(Some(v)));
@@ -425,7 +422,7 @@ pub fn agent_task_message(item: &Value, message_id: &str, woken: Option<bool>, n
                 }
             }
             lines.extend(artifact_lines(&produced, omitted));
-            if round >= TASK_LOOP_CAP {
+            if round >= f64::from(round_cap) {
                 lines.push(format!(
                     "This was round trip {} with this {}: check with the user before sending it more work.",
                     number_to_string(round),
@@ -823,17 +820,17 @@ pub fn posted_message(message: &Value) -> Value {
 
 /// A report past the round-trip cap with another agent's own thread: each wake could answer the
 /// other agent again without end.
-fn task_wake_capped(item: &Value) -> bool {
+fn task_wake_capped(item: &Value, round_cap: u32) -> bool {
     let target = str_of(item.get("taskSessionId"));
-    (agent_id_of_home_session(target).is_some() || is_room_thread_session_id(target)) && num_or_zero(item.get("round")) > TASK_LOOP_CAP
+    (agent_id_of_home_session(target).is_some() || is_room_thread_session_id(target)) && num_or_zero(item.get("round")) > f64::from(round_cap)
 }
 
 /// Whether queued `item` wakes the agent once posted.
-pub fn wakes_agent(item: &Value) -> bool {
-    item.get("kind").and_then(Value::as_str) == Some("agent-task") && item.get("roundTrip") == Some(&Value::Bool(true)) && !task_wake_capped(item)
+pub fn wakes_agent(item: &Value, round_cap: u32) -> bool {
+    item.get("kind").and_then(Value::as_str) == Some("agent-task") && item.get("roundTrip") == Some(&Value::Bool(true)) && !task_wake_capped(item, round_cap)
 }
 
-fn queued_row(item: &Value, message_id: &str, now: i64) -> QueuedRow {
+fn queued_row(item: &Value, message_id: &str, now: i64, round_cap: u32) -> QueuedRow {
     match str_of(item.get("kind")) {
         "agent-message" => {
             let text = item.get("text").cloned().unwrap_or(Value::Null);
@@ -852,9 +849,9 @@ fn queued_row(item: &Value, message_id: &str, now: i64) -> QueuedRow {
             QueuedRow { message, notice, wake: false }
         }
         "agent-task" => {
-            let message = agent_task_message(item, message_id, task_wake_capped(item).then_some(false), now);
+            let message = agent_task_message(item, message_id, task_wake_capped(item, round_cap).then_some(false), now, round_cap);
             let notice = routine_result_notice(&message);
-            QueuedRow { message, notice, wake: wakes_agent(item) }
+            QueuedRow { message, notice, wake: wakes_agent(item, round_cap) }
         }
         _ => {
             let message = routine_result_message(item, message_id, now);
@@ -865,8 +862,8 @@ fn queued_row(item: &Value, message_id: &str, now: i64) -> QueuedRow {
 }
 
 /// A queued item's stored message (marked posted) and live notice.
-pub fn delivered_row(item: &Value, message_id: &str, now: i64) -> QueuedRow {
-    let row = queued_row(item, message_id, now);
+pub fn delivered_row(item: &Value, message_id: &str, now: i64, round_cap: u32) -> QueuedRow {
+    let row = queued_row(item, message_id, now, round_cap);
     QueuedRow { message: posted_message(&row.message), ..row }
 }
 

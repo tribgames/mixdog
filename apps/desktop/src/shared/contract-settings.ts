@@ -73,7 +73,7 @@ export const NOTIFICATION_VOLUME_DEFAULT = 100;
 export const NOTIFICATION_VOLUME_MAX = 400;
 
 /** Settings → Bots: how many bot-to-bot handoffs in a row a chain may make before it asks the user. */
-export const BOT_HANDOFF_LIMIT_DEFAULT = 3;
+export const BOT_HANDOFF_LIMIT_DEFAULT = 10;
 export const BOT_HANDOFF_LIMIT_MIN = 1;
 export const BOT_HANDOFF_LIMIT_MAX = 20;
 

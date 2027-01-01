@@ -407,6 +407,8 @@ pub(crate) struct ControlCell {
     pub turn_pending: std::sync::atomic::AtomicBool,
     /// The actor's `queue_holds_work()` after its last step: the queue holds runnable work, not only held completion notices.
     pub queue_holds_work: std::sync::atomic::AtomicBool,
+    /// The queue is what an earlier process left: nothing of it runs until a resume or a new start.
+    pub restored_queue: std::sync::atomic::AtomicBool,
     /// True while a pending undo operation locks this thread against new mutations and deletes.
     pub undo_blocking: std::sync::atomic::AtomicBool,
     /// Node's `state.busy` (a turn runs or starts) and `state.commandBusy` (a compaction runs), as

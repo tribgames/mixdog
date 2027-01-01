@@ -18,6 +18,7 @@ use mixdog_protocol::PromptContent;
 use mixdog_protocol::PromptPriority;
 use mixdog_protocol::SubmitOptions;
 use mixdog_rt::CancellationToken;
+use mixdog_services::bots::live::{UnattendedRun, WAKE_NOT_RUN};
 use mixdog_services::bots::{RoutineTurn, TurnSettle};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -27,6 +28,7 @@ use std::sync::Arc;
 use super::SessionDirectory;
 use super::SessionHandle;
 use super::control::RoutineStart;
+use super::pending::UNATTENDED_RUN;
 use super::seams::RunOutcome;
 
 /// The end of a sent turn as its `onSettled` detail reads (`turnStatus(detail)`, `detail.result.content || detail.error`):
@@ -103,13 +105,18 @@ impl SessionDirectory {
     /// Starts one hidden turn of the thread with `prompt` (a task session's result, which the
     /// agent relays in one turn; `daemon.mjs` live surface `wake`). The receiver answers with
     /// the turn's end status (`done` when it finished); `None` when the turn was refused.
-    pub async fn wake_turn(&self, thread: &ThreadId, prompt: &str, id: &str, hop: u32) -> Option<oneshot::Receiver<String>> {
+    /// One for the work of an unattended `run` is a turn of its own with that run's limits, as its fire is.
+    pub async fn wake_turn(&self, thread: &ThreadId, prompt: &str, id: &str, hop: u32, run: Option<UnattendedRun>) -> Option<oneshot::Receiver<String>> {
         let ctx = CallContext::internal("wake-turn");
         let handle = self.open_handle(thread, &ctx).await.ok()?;
         let (done, outcome) = oneshot::channel();
-        let start = RoutineStart { hop: (hop > 0).then_some(hop), ..plain_start(Value::String(prompt.to_owned()), done) };
-        let options = SubmitOptions { client_submission_id: Some(id.to_owned()).filter(|id| !id.is_empty()), kickoff: Some(true), ..SubmitOptions::default() };
-        let op = OpId::from(format!("wake-turn:{id}"));
+        let priority = run.is_some().then_some(PromptPriority::Later);
+        let meta = run.map(|run| (UNATTENDED_RUN.to_owned(), json!(run))).into_iter().collect();
+        let start = RoutineStart { hop: (hop > 0).then_some(hop), meta, ..plain_start(Value::String(prompt.to_owned()), done) };
+        let options =
+            SubmitOptions { client_submission_id: Some(id.to_owned()).filter(|id| !id.is_empty()), kickoff: Some(true), priority, ..SubmitOptions::default() };
+        // Each ask reaches the thread, which knows the wake by its submission: a repeated op would be answered without it.
+        let op = OpId::from(format!("wake-turn:{}", uuid::Uuid::new_v4()));
         enqueue(&handle, id, &op, start, options, &ctx).await.ok()?;
         let (settled, status) = oneshot::channel();
         drop(mixdog_rt::spawn("wake-settle", mixdog_rt::TaskClass::Work, async move {
@@ -117,7 +124,7 @@ impl SessionDirectory {
                 Ok(RunOutcome::Completed(_)) => "done",
                 Ok(RunOutcome::Failed(_)) => "failed",
                 Ok(RunOutcome::Interrupted) => "cancelled",
-                Err(_) => "rejected",
+                Err(_) => WAKE_NOT_RUN,
             };
             let _ = settled.send(word.to_owned());
         }));
@@ -209,9 +216,15 @@ impl SessionDirectory {
         Ok(settle)
     }
 
-    /// `liveSessionBusy`: the thread is loaded here and runs a turn or holds queued input.
+    /// `liveSessionBusy`: the thread is loaded here and runs a turn, one that starts or settles included, or holds
+    /// queued input. What an earlier process left queued
+    /// keeps none busy while it waits for a resume: an unloaded thread holding the same is not busy either.
     pub fn thread_busy(&self, id: &ThreadId) -> bool {
-        self.handle(id).is_some_and(|handle| handle.cell.run.load().is_some() || handle.cell.queue_holds_work.load(std::sync::atomic::Ordering::SeqCst))
+        use std::sync::atomic::Ordering::SeqCst;
+        self.handle(id).is_some_and(|handle| {
+            let cell = &handle.cell;
+            cell.run.load().is_some() || cell.turn_held.load(SeqCst) || (cell.queue_holds_work.load(SeqCst) && !cell.restored_queue.load(SeqCst))
+        })
     }
 
     /// `loadSession(id)` is a session and `closed !== true`.
@@ -244,7 +257,7 @@ impl SessionDirectory {
                 Ok(RunOutcome::Completed(result)) => TurnSettle::Done { result: result.content.clone() },
                 Ok(RunOutcome::Failed(error)) => TurnSettle::Failed(error.message),
                 Ok(RunOutcome::Interrupted) => TurnSettle::Cancelled,
-                // The thread closed before the entry ran.
+                // The thread closed before the entry ran: a fire's id is its own, never one sent again.
                 Err(_) => TurnSettle::Rejected,
             },
             () = cancel.cancelled() => {
@@ -382,14 +395,14 @@ mod tests {
         }));
         let directory = SessionDirectory::new(rig.deps());
         let handle = start_thread(&directory).await;
-        let status = directory.wake_turn(&handle.id, "A task reported back", "wake_1", 2).await.expect("accepted");
+        let status = directory.wake_turn(&handle.id, "A task reported back", "wake_1", 2, None).await.expect("accepted");
         assert_eq!(status.await.unwrap(), "done");
         let body = seen.lock().unwrap()[0].clone();
         assert_eq!(body["content"], json!("A task reported back"));
         assert_eq!(body["meta"]["transcript"]["submissionIds"], json!(["wake_1"]));
         assert_eq!(body["meta"]["transcript"]["hop"], json!(2));
         assert!(body["meta"]["transcript"].get("routineTrigger").is_none());
-        assert!(directory.wake_turn(&ThreadId::from("sess_none"), "x", "wake_2", 0).await.is_none());
+        assert!(directory.wake_turn(&ThreadId::from("sess_none"), "x", "wake_2", 0, None).await.is_none());
     }
 
     /// The `session` tool's send: the message is the input row, stamped as the tool's send is (`sender: 'lead'`, the bot that
@@ -456,10 +469,22 @@ mod tests {
         mixdog_agent::agent_tool::flow::spawn::assert_bot_chain_target(target, &handle.cell.turn_chain.bots(), "me", "session").is_err()
     }
 
-    /// Bob's send starts the turn and cid's message joins it at a boundary, no person in between: the turn's hop rises to cid's
-    /// and its chain holds both, so neither bot is handed the work back.
+    /// What `session send` submits: a message that names the session it is from.
+    async fn sent(directory: &SessionDirectory, thread: &ThreadId, text: &str, id: &str, hop: u32, bots: &[&str]) {
+        let meta = mixdog_services::task_reports::send::lead_meta("sess_sender", None);
+        let bots: Vec<String> = bots.iter().map(|bot| (*bot).to_owned()).collect();
+        assert!(directory.submit_chained_turn(thread, &json!(text), id, hop, &bots, &meta, "").await.is_some());
+    }
+
+    /// Waits until the queue holds `count` stored entries.
+    async fn queued(handle: &SessionHandle, count: usize) {
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == count && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+    }
+
+    /// Bob's send starts the turn and cid's message joins it at a boundary: the turn goes on at cid's hop and chain, as the turn
+    /// cid's message would have started.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_bots_message_joining_a_turn_a_bot_started_keeps_both_bots_from_a_hand_back() {
+    async fn a_bots_message_joining_a_turn_a_bot_started_gives_it_its_hop_and_chain() {
         let rig = Rig::new();
         let (open, took) = take_at_each_boundary(&rig);
         let directory = SessionDirectory::new(rig.deps());
@@ -467,12 +492,50 @@ mod tests {
         assert!(directory.submit_session_message(&handle.id, &json!("From bob"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
         took.notified().await;
         assert_eq!((handle.cell.turn_chain.hop(), hand_back_refused(&handle, "bob")), (1, true), "bob → me → bob");
-        assert!(directory.submit_session_message(&handle.id, &json!("From cid"), "send_2", 2, &["cid".to_owned()], Some("cid")).await);
+        sent(&directory, &handle.id, "From cid", "send_2", 2, &["cid"]).await;
         eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
         open.add_permits(1);
         took.notified().await;
-        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (2, vec!["bob".to_owned(), "cid".to_owned()]));
-        assert!(hand_back_refused(&handle, "bob") && hand_back_refused(&handle, "cid"));
+        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (2, vec!["cid".to_owned()]));
+        assert!(!hand_back_refused(&handle, "bob") && hand_back_refused(&handle, "cid"));
+        open.add_permits(1);
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    }
+
+    /// A turn a peer's reply took to the handoff limit: the end of a job an earlier turn started leaves it there, the parent's
+    /// message steered in frees it, in memory and in the header, and what it sends next is counted from that message.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_parents_message_frees_a_running_turn_at_the_limit_and_a_late_completion_does_not() {
+        use mixdog_tools::exec::TaskNotifier;
+        let rig = Rig::new();
+        let (open, took) = take_at_each_boundary(&rig);
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        sent(&directory, &handle.id, "A peer's reply", "send_1", 5, &["peer"]).await;
+        took.notified().await;
+        let chain = || (handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots());
+        assert_eq!(chain(), (5, vec!["peer".to_owned()]));
+        let waiting = || async {
+            eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queue.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        };
+
+        assert!(directory.finished_at_hop(&handle.id, "shell", "job-1", "completed", "job-1 finished.".into(), 1).await);
+        waiting().await;
+        open.add_permits(1);
+        took.notified().await;
+        assert!(handle.cell.queue.load().is_empty(), "the completion is taken");
+        assert_eq!(chain(), (5, vec!["peer".to_owned()]), "a completion never lowers the count");
+
+        for (id, hop, counted) in [("send_2", 2, 2), ("send_3", 0, 1)] {
+            sent(&directory, &handle.id, "The person answered: go on", id, hop, &[]).await;
+            waiting().await;
+            open.add_permits(1);
+            took.notified().await;
+            assert_eq!(chain(), (counted, Vec::new()), "{id}");
+            eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+            let header = handle.cell.header.load_full();
+            assert_eq!((header.get("turnHop"), header.get("turnBotChain")), (Some(&json!(counted)), Some(&json!([]))), "{id}");
+        }
         open.add_permits(1);
         eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     }
@@ -557,45 +620,161 @@ mod tests {
         (go, took, end, outcome)
     }
 
-    /// Bob's send starts the turn and the person types into it, but the write that stores the person's message fails: the message
-    /// is not part of the turn, so neither is the reset of the chain it would make. The turn keeps bob's hop and chain, in memory
-    /// and in the header, and still refuses to hand bob's work back to bob.
-    async fn a_persons_message_that_was_not_stored_leaves_the_bots_chain(how: Steer) {
+    /// Bob's send starts the turn and a message joins it, the person's (`typed`) or another session's at a lower hop, but the
+    /// write that stores it fails: the message is not part of the turn, so neither is what it would make of the chain. The turn
+    /// keeps bob's hop and chain, in memory and in the header, and still refuses to hand bob's work back to bob.
+    async fn a_message_that_was_not_stored_leaves_the_bots_chain(how: Steer, typed: bool) {
         use mixdog_store::schema::blob::Slot;
         use mixdog_store::schema::record::Record;
         let rig = Rig::new();
         let (go, took, end, outcome) = steer_once(&rig, how);
         let directory = SessionDirectory::new(rig.deps());
         let handle = start_thread(&directory).await;
-        assert!(directory.submit_session_message(&handle.id, &json!("From bob"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
+        assert!(directory.submit_session_message(&handle.id, &json!("From bob"), "send_1", 3, &["bob".to_owned()], Some("bob")).await);
         eventually_on!(&[&handle.cell.stepped], || (handle.turn_busy() && hand_back_refused(&handle, "bob")).then_some(())).await;
-        assert_eq!(turn(&handle, "Give bob the new report to write", "op-2").await["kind"], "queued");
-        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
-        let header_chain = || handle.cell.header.load().get("turnBotChain").cloned();
+        if typed {
+            assert_eq!(turn(&handle, "Give bob the new report to write", "op-2").await["kind"], "queued");
+        } else {
+            sent(&directory, &handle.id, "Give bob the new report to write", "send_2", 1, &[]).await;
+        }
+        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queue.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        let header_chain = || handle.cell.header.load_full();
         let before = header_chain();
 
-        let typed = |record: &Record| matches!(record, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body.to_string().contains("Give bob")));
-        *crate::session::testing::lock(&rig.store.fail_when) = Some((Box::new(typed), false));
+        let message =
+            |record: &Record| matches!(record, Record::Item(item) if matches!(&item.body, Slot::Inline(body) if body.to_string().contains("Give bob")));
+        *crate::session::testing::lock(&rig.store.fail_when) = Some((Box::new(message), false));
         go.notify_one();
         took.notified().await;
         assert_eq!(outcome.lock().unwrap().take(), Some(Err(crate::session::RunError::NotApplied)), "the message was not stored");
-        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (1, vec!["bob".to_owned()]), "the turn is still bob's");
+        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (3, vec!["bob".to_owned()]), "the turn is still bob's");
         assert!(hand_back_refused(&handle, "bob"));
         eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
-        assert_eq!(header_chain(), before, "the header keeps the chain the stored conversation has");
-        assert!(!handle.cell.queued.load().is_empty(), "the message waits in the queue");
+        let kept = |header: &mixdog_store::schema::record::Header| (header.get("turnHop").cloned(), header.get("turnBotChain").cloned());
+        assert_eq!(kept(&header_chain()), kept(&before), "the header keeps the chain the stored conversation has");
+        assert!(!handle.cell.queue.load().is_empty(), "the message waits in the queue");
         end.notify_one();
         eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_persons_message_whose_consume_was_not_stored_leaves_the_bots_chain() {
-        a_persons_message_that_was_not_stored_leaves_the_bots_chain(Steer::Consumed).await;
+    async fn a_message_whose_consume_was_not_stored_leaves_the_bots_chain() {
+        for typed in [true, false] {
+            a_message_that_was_not_stored_leaves_the_bots_chain(Steer::Consumed, typed).await;
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_persons_message_whose_flushed_steer_was_not_stored_leaves_the_bots_chain() {
-        a_persons_message_that_was_not_stored_leaves_the_bots_chain(Steer::Flushed).await;
+    async fn a_message_whose_flushed_steer_was_not_stored_leaves_the_bots_chain() {
+        for typed in [true, false] {
+            a_message_that_was_not_stored_leaves_the_bots_chain(Steer::Flushed, typed).await;
+        }
+    }
+
+    /// A job that ended at the handoff limit is queued, then a message another session or the person sent, and the turn takes both
+    /// at one boundary: the message is the newest, so its count stands, whichever of the two the model reads first and although
+    /// "Send now" moved it ahead in the queue.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_message_queued_behind_a_completion_sets_the_count_when_both_are_taken_together() {
+        use mixdog_tools::exec::TaskNotifier;
+        for (how, typed, promoted) in
+            [(Steer::Consumed, false, false), (Steer::Consumed, false, true), (Steer::Flushed, true, false), (Steer::Flushed, false, true)]
+        {
+            let rig = Rig::new();
+            let (go, took, end, outcome) = steer_once(&rig, how);
+            let directory = SessionDirectory::new(rig.deps());
+            let handle = start_thread(&directory).await;
+            sent(&directory, &handle.id, "A peer's reply", "send_1", 5, &["peer"]).await;
+            let running = eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await.turn.clone();
+            assert!(directory.finished_at_hop(&handle.id, "shell", "job-1", "completed", "job-1 finished.".into(), 5).await);
+            queued(&handle, 1).await;
+            rig.clock.0.fetch_add(1_000, SeqCst);
+            if typed {
+                assert_eq!(turn(&handle, "go on", "op-2").await["kind"], "queued");
+            } else {
+                sent(&directory, &handle.id, "go on", "send_2", 1, &[]).await;
+            }
+            queued(&handle, 2).await;
+            if promoted {
+                let qid = handle.cell.queue.load()[1].qid.clone();
+                handle.cell.steer(Some(&running), qid.as_str().into()).expect("sent now");
+                eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load()[0].qid == qid && handle.cell.unacked.load(SeqCst) == 0).then_some(()))
+                    .await;
+            }
+            go.notify_one();
+            took.notified().await;
+            assert_eq!(outcome.lock().unwrap().take(), Some(Ok(2)), "both are taken");
+            assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (u32::from(!typed), Vec::new()), "typed={typed} promoted={promoted}");
+            end.notify_one();
+            eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+        }
+    }
+
+    /// Two messages are taken one after the other, and the write of the first fails with the second's behind it: neither is
+    /// stored, so the turn's count is the one from before both, in memory as in the header.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_messages_whose_writes_fail_together_leave_the_count_from_before_both() {
+        use crate::session::run::{DrainRequest, DrainStage, Priority, RunError};
+        let rig = Rig::new();
+        let (go, second, end, told) = (
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+            Arc::new(tokio::sync::Notify::new()),
+        );
+        let outcome: Arc<Mutex<Vec<Result<usize, RunError>>>> = Arc::default();
+        let (first_go, second_go, done, said, record) = (go.clone(), second.clone(), end.clone(), told.clone(), outcome.clone());
+        let first = AtomicBool::new(true);
+        rig.set_script(Arc::new(move |run| {
+            let first = first.swap(false, SeqCst);
+            let (first_go, second_go, done, said, record) = (first_go.clone(), second_go.clone(), done.clone(), said.clone(), record.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                if !first {
+                    return crate::session::RunOutcome::Completed(Box::default());
+                }
+                let presend = DrainRequest { stage: DrainStage::PreSend, max_priority: Priority::Next };
+                let take = |open: Arc<tokio::sync::Notify>, at: usize| {
+                    let port = run.port.clone();
+                    async move {
+                        open.notified().await;
+                        let qids = port.peek_steers(presend).await.expect("peek")[at].queued_ids.clone();
+                        port.consume_steers(presend, qids, 1_000).await.map(|steers| steers.len())
+                    }
+                };
+                // The first message has left the queue when the second is taken.
+                let (one, two) = tokio::join!(take(first_go, 0), take(second_go, 0));
+                record.lock().unwrap().extend([one, two]);
+                said.notify_one();
+                done.notified().await;
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        sent(&directory, &handle.id, "A peer's reply", "send_1", 5, &["peer"]).await;
+        eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load_full()).await;
+        sent(&directory, &handle.id, "first", "send_2", 1, &[]).await;
+        sent(&directory, &handle.id, "second", "send_3", 2, &[]).await;
+        queued(&handle, 2).await;
+        let chain = || (handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots());
+        let (arrived, (release, gate)) = (Arc::new(tokio::sync::Notify::new()), std::sync::mpsc::channel());
+        *crate::session::testing::lock(&rig.store.commit_gate) = Some((arrived.clone(), gate));
+        go.notify_one();
+        arrived.notified().await;
+        assert_eq!(chain(), (1, Vec::new()), "the first is taken and its write is in the store's hands");
+        second.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || (chain() == (2, Vec::new())).then_some(())).await;
+        rig.store.fail_next.store(true, SeqCst);
+        release.send(()).expect("the write waits");
+        told.notified().await;
+        assert_eq!(*outcome.lock().unwrap(), [Err(RunError::NotApplied), Err(RunError::NotApplied)]);
+        assert_eq!(chain(), (5, vec!["peer".to_owned()]));
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        let header = handle.cell.header.load_full();
+        assert_eq!((header.get("turnHop"), header.get("turnBotChain")), (Some(&json!(5)), Some(&json!(["peer"]))));
+        end.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.queue.load().is_empty()).then_some(())).await;
     }
 
     /// A fire behind a running turn waits in the queue (never steered into it); cancelled there it
@@ -768,7 +947,7 @@ mod tests {
         let request = CoreRequest { method: Method("turn/start"), params, op: Some(OpId::from("op-2")), ctx: CallContext::internal("test") };
         let Ok(Reply::Value(queued)) = handle.request(request).await else { panic!("queued") };
         assert_eq!(queued["kind"], "queued");
-        assert!(directory.wake_turn(&handle.id, "A task reported back", "wake_1", 0).await.is_some());
+        assert!(directory.wake_turn(&handle.id, "A task reported back", "wake_1", 0, None).await.is_some());
         // A send inside the core that is of no known kind is the app's too: not taken over with, not handed back.
         let params = json!({ "threadId": handle.id, "opId": "op-3", "input": { "prompt": "a bot's note" } });
         let request = CoreRequest { method: Method("turn/start"), params, op: Some(OpId::from("op-3")), ctx: CallContext::internal("test") };
@@ -788,6 +967,108 @@ mod tests {
         let runs = runs.lock().unwrap();
         let restored: Vec<_> = runs.iter().filter(|run| run.2.is_some()).cloned().collect();
         assert_eq!(restored, [(true, Some(String::new()), Some(String::new())), (true, Some("Check the build".to_owned()), Some("daily".to_owned()))]);
+    }
+
+    /// The wake for a run's work never joins the running turn: it waits for its end and is a turn of the run's own, at its hop,
+    /// also when only its stored entry is left (the core restarted). A wake for other work is no run's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wake_for_a_runs_work_is_a_turn_of_that_run_live_queued_and_restored() {
+        let (ran, steered): (Arc<Mutex<Vec<Value>>>, Arc<Mutex<Vec<Value>>>) = Default::default();
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let rig = Rig::new();
+        // A turn notes its content, run and hop; a person's takes what is queued for it once let go.
+        let (record, took, gate) = (ran.clone(), steered.clone(), hold.clone());
+        rig.set_script(Arc::new(move |run| {
+            use crate::session::run::{DrainRequest, DrainStage, Priority};
+            let (record, took, gate) = (record.clone(), took.clone(), gate.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let content = run.input_body["content"].clone();
+                let of = run.restored_routine.as_ref().map(|routine| (routine.agent_id.clone(), routine.name.clone()));
+                let hop = run.input_body["meta"]["transcript"]["hop"].clone();
+                record.lock().unwrap().push(json!([content, of, run.unattended, hop]));
+                if content == json!("user work") {
+                    gate.notified().await;
+                    let steers = run.port.take_steers(DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next }).await.expect("take");
+                    took.lock().unwrap().extend(steers.into_iter().map(|steer| steer.content));
+                }
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let id = ThreadId::from("sess_home_scout");
+        let header = json!({ "agent": "scout", "provider": crate::session::tests::ROUTE_PROVIDER, "model": crate::session::tests::ROUTE_MODEL });
+        directory.create_with_id(id.clone(), header.as_object().cloned().unwrap(), json!({})).await.expect("the home chat");
+        let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("opened");
+        let run = || Some(UnattendedRun { kind: RoutineKind::Webhook, name: "hook".into() });
+        let of_run = |text: &str| json!([text, ["scout", "hook"], true, 3]);
+
+        let ended = directory.wake_turn(&id, "live", "wake_0", 3, run()).await.expect("accepted");
+        assert_eq!(ended.await.unwrap(), "done");
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+        turn(&handle, "user work", "op-1").await;
+        eventually_on!(&[&handle.cell.stepped], || (ran.lock().unwrap().len() == 2).then_some(())).await;
+        assert!(directory.wake_turn(&id, "queued", "wake_1", 3, run()).await.is_some());
+        assert!(directory.wake_turn(&id, "other work", "wake_2", 0, None).await.is_some());
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 2 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        hold.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || (ran.lock().unwrap().len() == 3 && idle(&handle)).then_some(())).await;
+        assert_eq!(*steered.lock().unwrap(), [json!("other work")]);
+        assert_eq!(*ran.lock().unwrap(), [of_run("live"), json!(["user work", null, false, null]), of_run("queued")]);
+
+        turn(&handle, "user work", "op-2").await;
+        eventually_on!(&[&handle.cell.stepped], || (ran.lock().unwrap().len() == 4).then_some(())).await;
+        assert!(directory.wake_turn(&id, "restored", "wake_3", 3, run()).await.is_some());
+        eventually_on!(&[&handle.cell.stepped], || (handle.cell.queue.load().len() == 1 && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
+        handle.cell.routine_starts.lock().unwrap().clear();
+        hold.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || (ran.lock().unwrap().len() == 5 && idle(&handle)).then_some(())).await;
+        assert_eq!(ran.lock().unwrap()[4], of_run("restored"));
+    }
+
+    /// A wake sent again while its queued turn starts is let go of at once (nothing would claim it), so the relay asks again
+    /// once the thread, busy meanwhile, is idle; the turn runs once and its first sender hears its end.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_wake_sent_again_while_its_turn_starts_is_let_go_of() {
+        struct Gate(std::sync::atomic::AtomicUsize, Arc<tokio::sync::Notify>);
+        impl crate::session::TurnStarts for Gate {
+            fn turn_started(&self, _: &ThreadId, _: &mixdog_core_api::ids::TurnId) {}
+            fn before_turn(&self, _: &ThreadId) -> Option<futures::future::BoxFuture<'static, ()>> {
+                let open = self.1.clone();
+                (self.0.fetch_add(1, SeqCst) == 0).then(|| -> futures::future::BoxFuture<'static, ()> { Box::pin(async move { open.notified().await }) })
+            }
+        }
+        let rig = Rig::new();
+        let (ran, hold) = (Arc::new(std::sync::atomic::AtomicUsize::new(0)), Arc::new(tokio::sync::Notify::new()));
+        let (count, end) = (ran.clone(), hold.clone());
+        rig.set_script(Arc::new(move |run| {
+            let (count, end) = (count.clone(), end.clone());
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                if count.fetch_add(1, SeqCst) == 0 {
+                    end.notified().await;
+                }
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        let gate = Arc::new(Gate(Default::default(), Arc::default()));
+        assert!(rig.turn_starts.bind(gate.clone()).is_ok());
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        turn(&handle, "user work", "op-1").await;
+        eventually_on!(&[&handle.cell.stepped], || (ran.load(SeqCst) == 1).then_some(())).await;
+        let run = || Some(UnattendedRun { kind: RoutineKind::Webhook, name: "hook".into() });
+        let first = directory.wake_turn(&handle.id, "report", "wake_1", 1, run()).await.expect("queued");
+        hold.notify_one();
+        eventually_on!(&[&handle.cell.stepped], || (gate.0.load(SeqCst) == 1).then_some(())).await;
+
+        assert!(directory.thread_busy(&handle.id), "a starting turn keeps the relay waiting");
+        let again = directory.wake_turn(&handle.id, "report", "wake_1", 1, run()).await.expect("known");
+        let heard = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), again).await.expect("let go of").unwrap();
+        assert_eq!(heard, WAKE_NOT_RUN);
+        gate.1.notify_one();
+        assert_eq!(first.await.unwrap(), "done");
+        assert_eq!((ran.load(SeqCst), handle.cell.routine_starts.lock().unwrap().len()), (2, 0));
     }
 
     /// A record read that the lane refuses is an error: not a closed or missing thread.

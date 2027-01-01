@@ -22,7 +22,7 @@ pub fn is_routine_quiet_reply(text: &str) -> bool {
     mixdog_js::js_trim(text) == ROUTINE_QUIET
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RoutineKind {
     Schedule,

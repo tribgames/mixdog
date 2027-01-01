@@ -99,9 +99,11 @@ impl TurnState {
         *self.lock() = TurnChain { hop: hop_of(meta.and_then(|m| m.get("hop"))), bots: submission_chain(meta) };
     }
 
-    /// `raiseTurnHop(session, transcriptMeta)`: a bot's message steered into the running turn
-    /// raises the turn's hop and joins its chain. A person's own message puts the person back
-    /// between the bots: the turn goes on as one the person started, at no hop and no chain.
+    /// A message steered into the running turn. The newest message counts, as it does when it starts a turn: one another
+    /// session sent (its meta names that session, `fromSession`) takes the turn to its own hop and chain, at one hop at
+    /// least, so what the turn sends stays charged. A person's own message puts the person back between the bots: the turn
+    /// goes on as one the person started, at no hop and no chain. Anything else (a completion, a report) returns at the depth
+    /// of the turn that launched it: it raises the hop and joins its chain, and never lowers them.
     pub fn raise(&self, meta: Option<&Value>) {
         if meta.and_then(|m| m.get(mixdog_agent::message_row::TYPED)) == Some(&Value::Bool(true)) {
             *self.lock() = TurnChain::default();
@@ -109,6 +111,10 @@ impl TurnState {
         }
         let (hop, chain) = (hop_of(meta.and_then(|m| m.get("hop"))), submission_chain(meta));
         let mut turn = self.lock();
+        if !clean(meta.and_then(|m| m.get("fromSession"))).is_empty() {
+            *turn = TurnChain { hop: hop.max(1), bots: chain };
+            return;
+        }
         if hop > turn.hop {
             turn.hop = hop;
         }
@@ -124,7 +130,7 @@ impl TurnState {
     }
 
     /// The change from `before` to `after` went with a message that was not stored: it is undone, unless the turn moved on
-    /// since (a later message raised it, or another turn stamped it).
+    /// since (a later message moved it, or another turn stamped it).
     pub fn undo(&self, before: TurnChain, after: &TurnChain) {
         let mut turn = self.lock();
         if *turn == *after {
@@ -411,7 +417,7 @@ mod tests {
         list.iter().map(|s| (*s).to_owned()).collect()
     }
 
-    /// `bot-hops.mjs`: the stamp replaces, the raise only raises, a recorded submission chain is
+    /// `bot-hops.mjs`: the stamp replaces, what names no sending session only raises, a recorded submission chain is
     /// found by its ids.
     #[test]
     fn a_turn_takes_the_hop_and_chain_of_its_submission() {
@@ -425,6 +431,28 @@ mod tests {
         remember_submission("delegation-test-sub", &strings(&["x"]));
         turn.stamp(Some(&json!({ "checkpointId": "delegation-test-sub" })));
         assert_eq!(turn.bots(), strings(&["x"]));
+    }
+
+    /// A session's message steered in replaces the hop and chain, the last of several counting; what comes back from the
+    /// turn's own work only raises them, and a message that was not stored leaves them as they were.
+    #[test]
+    fn the_newest_message_of_a_session_counts_in_a_running_turn() {
+        let turn = TurnState::default();
+        let at = |turn: &TurnState| (turn.hop(), turn.bots());
+        turn.stamp(Some(&json!({ "hop": 5, "botChain": ["a"] })));
+        let before = turn.snapshot();
+        turn.raise(Some(&json!({ "fromSession": "s1", "hop": 2, "botChain": ["b"] })));
+        assert_eq!(at(&turn), (2, strings(&["b"])));
+        turn.undo(before, &turn.snapshot());
+        assert_eq!(at(&turn), (5, strings(&["a"])));
+        turn.raise(Some(&json!({ "fromSession": "s1", "hop": 4, "botChain": ["b"] })));
+        turn.raise(Some(&json!({ "fromSession": "s2" })));
+        assert_eq!(at(&turn), (1, Vec::new()), "the last counts, charged though its sender's turn was at none");
+        turn.raise(Some(&json!({ "hop": 3 })));
+        turn.raise(Some(&json!({ "sender": "lead", "hop": 1 })));
+        assert_eq!(at(&turn), (3, Vec::new()), "what names no session never lowers it");
+        turn.raise(Some(&json!({ "typed": true })));
+        assert_eq!(at(&turn), (0, Vec::new()));
     }
 
     /// `delegationChainOf`: the ancestry's turn chains and acting agents, oldest first.

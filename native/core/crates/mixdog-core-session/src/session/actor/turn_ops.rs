@@ -822,11 +822,13 @@ impl SessionActor {
     /// `retryFailedTurn(key)`'s entry: the retained failed message resent as stored (already on
     /// screen), else the prompt the failed turn replays. `by_user`: a person asked for it from a connection.
     fn retry_turn(
+        &self,
         retained: Option<super::super::quota_lane::Retained>,
         prompt: Option<RetryPrompt>,
         provenance: Option<Value>,
         by_user: bool,
     ) -> Result<Option<super::super::quota_lane::RetryTurn>, CoreError> {
+        let goes_on = if by_user { Default::default() } else { super::super::quota_lane::goes_on_from(&self.projected.header) };
         if let Some(retained) = retained {
             let prior = retained.prior();
             let cannot_resend = || super::super::turn_ops::failure("The failed message holds content this daemon cannot resend");
@@ -845,6 +847,7 @@ impl SessionActor {
                 provenance,
                 prior: Some(prior),
                 by_user,
+                goes_on,
             }));
         }
         Ok(prompt.map(|prompt| {
@@ -860,6 +863,7 @@ impl SessionActor {
                 provenance,
                 prior: None,
                 by_user,
+                goes_on,
             }
         }))
     }
@@ -882,6 +886,9 @@ impl SessionActor {
         }
         let by = if retry.by_user { super::super::quota_lane::RETRIED_BY_USER } else { super::super::quota_lane::RETRIED_BY_RUNTIME };
         body["meta"]["transcript"][super::super::quota_lane::RETRIED_BY] = json!(by);
+        for (key, value) in retry.goes_on {
+            body["meta"]["transcript"][key] = value;
+        }
         self.retry_hidden = retry.prior.is_some() && !retry.continuation;
         self.retry_provenance = Some(retry.provenance);
         self.retry_prior = retry.prior;
@@ -911,7 +918,7 @@ impl SessionActor {
             return self.replied(op, tx, Ok(Value::Bool(false)));
         }
         let generation = self.deps.quota.goals.entry_generation(self.id.as_str());
-        let retry = match Self::retry_turn(retained, prompt, provenance, by_user) {
+        let retry = match self.retry_turn(retained, prompt, provenance, by_user) {
             Ok(retry) => retry,
             Err(error) => return self.replied(op, tx, Err(error)),
         };
@@ -1065,7 +1072,7 @@ impl SessionActor {
             FireStep::Retry { turn_key } => (turn_key, String::new()),
         };
         let prompt = mixdog_core_goal::quota_settlement::failed_turn_retry_prompt(&self.failed_turn_items(), &turn_key);
-        let retry = match Self::retry_turn(retained, prompt, provenance, false) {
+        let retry = match self.retry_turn(retained, prompt, provenance, false) {
             Ok(retry) => retry,
             Err(error) => return drop(tx.send(Err(error_text(&error)))),
         };

@@ -78,10 +78,9 @@ pub fn continues_work(body: &Value) -> bool {
     continues(body, false)
 }
 
-/// The routine of the stored queue `entry`; an entry without its marker is held as a webhook's, whose text no one vouches for.
-fn restored_routine(thread: &ThreadId, entry: &Value) -> super::super::seams::RestoredRoutine {
+/// The routine `trigger` names, on `thread`; a stored entry without its marker is held as a webhook's, whose text no one vouches for.
+fn restored_routine(thread: &ThreadId, trigger: Option<&Value>) -> super::super::seams::RestoredRoutine {
     use mixdog_services::bots::RoutineKind;
-    let trigger = entry.pointer("/transcriptMeta/routineTrigger");
     let text = |key: &str| trigger.and_then(|trigger| trigger[key].as_str()).unwrap_or_default();
     super::super::seams::RestoredRoutine {
         kind: if text("kind") == "schedule" { RoutineKind::Schedule } else { RoutineKind::Webhook },
@@ -132,10 +131,17 @@ impl TurnTask {
         let warm = warm.begin().await;
         let (outcome, admitted) = match admission.await {
             Ok(guard) => (future.await, Some(guard)),
-            Err(mixdog_scm::error::ScmFailure::Cancelled) => (RunOutcome::Interrupted, None),
             Err(failure) => {
-                let message = super::super::worktree::thrown_message(&failure);
-                (RunOutcome::Failed(TurnError { message, data: json!({}), provider_error: None }), None)
+                // It holds the run's mark, which must be gone before the next turn can begin.
+                drop(future);
+                let outcome = match failure {
+                    mixdog_scm::error::ScmFailure::Cancelled => RunOutcome::Interrupted,
+                    failure => {
+                        let message = super::super::worktree::thrown_message(&failure);
+                        RunOutcome::Failed(TurnError { message, data: json!({}), provider_error: None })
+                    }
+                };
+                (outcome, None)
             }
         };
         let failure = match &outcome {
@@ -497,10 +503,14 @@ impl SessionActor {
 
     /// Stores who asked for the work of `turn`, and the turn whose work it goes on with, if any
     /// ([`TURN_REQUESTER`](super::super::reads::TURN_REQUESTER)).
-    fn store_requester(&mut self, turn: &str, requester: &'static str, of: Option<&str>) {
+    /// `run`: the routine whose limits the turn has.
+    fn store_requester(&mut self, turn: &str, requester: &'static str, of: Option<&str>, run: Option<Value>) {
         let mut asked = json!({ "turnId": turn, "requester": requester });
         if let Some(of) = of {
             asked[super::super::reads::CONTINUES] = json!(of);
+        }
+        if let Some(run) = run {
+            asked[pending::UNATTENDED_RUN] = run;
         }
         let mut set = serde_json::Map::new();
         set.insert(super::super::reads::TURN_REQUESTER.into(), asked);
@@ -536,7 +546,8 @@ impl SessionActor {
         let (stored, requester) = super::super::reads::turn_requester(&self.projected.header);
         if stored == Some(turn) && requester != super::super::reads::REQUESTED_BY_USER {
             let of = super::super::reads::continued_turn(&self.projected.header).map(str::to_owned);
-            self.store_requester(turn, super::super::reads::REQUESTED_BY_USER, of.as_deref());
+            let run = super::super::reads::turn_run(&self.projected.header).cloned();
+            self.store_requester(turn, super::super::reads::REQUESTED_BY_USER, of.as_deref(), run);
         }
     }
 
@@ -778,6 +789,13 @@ impl SessionActor {
             .find_map(|qid| self.projected.queue.iter().find(|q| q.qid == *qid))
             .filter(|q| routine.is_none() && super::super::pending::is_routine_entry(&q.entry))
             .map(|q| q.entry.clone());
+        // The wake for a run's work and the runtime's retry of a run's turn carry the run on their row, live or restored.
+        let restored = match input_body["meta"]["transcript"].get(pending::UNATTENDED_RUN) {
+            Some(run) => Some(restored_routine(&self.id, Some(run))),
+            None => stored.as_ref().map(|entry| restored_routine(&self.id, entry.pointer("/transcriptMeta/routineTrigger"))),
+        };
+        let fired = || routine.as_ref()?.trigger.as_ref().map(|trigger| restored_routine(&self.id, Some(trigger)));
+        let run = restored.clone().or_else(fired).map(|run| json!(mixdog_services::bots::live::UnattendedRun { kind: run.kind, name: run.name }));
         for qid in &work.qids {
             if self.projected.queue.iter().any(|q| q.qid == *qid) {
                 self.accept_record(dequeue(qid), Class::Control, Display::None, Vec::new(), Vec::new());
@@ -794,7 +812,7 @@ impl SessionActor {
         // The first turn of the work; the turn itself where none before it is known.
         let first =
             continues(&input_body, wake).then(|| super::super::reads::continued_turn(&self.projected.header).or(before).unwrap_or(turn.as_str()).to_owned());
-        self.store_requester(turn.as_str(), requester, first.as_deref());
+        self.store_requester(turn.as_str(), requester, first.as_deref(), run);
         self.read_notice(&input_body);
         self.goal_retried_by_user = false;
         let started = Record::Run(RunRecord {
@@ -826,7 +844,6 @@ impl SessionActor {
             None => (None, None),
         };
         let notice = super::super::prompt_notice::CarriedNotice::default();
-        let restored_routine = stored.as_ref().map(|entry| restored_routine(&self.id, entry));
         // Where the entry keeps no selection, none: its text is not trusted.
         let mut skill_selection = stored.map(|entry| entry[super::super::pending::SKILL_SELECTION].as_str().unwrap_or_default().to_owned());
         let agent = match routine {
@@ -837,7 +854,7 @@ impl SessionActor {
             }
             None => agent,
         };
-        let unattended = (agent.is_some() && !caller_watchdog) || restored_routine.is_some() || super::super::goal_lane::automatic(&input_body);
+        let unattended = (agent.is_some() && !caller_watchdog) || restored.is_some() || super::super::goal_lane::automatic(&input_body);
         let prompt_state = prompt_state(&input, submitter.as_ref(), wake);
         // The run is the busy session's running work, which a confirmed stop's abort cancels.
         let core_abort = self.abort_with_core(&cancel);
@@ -957,7 +974,7 @@ impl SessionActor {
             goal_reminder,
             notice,
             unattended,
-            restored_routine,
+            restored_routine: restored,
         });
     }
 

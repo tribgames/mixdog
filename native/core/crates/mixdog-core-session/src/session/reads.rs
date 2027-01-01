@@ -1417,7 +1417,8 @@ pub(super) fn holds_final_turn(rows: &[Value]) -> bool {
 }
 
 /// Header field of who asked for the work of the newest admitted turn, stored with its start:
-/// `{ turnId, requester: "user" | "session", continues? }`.
+/// `{ turnId, requester: "user" | "session", continues?, unattendedRun? }`, the last a routine's turn's
+/// ([`super::pending::UNATTENDED_RUN`]): a compaction takes its input row out of the context, never this.
 pub(super) const TURN_REQUESTER: &str = "turnRequester";
 /// The member of [`TURN_REQUESTER`] of a turn the runtime started: the first turn of the work it goes on with.
 pub(super) const CONTINUES: &str = "continues";
@@ -1437,6 +1438,11 @@ pub(super) fn turn_requester(fields: &serde_json::Map<String, Value>) -> (Option
 /// The stored [`CONTINUES`] of `fields`.
 pub(super) fn continued_turn(fields: &serde_json::Map<String, Value>) -> Option<&str> {
     fields.get(TURN_REQUESTER)?.get(CONTINUES)?.as_str()
+}
+
+/// The run of the stored [`TURN_REQUESTER`] of `fields`.
+pub(super) fn turn_run(fields: &serde_json::Map<String, Value>) -> Option<&Value> {
+    fields.get(TURN_REQUESTER)?.get(super::pending::UNATTENDED_RUN)
 }
 
 /// `sessionFinalAnswer(snapshot, startedAt)` over display rows: the answer of the turn that

@@ -68,7 +68,7 @@ impl GreetingDeps for SessionGreetingDeps {
         let opened = self.homes.open(&agent.id).await.map_err(|error| DepError::new(error.to_string()))?;
         let session = opened["sessionId"].as_str().unwrap_or_default();
         let prompt = agent_greeting_kickoff(&agent.name, &agent.description);
-        match self.directory.wake_turn(&ThreadId::from(session), &prompt, &format!("agent-greeting:{}", agent.id), 0).await {
+        match self.directory.wake_turn(&ThreadId::from(session), &prompt, &format!("agent-greeting:{}", agent.id), 0, None).await {
             Some(_) => Ok(()),
             None => Err(DepError::new(NOT_ACCEPTED)),
         }

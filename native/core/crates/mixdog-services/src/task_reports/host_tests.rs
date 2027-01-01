@@ -305,6 +305,7 @@ fn mixy() -> Origin {
         agent_name: "Mixy".into(),
         hop: 0,
         bot_chain: Vec::new(),
+        run: None,
     }
 }
 
@@ -352,6 +353,30 @@ async fn a_runtime_notification_that_finishes_a_send_delivers_with_retries_and_r
 
     drop(rig);
     assert_eq!(Arc::strong_count(&runtime), 1, "completed send releases the session runtime");
+}
+
+/// The run a send was made in reaches its report from this process and, off the stored watch, from the next one.
+#[tokio::test(start_paused = true)]
+async fn a_runs_send_names_the_run_in_its_report_also_after_a_restart() {
+    let run = crate::bots::live::UnattendedRun { kind: crate::bots::RoutineKind::Webhook, name: "hook".into() };
+    let reported = |rig: &SendRig| rig.home.reports.lock().unwrap().iter().map(|(_, report)| report.run.clone()).collect::<Vec<_>>();
+    let rig = SendRig::new(Duration::ZERO);
+    rig.idle();
+    rig.send_from("r1", &Origin { run: Some(run.clone()), ..mixy() }).await.send(completed("all done")).unwrap();
+    rig.pass(Duration::from_secs(60)).await;
+    assert_eq!(reported(&rig), [Some(run.clone())]);
+
+    let next = SendRig::new(Duration::ZERO);
+    next.store(json!([prompt("r1"), answer("all done")]));
+    next.idle();
+    let watch = json!({
+        "runId": "r1", "agentId": "mixy", "homeSessionId": "sess_home_mixy", "taskSessionId": "known", "title": "Fix it", "owner": "last", "at": 1,
+        "run": { "kind": "webhook", "name": "hook" }
+    });
+    next.home.stored.lock().unwrap().push(watch.clone());
+    rearm_task_watch(next.host.clone(), &watch, false).await;
+    next.pass(Duration::from_secs(60)).await;
+    assert_eq!(reported(&next), [Some(run)]);
 }
 
 /// Turns the test ends by hand, by submission id, and the submission that took one instead of its own (a room's turn).

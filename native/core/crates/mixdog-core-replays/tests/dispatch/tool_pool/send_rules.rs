@@ -42,6 +42,7 @@ use super::*;
 const BOT_HOME: &str = "sess_home_botty";
 const TARGET: &str = "sess_target";
 const TASK: &str = "sess_task1";
+const CHAIN_LIMIT: &str = "session: Bot-to-bot chain limit reached, so nothing was sent. Do not retry; tell the user where it stands and ask whether to continue. Their answer lets you send again.";
 
 #[derive(Debug, PartialEq)]
 struct Submitted {
@@ -186,11 +187,18 @@ impl SessionEffort for Efforts {
     }
 }
 
-struct NoRebind;
+/// Who each session was bound to, in order, with how many turns were sent before.
+#[derive(Default)]
+struct Rebinds {
+    bound: Mutex<Vec<(String, String, usize)>>,
+    turns: Arc<Turns>,
+}
 
 #[async_trait]
-impl Rebind for NoRebind {
-    async fn rebind(&self, _: &str, _: &str) -> Result<(), String> {
+impl Rebind for Rebinds {
+    async fn rebind(&self, session: &str, caller: &str) -> Result<(), String> {
+        let sent = self.turns.0.lock().expect("turns").len();
+        self.bound.lock().expect("bound").push((session.to_owned(), caller.to_owned(), sent));
         Ok(())
     }
 }
@@ -313,6 +321,7 @@ struct Sending {
     host: Arc<Host>,
     chains: Arc<Chains>,
     runs: Arc<UnattendedRunRegistry>,
+    rebinds: Arc<Rebinds>,
     shells: Arc<Shells>,
     reports: Arc<TaskReportHost>,
     _data: tempfile::TempDir,
@@ -372,6 +381,8 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
     let efforts = Arc::new(Efforts::default());
     let late = Arc::new(LateSend::default());
     let chains = Arc::new(Chains::default());
+    let runs = UnattendedRunRegistry::new(Arc::new(NoStamps));
+    let rebinds = Arc::new(Rebinds { turns: turns.clone(), ..Rebinds::default() });
     let (limit, turn) = (chains.clone(), chains.clone());
     let send = Arc::new(SessionSend {
         hop_limit: Arc::new(move || limit.limit.load(SeqCst)),
@@ -384,13 +395,13 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
             json!({ "provider": "openai", "id": "gpt-5", "display": "GPT 5", "effortOptions": [{ "value": "low" }, { "value": "high" }] }),
         ])),
         effort: efforts.clone(),
-        rebind: Arc::new(NoRebind),
+        rebind: rebinds.clone(),
         create: create.clone(),
         media: Arc::new(Deaf),
+        runs: runs.clone(),
     });
     late.bind(send.clone()).expect("bind");
     let threads: Arc<dyn ThreadState> = Arc::new(SessionThreads::new(directory.clone()));
-    let runs = UnattendedRunRegistry::new(Arc::new(NoStamps));
     let callers = || Arc::new(ThreadCallers::new(threads.clone(), HeartbeatSessions::new(), runs.clone()));
     let port = DirectorySessionPort::new(SessionPortParts {
         callers: callers(),
@@ -410,7 +421,20 @@ async fn sending_with_listing(configure: impl FnOnce(&mut Host), listing: Arc<dy
         bot_sources: Arc::new(LateBotSources::default()),
         io: mixdog_rt::testing::tokens().interactive_io,
     });
-    Sending { tool: SessionTool::new(Arc::new(port), callers()), send, turns, homes, efforts, host: create, chains, runs, shells, reports, _data: data }
+    Sending {
+        tool: SessionTool::new(Arc::new(port), callers()),
+        send,
+        turns,
+        homes,
+        efforts,
+        host: create,
+        chains,
+        runs,
+        rebinds,
+        shells,
+        reports,
+        _data: data,
+    }
 }
 
 /// A folder the host sends sessions to, spelled as an absolute path of the system the test runs on.
@@ -578,16 +602,6 @@ fn background_turn(send: &str) -> Vec<Value> {
     ]
 }
 
-/// `session: the contact agent "<target>" is already in this delegation chain (<path>); …`.
-fn hand_back_refusal(target: &str, path: &str) -> (bool, String) {
-    (
-        false,
-        format!(
-            "session: the contact agent \"{target}\" is already in this delegation chain ({path}); do not hand the work back, answer or delegate to a sub-agent instead"
-        ),
-    )
-}
-
 // --- send -------------------------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -742,13 +756,10 @@ async fn a_bots_send_with_notify_false_skips_automatic_report_while_direct_reply
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_send_with_notify_false_keeps_bot_chain_and_hop_limit_constraints() {
+async fn a_send_with_notify_false_keeps_self_send_and_hop_limit_constraints() {
     const SIDE: &str = "sess_botty_side";
     let world = sending(|_| {}).await;
     world.session(SIDE, json!({ "cwd": "/ws", "provider": "openai", "model": "gpt-5", "title": "Botty side", "ownerAgentId": "botty" })).await;
-
-    world.chains.limit.store(20, SeqCst);
-    assert_eq!(world.send_home_with("ann", 1, &["ann"], Some(false)).await, hand_back_refusal("ann", "ann → botty → ann"));
 
     world.turn_of(SIDE, 1, &["botty"]);
     assert_eq!(
@@ -757,10 +768,7 @@ async fn a_send_with_notify_false_keeps_bot_chain_and_hop_limit_constraints() {
     );
 
     world.chains.limit.store(1, SeqCst);
-    assert_eq!(
-        world.send_home_with("cid", 1, &["ann"], Some(false)).await,
-        (false, "session: Bot-to-bot chain limit reached; ask the user before continuing.".to_owned())
-    );
+    assert_eq!(world.send_home_with("cid", 1, &["ann"], Some(false)).await, (false, CHAIN_LIMIT.to_owned()));
     assert!(world.turns.0.lock().expect("turns").is_empty());
 
     world.chains.limit.store(3, SeqCst);
@@ -780,21 +788,21 @@ async fn a_send_with_notify_false_keeps_bot_chain_and_hop_limit_constraints() {
     assert_eq!(turns[0].bot_chain, vec!["ann".to_owned(), "botty".to_owned()]);
 }
 
-/// A bot never hands work to a bot already in its delegation chain, however much room the hop limit leaves: A→B→A, A→B→D→B,
-/// A→E→B→A, A→B→A→B and A→B→D→B→A are refused, botty being the bot that would hand the work back, and nothing is sent.
+/// A bot answers or asks a bot earlier in its chain, the one that gave it the work or one further up, one hop deeper each time:
+/// at the limit that send is refused as any other is, and nothing is sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_cannot_hand_work_back_to_a_bot_in_its_chain_even_with_a_hop_limit_of_20() {
-    for (to, hop, chain, path) in [
-        ("ann", 1, &["ann"][..], "ann → botty → ann"),
-        ("bob", 2, &["ann", "bob"][..], "ann → bob → botty → bob"),
-        ("ann", 2, &["ann", "eve"][..], "ann → eve → botty → ann"),
-        ("bob", 2, &["botty", "bob"][..], "botty → bob → botty → bob"),
-        ("ann", 3, &["ann", "botty", "dan"][..], "ann → botty → dan → botty → ann"),
-    ] {
+async fn a_bot_writes_back_to_a_bot_in_its_chain_until_the_hop_limit() {
+    for (to, hop, chain) in [("ann", 1, &["ann"][..]), ("ann", 2, &["ann", "eve"][..]), ("ann", 3, &["ann", "botty", "dan"][..])] {
         let world = sending(|_| {}).await;
-        world.chains.limit.store(20, SeqCst);
-        assert_eq!(world.send_home(to, hop, chain).await, hand_back_refusal(to, path), "{chain:?}");
+        world.chains.limit.store(hop, SeqCst);
+        assert_eq!(world.send_home(to, hop, chain).await, (false, CHAIN_LIMIT.to_owned()), "{chain:?}");
         assert!(world.turns.0.lock().expect("turns").is_empty(), "{chain:?}");
+
+        world.chains.limit.store(hop + 1, SeqCst);
+        let answer = world.answer(json!({ "action": "send", "session_id": "sess_home_ann", "prompt": "Which branch?" })).await;
+        assert_eq!((&answer["reportsBack"], &answer["hop"]), (&json!(true), &json!(hop + 1)), "{chain:?}");
+        let turns = world.turns.0.lock().expect("turns");
+        assert_eq!((turns[0].session.as_str(), turns[0].hop), ("sess_home_ann", hop + 1), "{chain:?}");
     }
 }
 
@@ -803,13 +811,62 @@ async fn a_bot_cannot_hand_work_back_to_a_bot_in_its_chain_even_with_a_hop_limit
 async fn a_send_past_the_hop_limit_is_refused() {
     let world = sending(|_| {}).await;
     world.chains.limit.store(1, SeqCst);
-    assert_eq!(world.send_home("cid", 1, &["ann"]).await, (false, "session: Bot-to-bot chain limit reached; ask the user before continuing.".to_owned()));
+    assert_eq!(world.send_home("cid", 1, &["ann"]).await, (false, CHAIN_LIMIT.to_owned()));
     assert!(world.turns.0.lock().expect("turns").is_empty());
 }
 
-/// A bot never sends to itself, and a bot found only up the caller's parent link is in its chain too.
+/// What a bot's home chat hands on in a schedule or webhook run reports back there, and the watch names the run for the turn the
+/// report wakes; `notify: false` still reports nothing, and a run in another session of the bot's is no conversation to report to.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_bot_never_sends_to_itself_or_to_a_bot_its_parent_came_from() {
+async fn a_send_of_a_bots_home_chat_in_an_unattended_run_reports_back_and_names_the_run() {
+    const SIDE: &str = "sess_botty_side";
+    let world = sending(|_| {}).await;
+    let _run = world.runs.mark(BOT_HOME, mixdog_tools::policy::RunKind::Schedule, "botty", "daily");
+    let answer = world.answer(json!({ "action": "send", "session_id": TARGET, "prompt": "Check the build." })).await;
+    assert_eq!((&answer["reportsBack"], &answer["hop"]), (&json!(true), &json!(1)), "{answer}");
+    world.wait_home(|h| h.reports.lock().expect("reports").len() == 1, "the run's send reported to the bot's home").await;
+    {
+        let watches = world.homes.watches.lock().expect("watches");
+        assert_eq!((&watches[0]["homeSessionId"], &watches[0]["run"]), (&json!(BOT_HOME), &json!({ "kind": "schedule", "name": "daily" })));
+    }
+    let quiet = world.answer(json!({ "action": "send", "session_id": TARGET, "prompt": "FYI.", "notify": false })).await;
+    assert_eq!(quiet["reportsBack"], false);
+
+    world.session(SIDE, json!({ "cwd": "/ws", "provider": "openai", "model": "gpt-5", "title": "Botty side", "ownerAgentId": "botty" })).await;
+    let _side = world.runs.mark(SIDE, mixdog_tools::policy::RunKind::Schedule, "botty", "heartbeat");
+    let (ok, text) = world.call(SIDE, SurfaceKind::Bot, json!({ "action": "send", "session_id": TARGET, "prompt": "Look." })).await;
+    assert!(ok, "{text}");
+    assert_eq!(serde_json::from_str::<Value>(&text).expect("a JSON answer")["reportsBack"], false);
+    assert_eq!(world.homes.watches.lock().expect("watches").len(), 1);
+}
+
+/// One routine fire whose every report wakes it ends at the handoff limit, whatever it writes to, its own task session (which
+/// costs a person's turn no step) included; the jobs it hands out at once are all one step down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_runs_sends_end_at_the_hop_limit_whatever_their_target() {
+    let world = sending(|_| {}).await;
+    let own = json!({ "agentId": "botty", "sessionId": BOT_HOME, "title": "Own" });
+    world.session(TASK, json!({ "cwd": "/ws", "provider": "openai", "model": "gpt-5", "title": "Own", "taskOrigin": own })).await;
+    let send = |to: &str| json!({ "action": "send", "session_id": to, "prompt": "Go on." });
+    world.turn_of(BOT_HOME, 2, &[]);
+    assert_eq!(world.answer(send(TASK)).await["hop"], json!(2), "a person's turn");
+
+    let _run = world.runs.mark(BOT_HOME, mixdog_tools::policy::RunKind::Schedule, "botty", "daily");
+    for hop in 0..3 {
+        world.turn_of(BOT_HOME, hop, &[]);
+        for to in [TASK, TARGET, TASK] {
+            assert_eq!(world.answer(send(to)).await["hop"], json!(hop + 1), "{to}");
+        }
+    }
+    world.turn_of(BOT_HOME, 3, &[]);
+    for to in [TASK, TARGET] {
+        assert_eq!(world.as_bot(send(to)).await, (false, CHAIN_LIMIT.to_owned()), "{to}");
+    }
+}
+
+/// A bot never sends to itself, from whichever of its sessions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_bot_never_sends_to_itself() {
     const SIDE: &str = "sess_botty_side";
     let world = sending(|_| {}).await;
     world.session(SIDE, json!({ "cwd": "/ws", "provider": "openai", "model": "gpt-5", "title": "Botty side", "ownerAgentId": "botty" })).await;
@@ -818,8 +875,6 @@ async fn a_bot_never_sends_to_itself_or_to_a_bot_its_parent_came_from() {
         world.call(SIDE, SurfaceKind::Bot, json!({ "action": "send", "session_id": BOT_HOME, "prompt": "Here it is." })).await,
         (false, "session: the contact agent \"botty\" cannot hand work to itself; do it yourself or delegate to a sub-agent".to_owned())
     );
-    world.chains.records.lock().expect("records").insert(BOT_HOME.to_owned(), json!({ "parentSessionId": "sess_home_ann" }));
-    assert_eq!(world.send_home("ann", 0, &[]).await, hand_back_refusal("ann", "ann → botty → ann"));
     assert!(world.turns.0.lock().expect("turns").is_empty());
 }
 
@@ -987,7 +1042,7 @@ async fn a_session_that_is_no_bots_starts_an_independent_session_one_hop_further
 }
 
 /// #629: a bot's own home chat in a webhook or schedule run owns the task session it creates and gets its result reported back,
-/// as its attended turn does; the worktree gate stays a run's.
+/// as its attended turn does, one hop further, so a run that goes on creating reaches the limit; the worktree gate stays a run's.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bots_home_chat_in_an_unattended_run_owns_its_task_session_and_gets_the_report() {
     let world = sending(|_| {}).await;
@@ -999,7 +1054,10 @@ async fn a_bots_home_chat_in_an_unattended_run_owns_its_task_session_and_gets_th
         let origin = &created[0]["sessionProfile"]["taskOrigin"];
         assert_eq!((&origin["agentId"], &origin["sessionId"], &origin["notify"]), (&json!("botty"), &json!(BOT_HOME), &json!(true)));
         let turns = world.turns.0.lock().expect("turns");
-        assert_eq!((turns[0].session.as_str(), turns[0].hop, turns[0].settled), (TASK, 0, true));
+        assert_eq!((turns[0].session.as_str(), turns[0].hop, turns[0].settled), (TASK, 1, true));
+        assert_eq!(world.homes.watches.lock().expect("watches")[0]["run"]["name"], "hook");
+        let bound = world.rebinds.bound.lock().expect("bound");
+        assert_eq!(*bound, [(TASK.to_owned(), BOT_HOME.to_owned(), 0)], "it has the run's limits before the brief's turn");
     }
     world.wait_home(|h| h.reports.lock().expect("reports").iter().any(|agent| agent == "botty"), "the run's task reported to the bot's home").await;
     assert_eq!(
@@ -1014,10 +1072,7 @@ async fn a_bots_home_chat_in_an_unattended_run_cannot_create_past_the_hop_limit(
     let world = sending(|_| {}).await;
     let _run = world.runs.mark(BOT_HOME, mixdog_tools::policy::RunKind::Schedule, "botty", "daily");
     world.turn_of(BOT_HOME, 3, &["ann"]);
-    assert_eq!(
-        world.as_bot(json!({ "action": "create", "brief": "Port the parser." })).await,
-        (false, "session: Bot-to-bot chain limit reached; ask the user before continuing.".to_owned())
-    );
+    assert_eq!(world.as_bot(json!({ "action": "create", "brief": "Port the parser." })).await, (false, CHAIN_LIMIT.to_owned()));
     assert!(world.host.created.lock().expect("created").is_empty() && world.turns.0.lock().expect("turns").is_empty());
 }
 

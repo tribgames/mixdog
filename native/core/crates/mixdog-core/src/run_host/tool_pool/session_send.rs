@@ -6,6 +6,7 @@ use mixdog_agent::agent_tool::flow::handoff::handoff_content;
 use mixdog_agent::agent_tool::flow::spawn::assert_bot_chain_target;
 use mixdog_ai::effort::normalize_effort_input;
 use mixdog_core_api::ids::ThreadId;
+use mixdog_core_base::rooms::ids::agent_home_session_id;
 use mixdog_core_base::rooms::ids::agent_id_of_home_session;
 use mixdog_core_base::rooms::ids::room_id_of_session;
 use mixdog_core_base::rooms::ids::room_member_of_session;
@@ -37,11 +38,12 @@ use super::session_control::NO_SERVICE;
 use crate::run_host::recipient_media::RecipientCheck;
 use crate::run_host::recipient_media::recipient_route;
 use crate::run_host::room_daemon::media_refusal;
+use crate::run_host::unattended::UnattendedRunRegistry;
 
 type SessionTurnLookup = dyn Fn(&str) -> (u32, Vec<String>) + Send + Sync;
 
-/// `BOT_HOP_LIMIT_ERROR` (`bot-hops.mjs`); the limit itself is the user's `desktop.botHandoffLimit`.
-pub const BOT_HOP_LIMIT_ERROR: &str = "session: Bot-to-bot chain limit reached; ask the user before continuing.";
+/// The refusal of a send past the bot handoff limit; the limit itself is the user's `desktop.botHandoffLimit`.
+pub const BOT_HOP_LIMIT_ERROR: &str = "session: Bot-to-bot chain limit reached, so nothing was sent. Do not retry; tell the user where it stands and ask whether to continue. Their answer lets you send again.";
 /// Why a send from a conversation that is no bot's reports nothing back.
 pub(super) const NOT_BOT_REASON: &str = "only a bot conversation gets session results reported back; check that session for the result";
 /// Why a send called with `notify: false` reports nothing back.
@@ -197,6 +199,16 @@ pub struct SessionSend {
     pub hop_limit: Arc<dyn Fn() -> u32 + Send + Sync>,
     /// Whether the recipient's model takes the audio and video sent along.
     pub media: Arc<dyn RecipientCheck>,
+    /// The schedule and webhook runs going on: a send of one reports back to a turn with that run's limits.
+    pub runs: Arc<UnattendedRunRegistry>,
+}
+
+/// The bot whose conversation `call` comes from and its results go back to, its own home chat in a schedule or webhook run
+/// included; empty for any other caller.
+pub(super) fn reporting_bot(call: &ControlCall) -> &str {
+    let (attended, acting) = (call.caller.attended_agent.as_str(), call.caller.acting_bot.as_str());
+    let home_run = attended.is_empty() && agent_home_session_id(acting).as_deref() == Some(call.caller_thread.as_str());
+    if home_run { acting } else { attended }
 }
 
 /// `roomSubmitter(room, sessionId, prompt, from)`: a send's turn taken as a message into room log
@@ -413,6 +425,7 @@ impl SessionSend {
                 agent_name: self.names.name(agent_id).await,
                 hop: 0,
                 bot_chain: Vec::new(),
+                run: None,
             });
         }
         let title = clean(target.as_ref().and_then(|t| t.get("title")));
@@ -431,6 +444,7 @@ impl SessionSend {
             agent_name: name,
             hop: 0,
             bot_chain: Vec::new(),
+            run: None,
         })
     }
 
@@ -444,15 +458,16 @@ impl SessionSend {
         if room.as_ref().is_some_and(|room| room.session_id == caller) {
             return Err("session: send must target another session".into());
         }
-        let (agent_id, bot_id) = (call.caller.attended_agent.as_str(), call.caller.acting_bot.as_str());
-        // A bot conversation's turn carries its chain on; any other session hands work to any bot.
+        let (agent_id, bot_id) = (reporting_bot(call), call.caller.acting_bot.as_str());
+        // A bot conversation's turn carries its chain on.
         let bot_chain = if bot_id.is_empty() { Vec::new() } else { bot_chain_of(self.chains.bot_chain(caller).await.iter().map(String::as_str)) };
         let this = if bot_id.is_empty() { agent_id } else { bot_id };
         let target_bot = match &room {
             Some(room) => room.agent_id.clone(),
             None => agent_id_of_home_session(session_id).unwrap_or_default(),
         };
-        assert_bot_chain_target(&target_bot, &bot_chain, this, "session")?;
+        // A bot of the chain may be written to (a question, an interim word): only the hop limit bounds the way back.
+        assert_bot_chain_target(&target_bot, &[], this, "session")?;
         let text = room.as_ref().map_or_else(|| args["prompt"].as_str().unwrap_or_default(), |room| room.text.as_str());
         let turn_session = room.as_ref().map_or(session_id, |room| room.session_id.as_str()).to_owned();
         let parts = self.admitted_parts(&turn_session, &target_bot, &call.attachment_parts).await?;
@@ -476,15 +491,19 @@ impl SessionSend {
         let turn_hop = self.chains.hop(caller);
         let notify_opt_out = args.get("notify") == Some(&Value::Bool(false));
         if let Some(origin) = origin.as_mut() {
-            let hop = chained_hop(if origin.target_session { turn_hop + 1 } else { turn_hop }, (self.hop_limit)())?;
+            let run = self.runs.chain_of(caller);
+            // In a run no person is there to stop it: every send of one is a step further, and its report gives none back.
+            let hop = chained_hop(if origin.target_session || run.is_some() { turn_hop + 1 } else { turn_hop }, (self.hop_limit)())?;
             origin.hop = hop;
             origin.bot_chain = bot_chain;
+            origin.run = run;
             let opted_out = notify_opt_out && origin.notify;
             if opted_out {
                 origin.notify = false;
             }
-            // The task session a bot created acts as the sending conversation does from now on.
-            if !origin.target_session {
+            // The task session a bot created acts as the sending conversation does from now on; so does any a run sends to,
+            // so that nothing there waits for a person either.
+            if !origin.target_session || (origin.run.is_some() && !in_room) {
                 self.rebind.rebind(session_id, caller).await?;
             }
             self.apply_effort(session_id, level, in_room).await?;
@@ -590,12 +609,12 @@ mod tests {
 
     #[test]
     fn a_bot_chain_stops_past_its_limit_which_is_three_hops_by_default() {
-        let refused = Err("session: Bot-to-bot chain limit reached; ask the user before continuing.".to_owned());
+        let refused = Err("session: Bot-to-bot chain limit reached, so nothing was sent. Do not retry; tell the user where it stands and ask whether to continue. Their answer lets you send again.".to_owned());
         assert_eq!(chained_hop(0, 3), Ok(0));
         assert_eq!(chained_hop(3, 3), Ok(3));
         assert_eq!(chained_hop(4, 3), refused);
 
-        let refused = Err("session: Bot-to-bot chain limit reached; ask the user before continuing.".to_owned());
+        let refused = Err("session: Bot-to-bot chain limit reached, so nothing was sent. Do not retry; tell the user where it stands and ask whether to continue. Their answer lets you send again.".to_owned());
         assert_eq!(chained_hop(7, 7), Ok(7));
         assert_eq!(chained_hop(8, 7), refused);
         assert_eq!(chained_hop(2, 1), refused);
@@ -629,8 +648,7 @@ mod tests {
     }
 
     /// Member m asked b; b's answer back (`x`: m → b → m, hop 2) and c's own ask (`y`, hop 1) are taken in one turn of m's
-    /// under `x`'s id: the turn keeps every bot of both calls, the higher hop and m's own id, so m still cannot hand the work
-    /// back to b.
+    /// under `x`'s id: the turn keeps every bot of both calls, the higher hop and m's own id.
     #[tokio::test]
     async fn a_room_turn_answering_two_calls_under_one_id_keeps_every_callers_chain() {
         use mixdog_core_rooms::rooms::calls::{CallFollow, RoomCall};
@@ -652,6 +670,5 @@ mod tests {
         let turn = TurnState::default();
         turn.stamp(Some(&json!({ "hop": call.hop, "submissionIds": [&call.id] })));
         assert_eq!((turn.hop(), turn.bots()), (2, strings(&["m", "b", "c"])));
-        assert!(assert_bot_chain_target("b", &turn.bots(), "m", "session").is_err(), "b is in m's chain");
     }
 }

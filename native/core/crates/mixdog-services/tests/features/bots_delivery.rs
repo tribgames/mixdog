@@ -44,6 +44,8 @@ struct Ctl {
     presence: BTreeMap<String, Presence>,
     home_agents: BTreeMap<String, HomeAgent>,
     mixy_exists: bool,
+    /// The user's bot handoff limit.
+    round_cap: u32,
 }
 
 #[derive(Default)]
@@ -102,7 +104,7 @@ impl LiveSurface for Live {
         Ok(true)
     }
     async fn wake(&self, session_id: &str, prompt: &str, options: WakeOptions) -> Result<Option<WakeTurn>, String> {
-        self.0.wakes.lock().unwrap().push(json!({"session": session_id, "prompt": prompt, "id": options.id, "hop": options.hop}));
+        self.0.wakes.lock().unwrap().push(json!({"session": session_id, "prompt": prompt, "id": options.id, "hop": options.hop, "run": options.run}));
         {
             let mut ctl = self.0.ctl.lock().unwrap();
             if ctl.refuse > 0 {
@@ -155,14 +157,20 @@ fn build(world: &Arc<World>, clock: &Arc<FixedClock>, dir: &std::path::Path, wit
         queue.clone(),
         clock.clone(),
         Arc::new(Retries(world.clone())),
-        DeliveryConfig::node(),
+        DeliveryConfig::node({
+            let world = world.clone();
+            Arc::new(move || world.ctl.lock().unwrap().round_cap)
+        }),
     );
     (delivery, queue)
 }
 
 fn rig() -> Rig {
     let world = Arc::new(World::default());
-    world.ctl.lock().unwrap().mixy_exists = true;
+    {
+        let mut ctl = world.ctl.lock().unwrap();
+        (ctl.mixy_exists, ctl.round_cap) = (true, 2);
+    }
     world.threads.lock().unwrap().insert(CRITIC.to_owned(), Vec::new());
     world.threads.lock().unwrap().insert(LEAD.to_owned(), Vec::new());
     let clock = Arc::new(FixedClock(Mutex::new(T0)));
@@ -383,6 +391,23 @@ async fn a_relay_turn_that_does_not_finish_is_owed_again_after_30_s_2_min_and_10
     assert_eq!(r.posted(CRITIC).len(), 2, "the report and the note that its relay did not finish");
 }
 
+/// The home's own resume ran the wake to its end before the relay's submit reached it: the sender hears that nothing ran, and the
+/// conversation shows it did.
+#[tokio::test(start_paused = true)]
+async fn a_wake_the_conversation_shows_completed_is_not_made_again() {
+    let r = rig();
+    r.delivery.enqueue_task("critic", &report("t1", "done")).await.unwrap();
+    r.quiesce(CRITIC).await;
+    let id = r.wakes()[0]["id"].clone();
+    r.world.threads.lock().unwrap().get_mut(CRITIC).unwrap().extend([
+        json!({"role": "user", "content": "relay", "meta": {"transcript": {"submissionIds": [id]}}}),
+        json!({"role": "assistant", "content": "told", "meta": {"transcript": {"completion": {"status": "done"}}}}),
+    ]);
+    r.settle_turn("cancelled").await;
+    assert!(!r.owes_wake(CRITIC).await);
+    assert_eq!((r.wakes().len(), r.scheduled()), (1, vec![]));
+}
+
 #[tokio::test(start_paused = true)]
 async fn what_an_earlier_process_left_queued_is_drained_when_the_next_one_recovers() {
     let r = rig();
@@ -454,6 +479,108 @@ async fn the_users_own_message_in_a_home_starts_its_round_trips_over() {
     r.queue.add("home", trip("t3"), Vec::new()).await.unwrap();
     let rounds: Vec<f64> = r.queue.items("home").await.unwrap().iter().map(|row| row["round"].as_f64().unwrap()).collect();
     assert_eq!(rounds, [1.0, 2.0, 1.0]);
+}
+
+/// A person's message in a room, whose log is no member's session, starts the round trips of every member there over, and of no
+/// one else's.
+#[tokio::test(start_paused = true)]
+async fn a_persons_message_in_a_room_starts_its_members_round_trips_over() {
+    use mixdog_core_base::rooms::ids::{room_member_session_id, room_session_id};
+    let r = rig();
+    let member = |room: &str| room_member_session_id(room, "ann").unwrap();
+    let homes = [member("abc123"), member("def456"), CRITIC.to_owned()];
+    let trip = |run_id: &str| json!({"kind": "agent-task", "runId": run_id, "roundTrip": true, "taskSessionId": "sess_a", "hop": 2});
+    for home in &homes {
+        r.queue.add(home, trip("t1"), Vec::new()).await.unwrap();
+    }
+    r.delivery.reset_rounds(&room_session_id("abc123").unwrap()).await.unwrap();
+    let mut rounds = Vec::new();
+    for home in &homes {
+        r.queue.add(home, trip("t2"), Vec::new()).await.unwrap();
+        rounds.push(r.queue.items(home).await.unwrap().last().unwrap()["round"].as_f64().unwrap());
+    }
+    assert_eq!(rounds, [1.0, 2.0, 2.0]);
+}
+
+/// The reports of a routine's work wake the bot as that routine, one step deeper each, past any count of round trips and over a
+/// restart: the send at the handoff limit is what ends them. Many handed out at once all report.
+#[tokio::test(start_paused = true)]
+async fn a_routines_reports_wake_its_bot_as_the_routine_at_the_depth_of_its_sends() {
+    let mut r = rig();
+    let run = json!({"kind": "schedule", "name": "nightly"});
+    let of_run = |run_id: &str, target: Option<&str>, hop: f64| TaskReport {
+        run: serde_json::from_value(run.clone()).unwrap(),
+        target: target.map(str::to_owned),
+        hop,
+        ..report(run_id, "completed")
+    };
+    for n in 1..=4 {
+        let target = (n % 2 == 0).then_some("session");
+        r.delivery.enqueue_task("critic", &of_run(&format!("t{n}"), target, n as f64)).await.unwrap();
+        r.quiesce(CRITIC).await;
+        let wakes = r.wakes();
+        assert_eq!((wakes.len(), &wakes[n - 1]["hop"], &wakes[n - 1]["run"]), (n, &json!(n), &run));
+        r.settle_turn("done").await;
+        (r.delivery, r.queue) = build(&r.world, &r.clock, r.dir.path(), true);
+    }
+    assert!(!format!("{:?}", r.world.threads.lock().unwrap()[CRITIC]).contains("check with the user"));
+
+    for n in 0..20 {
+        r.delivery.enqueue_task("critic", &TaskReport { task_session_id: format!("sess_{n}"), ..of_run(&format!("many{n}"), None, 1.0) }).await.unwrap();
+    }
+    r.quiesce(CRITIC).await;
+    while !r.world.turns.lock().unwrap().is_empty() {
+        r.settle_turn("done").await;
+    }
+    assert_eq!(r.posted(CRITIC).len(), 24);
+    assert!(r.wakes()[4..].iter().all(|wake| (&wake["hop"], &wake["run"]) == (&json!(1), &run)));
+    assert!(!r.owes_wake(CRITIC).await);
+
+    r.delivery.enqueue_task("critic", &report("person", "completed")).await.unwrap();
+    r.quiesce(CRITIC).await;
+    assert_eq!(r.wakes().last().unwrap()["run"], Value::Null);
+}
+
+/// A routine's report the wake cap folded into the count still makes the wake the routine's, at its depth, also when that wake is
+/// tried again.
+#[tokio::test(start_paused = true)]
+async fn a_routines_report_past_the_wake_cap_still_makes_the_wake_the_routines() {
+    let r = rig();
+    let run = json!({"kind": "schedule", "name": "nightly"});
+    r.world.ctl.lock().unwrap().busy = true;
+    let first = TaskReport { run: serde_json::from_value(run.clone()).unwrap(), hop: 3.0, ..report("routine", "completed") };
+    r.delivery.enqueue_task("critic", &first).await.unwrap();
+    for n in 0..110 {
+        r.delivery.enqueue_task("critic", &report(&format!("person{n}"), "completed")).await.unwrap();
+    }
+    r.world.ctl.lock().unwrap().busy = false;
+    r.quiesce(CRITIC).await;
+    r.settle_turn("failed").await;
+    *r.clock.0.lock().unwrap() += 30_000;
+    r.fire_retries();
+    r.quiesce(CRITIC).await;
+    let wakes = r.wakes();
+    assert_eq!(wakes.len(), 2);
+    for wake in &wakes {
+        assert_eq!((&wake["hop"], &wake["run"]), (&json!(3), &run));
+    }
+}
+
+/// The same limit holds for a bot-descended chain with another bot's chat.
+#[tokio::test(start_paused = true)]
+async fn a_bot_descended_report_wakes_up_to_the_handoff_limit() {
+    let r = rig();
+    r.world.ctl.lock().unwrap().round_cap = 4;
+    for n in 1..=5 {
+        let back = TaskReport { task_session_id: LEAD.to_owned(), target: Some("session".to_owned()), hop: 2.0, ..report(&format!("t{n}"), "completed") };
+        r.delivery.enqueue_task("critic", &back).await.unwrap();
+        r.quiesce(CRITIC).await;
+        if n <= 4 {
+            assert_eq!(r.wakes().len(), n);
+            r.settle_turn("done").await;
+        }
+    }
+    assert_eq!((r.wakes().len(), r.posted(CRITIC).len()), (4, 5));
 }
 
 #[tokio::test(start_paused = true)]

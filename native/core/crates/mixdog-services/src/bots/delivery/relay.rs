@@ -9,7 +9,7 @@ use super::env::WakeFollow;
 use super::home::{AgentHomeDelivery, lock};
 use super::queue::send_depth;
 use super::rows::{agent_task_relay_failed_message, agent_task_wake_prompt, message_id_of, num_or_zero, posted_message, routine_result_notice, str_of};
-use crate::bots::live::WakeOptions;
+use crate::bots::live::{WAKE_NOT_RUN, WakeOptions};
 
 /// How a relay turn of this process went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,18 +81,22 @@ fn submission_outcome(messages: &[Value], run_id: &str) -> Option<Outcome> {
 }
 
 impl AgentHomeDelivery {
-    fn relay_of(&self, batch: &Value, messages: &[Value], taken: &HashSet<String>) -> Option<RelayState> {
+    fn relay_of(&self, home: &str, batch: &Value, messages: &[Value], taken: &HashSet<String>) -> Option<RelayState> {
         let id = str_of(batch.get("id"));
-        if let Some(local) = lock(&self.relays).get(id) {
-            return Some(*local);
+        let local = lock(&self.relays).get(id).copied();
+        if matches!(local, Some(RelayState::Running | RelayState::Done)) {
+            return local;
         }
         let follows = str_of(batch.get("follows"));
         let turn_id = if follows.is_empty() { id } else { follows };
         if !taken.contains(turn_id) {
-            return None;
+            return local;
         }
+        // What the conversation shows completed is done, whatever its sender heard.
         Some(match submission_outcome(messages, turn_id) {
             Some(Outcome::Ended("completed")) => RelayState::Done,
+            // It began after the pass found the home idle: the next pass reads its end.
+            Some(Outcome::Open) if local.is_none() && self.busy(home) => RelayState::Running,
             _ => RelayState::Failed,
         })
     }
@@ -154,9 +158,14 @@ impl AgentHomeDelivery {
                 },
             };
             let batch_id = str_of(batch.get("id")).to_string();
-            match self.relay_of(&batch, &messages, &taken) {
-                // Its settle drains again.
-                Some(RelayState::Running) => return Ok(()),
+            match self.relay_of(home, &batch, &messages, &taken) {
+                Some(RelayState::Running) => {
+                    // Its settle drains again; one this process did not submit tells nobody.
+                    if !lock(&self.relays).contains_key(&batch_id) {
+                        self.later(home, self.config.busy_retry);
+                    }
+                    return Ok(());
+                }
                 Some(settled) => {
                     lock(&self.relays).remove(&batch_id);
                     if settled == RelayState::Done {
@@ -198,10 +207,14 @@ impl AgentHomeDelivery {
         let batch_id = str_of(batch.get("id")).to_string();
         lock(&self.relays).insert(batch_id.clone(), RelayState::Running);
         // The reports answer sends this home made itself: the wake turn resumes at the depth of
-        // the turns that sent them, 0 for work the user or a routine started, so only
-        // bot-descended chains keep counting.
-        let hop = woken.iter().map(|message| send_depth(message.pointer("/meta/routine"))).fold(0.0_f64, f64::max);
-        let options = WakeOptions { id: batch_id.clone(), hop: hop as u32 };
+        // the turns that sent them, 0 for work the user started, so only bot-descended chains keep
+        // counting. One report of an unattended run's work makes the whole turn that run's, at the
+        // depth of its sends.
+        let run = batch.get("run");
+        let of_run = num_or_zero(run.and_then(|run| run.get("hop")));
+        let hop = woken.iter().map(|message| send_depth(message.pointer("/meta/routine"))).fold(of_run, f64::max);
+        let run = run.and_then(|run| serde_json::from_value(run.clone()).ok());
+        let options = WakeOptions { id: batch_id.clone(), hop: hop as u32, run };
         let prompt = agent_task_wake_prompt(woken, more);
         // A room member relays in its room (the room host runs that turn), any other thread in a
         // hidden turn of its own.
@@ -242,6 +255,13 @@ impl AgentHomeDelivery {
         let home = home.to_string();
         tokio::spawn(async move {
             let status = turn.settled.await.unwrap_or_default();
+            if status == WAKE_NOT_RUN {
+                // Its entry may still be queued (the core is stopping) or its turn under way: a new id would relay the batch a
+                // second time. The next pass waits for the home to be idle and reads the conversation.
+                lock(&this.relays).remove(&batch_id);
+                this.later(&home, this.config.missing_retry);
+                return;
+            }
             lock(&this.relays).insert(batch_id, if status == "done" { RelayState::Done } else { RelayState::Failed });
             drop(this.drain(&home));
         });

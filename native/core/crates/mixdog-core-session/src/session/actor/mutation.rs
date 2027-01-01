@@ -406,6 +406,7 @@ impl SessionActor {
             && let Some(id) = submission_id(&params.input).map(str::to_owned)
         {
             if let Some(answer) = self.submissions.answers.get(&id).cloned() {
+                self.take_up_known(&id);
                 self.answer_op(&req, tx, answer);
                 return Ok(());
             }
@@ -476,6 +477,32 @@ impl SessionActor {
                 Ok(())
             }
             Err(error) => fail(error, tx, &mut self.ops),
+        }
+    }
+
+    /// A start the runtime sent again under an id taken in before (the core restarted): its stored entry is that start's turn, so
+    /// the restored queue drains without waiting for a resume, and one whose turn runs hears that turn's end. Any other is let
+    /// go of: nothing would claim it. Its turn is starting, settling or not stored yet, which the stored conversation tells
+    /// later; or the thread is idle without the entry, and the start hears that it will not run.
+    pub(super) fn take_up_known(&mut self, id: &str) {
+        let waits = self.projected.queue.iter().any(|q| super::super::pending::client_submission(&q.entry) == Some(id));
+        let begun = self.pending_work.as_ref().is_some_and(|work| work.submissions.iter().any(|owned| owned == id));
+        let mut starts = self.cell.routine_starts.lock().unwrap_or_else(|p| p.into_inner());
+        if waits && !begun {
+            let drains = starts.contains_key(id) && std::mem::take(&mut self.restored_queue);
+            drop(starts);
+            if drains {
+                self.start_next_queued();
+            }
+            return;
+        }
+        let Some(start) = starts.remove(id) else { return };
+        drop(starts);
+        if let Some(run) = self.run.as_mut().filter(|run| run.work.submissions.iter().any(|owned| owned == id)) {
+            (start.on_start)();
+            run.joined.push(start.done);
+        } else if !self.turn_busy() && self.outbox.is_empty() {
+            let _ = start.done.send(crate::session::RunOutcome::Interrupted);
         }
     }
 

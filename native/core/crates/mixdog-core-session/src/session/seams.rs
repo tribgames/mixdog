@@ -1379,7 +1379,8 @@ impl PrefixGuardSlot {
     }
 }
 
-/// A routine fire run from its stored queue entry: its host, which marks a live fire as unattended, no longer waits on it.
+/// A routine run no host marks as unattended: a fire run from its stored queue entry, which its host no longer waits on, the
+/// turn a report of the run's work woke, or the runtime's retry of either.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RestoredRoutine {
     pub kind: mixdog_services::bots::RoutineKind,

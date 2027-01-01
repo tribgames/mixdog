@@ -14,7 +14,7 @@ pub(super) const ACTIVITY_RAIL_PIN_IDS: &[&str] =
 
 pub const NOTIFICATION_VOLUME_DEFAULT: i64 = 100;
 pub const NOTIFICATION_VOLUME_MAX: i64 = 400;
-pub const BOT_HANDOFF_LIMIT_DEFAULT: i64 = 3;
+pub const BOT_HANDOFF_LIMIT_DEFAULT: i64 = 10;
 pub const BOT_HANDOFF_LIMIT_MIN: i64 = 1;
 pub const BOT_HANDOFF_LIMIT_MAX: i64 = 20;
 pub const SESSION_AUTO_ARCHIVE_DAY_CHOICES: &[i64] = &[0, 1, 7, 14, 30, 90];

@@ -65,6 +65,7 @@ struct Watch {
     text_only: bool,
     hop: f64,
     follows: String,
+    run: Option<Value>,
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -83,6 +84,7 @@ impl Watch {
             text_only: value.get("textOnly").is_some_and(|t| !matches!(t, Value::Null | Value::Bool(false))),
             hop: value.get("hop").map_or(0.0, mixdog_js::to_number),
             follows: text(value, "follows"),
+            run: value.get("run").cloned(),
         }
     }
 }
@@ -158,6 +160,9 @@ impl Rearm {
         }
         if watch.hop > 0.0 {
             payload.insert("hop".into(), mixdog_js::json_number(watch.hop));
+        }
+        if let Some(run) = &watch.run {
+            payload.insert("run".into(), run.clone());
         }
         payload.extend(self.sender_field());
         payload.insert("watchId".into(), json!(watch.run_id));

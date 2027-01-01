@@ -220,16 +220,21 @@ pub(crate) fn typed_entry(entry: &Value) -> bool {
 /// The member of a queued routine fire that keeps its trusted skill-selection text.
 pub(crate) const SKILL_SELECTION: &str = "skillSelection";
 
+/// The member of a wake's `transcriptMeta` that names the schedule or webhook run whose work it reports
+/// ([`mixdog_services::bots::live::UnattendedRun`]): its turn has that run's limits.
+pub(crate) const UNATTENDED_RUN: &str = "unattendedRun";
+
 /// The text a queued entry's prompt opens with.
 fn opening(entry: &Value) -> &str {
     let message = &entry["message"];
     message.as_str().or_else(|| message.pointer("/0/text").and_then(Value::as_str)).unwrap_or_default()
 }
 
-/// A waiting routine fire: its own turn, never steered into another's. An entry stored before it held the marker is
-/// known by the header its prompt opens with.
+/// A waiting routine fire, or the wake for its work: its own turn, never steered into another's. An entry stored before it held
+/// the marker is known by the header its prompt opens with.
 pub(crate) fn is_routine_entry(entry: &Value) -> bool {
     entry.pointer("/transcriptMeta/routineTrigger").is_some_and(Value::is_object)
+        || meta_of(entry).is_some_and(|meta| meta.get(UNATTENDED_RUN).is_some())
         || (!typed_entry(entry) && mixdog_services::bots::strip_routine_trigger_header(opening(entry)) != opening(entry))
 }
 
@@ -259,7 +264,7 @@ pub(crate) fn record_typed(body: &mut Value) {
 }
 
 /// The client submission an entry was sent with (`options.clientSubmissionId`), as the queue entry publishes it.
-fn client_submission(entry: &Value) -> Option<&str> {
+pub(crate) fn client_submission(entry: &Value) -> Option<&str> {
     entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty())
 }
 
@@ -269,9 +274,14 @@ pub(crate) fn submitted_at(entry: &Value) -> Option<i64> {
     entry.pointer("/options/submittedAt").and_then(Value::as_i64).or_else(|| entry.get("enqueuedAt").and_then(Value::as_i64))
 }
 
-/// The `transcriptMeta` of the steering inputs [`groups`] makes of `entries`, in the same order:
-/// each entry's as its row is stored with, whether a person typed it included. An entry without one is absent.
-pub(crate) fn group_metas(entries: &[(QueuedId, Value)]) -> Vec<Value> {
+/// The `transcriptMeta` of `entries` taken into a turn together, in the order they were queued (a promotion moves an entry up
+/// the queue and keeps its time): each entry's as its row is stored with, whether a person typed it included. An entry without
+/// one, or without content, is absent.
+pub(crate) fn queued_metas(mut entries: Vec<(QueuedId, Value)>, queue: &[super::state::Queued]) -> Vec<Value> {
+    entries.sort_by_key(|(qid, entry)| {
+        let at = entry.get("enqueuedAt").and_then(Value::as_f64).unwrap_or(0.0) as i64;
+        (at, queue.iter().position(|queued| queued.qid == qid.as_str()))
+    });
     entries.iter().filter(|(_, entry)| normalize(entry).is_some()).filter_map(|(_, entry)| steered_meta(entry)).collect()
 }
 

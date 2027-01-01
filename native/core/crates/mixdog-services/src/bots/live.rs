@@ -3,12 +3,26 @@
 //! shows a notice at once; a cold thread picks the stored record up.
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
+
+use super::routine::RoutineKind;
 
 /// How a hidden wake turn ended: the turn's end status, `done` when it finished.
 pub struct WakeTurn {
     pub settled: oneshot::Receiver<String>,
+}
+
+/// The status of a wake whose sender hears no end: its entry may still be stored under its id, or its turn be under way.
+pub const WAKE_NOT_RUN: &str = "rejected";
+
+/// The schedule or webhook run that handed work on: kept with the send's watch and its report, so the turn the report wakes
+/// goes on with the run's limits.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnattendedRun {
+    pub kind: RoutineKind,
+    pub name: String,
 }
 
 /// A hidden wake turn's identity (`{ id, hop }`).
@@ -17,8 +31,10 @@ pub struct WakeOptions {
     /// The submission id the turn runs under (a wake batch's id).
     pub id: String,
     /// The depth of the bot-descended turns that sent the reports (`sendDepth`); 0 for work the
-    /// user or a routine started.
+    /// user started.
     pub hop: u32,
+    /// The run whose work is reported: the turn is unattended as the run was.
+    pub run: Option<UnattendedRun>,
 }
 
 #[async_trait]

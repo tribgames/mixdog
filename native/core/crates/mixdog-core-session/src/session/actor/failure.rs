@@ -89,7 +89,17 @@ impl SessionActor {
                 Effect::Decided(_) => {}
                 // The draft is what recovers the run when its records do not land: it is written still.
                 Effect::Draft(write, ack) => self.draft_push(write, ack),
-                Effect::ChainUndo { before, after } => self.cell.turn_chain.undo(before, &after),
+                // A later unit still waiting moved the turn on from here: it is what puts it back, to where this one found it.
+                Effect::ChainUndo { before, after } => {
+                    let later = self.outbox.effects_mut().find_map(|effect| match effect {
+                        Effect::ChainUndo { before, .. } if *before == after => Some(before),
+                        _ => None,
+                    });
+                    match later {
+                        Some(later) => *later = before,
+                        None => self.cell.turn_chain.undo(before, &after),
+                    }
+                }
                 // The log holds a stored one whatever takes its entry away.
                 Effect::RunCompacted(compacted) => {
                     let _ = compacted.ack.send(if stored { Ok(()) } else { Err(RunError::NotApplied) });
