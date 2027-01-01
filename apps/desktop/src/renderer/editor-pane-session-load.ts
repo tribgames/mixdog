@@ -188,7 +188,7 @@ export function useEditorSessionLoad({
   preview: FilePreview | null;
   documentPreview: DocumentPreview | null;
   error: ScreenNotice;
-  setLoad: Dispatch<SetStateAction<EditorFileLoad | null>>;
+  setLoad: (load: EditorFileLoad | null) => void;
   setError: (notice: ScreenNotice) => void;
   setSaveError: (notice: ScreenNotice) => void;
   setRevertError: (notice: ScreenNotice) => void;

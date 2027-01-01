@@ -92,6 +92,12 @@ export function useEditorFileSession({
   const savedMtime = useRef(0);
   const savedDiskText = useRef('');
   const savedText = useRef('');
+  /** The loaded text until something changes it: what a file that was never on screen, and so has no model, is saved from. */
+  const untouchedText = useRef<string | null>(null);
+  const setLoaded = useCallback((next: EditorFileLoad | null) => {
+    untouchedText.current = next?.content ?? null;
+    setLoad(next);
+  }, []);
   const loadedRef = useRef(false);
   const savingRef = useRef(false);
   const readOnlyRef = useRef(false);
@@ -177,7 +183,7 @@ export function useEditorFileSession({
       preview,
       documentPreview,
       error,
-      setLoad,
+      setLoad: setLoaded,
       setError,
       setSaveError,
       setRevertError,
@@ -199,8 +205,8 @@ export function useEditorFileSession({
   const saveNow = useCallback(
     async (encoding?: DesktopTextFileEncoding, recreate = false): Promise<boolean> => {
       const editor = editorRef.current;
-      // Without a model the file was never on screen, and its text is still the one that was loaded.
-      const textNow = () => readModel()?.getValue() ?? load?.content;
+      const model = readModel();
+      const text = model?.getValue() ?? untouchedText.current;
       const writer = api?.writeProjectFile;
       // `recreate`: the file is gone from disk and is saved as a new one (missing folders included). A file opened
       // through an access grant has no create call.
@@ -211,9 +217,9 @@ export function useEditorFileSession({
         setSaveError(heldSaveError());
         return false;
       }
-      if (textNow() === undefined || !writer || readOnlyRef.current || (recreate && (!creator || !stat))) return false;
+      if (text === null || !writer || readOnlyRef.current || (recreate && (!creator || !stat))) return false;
       // The edit of a backup beside the text is in no file yet.
-      if (!encoding && !recreate && textNow() === savedText.current) return backupStateRef.current === 'done';
+      if (!encoding && !recreate && text === savedText.current) return backupStateRef.current === 'done';
       let formatFailureNotice: ScreenNotice = '';
       if (editorSettings.formatOnSave) {
         try {
@@ -227,7 +233,7 @@ export function useEditorFileSession({
           return false;
         }
       }
-      const content = textNow() ?? '';
+      const content = model?.getValue() ?? text;
       const expectedContent = creator ? '' : savedDiskText.current;
       savingRef.current = true;
       setSaving(true);
@@ -255,7 +261,7 @@ export function useEditorFileSession({
         if (encoding) {
           setLoad((current) => (current ? { ...current, encoding } : current));
         }
-        const currentContent = textNow() ?? content;
+        const currentContent = readModel()?.getValue() ?? content;
         const changedAfterSave = currentContent !== content;
         markDirty(changedAfterSave);
         setDiffTick((tick) => tick + 1);
@@ -290,7 +296,6 @@ export function useEditorFileSession({
       readModel,
       formatDocument,
       editorSettings.formatOnSave,
-      load,
       markDirty,
       projectPath,
       relPath,
@@ -471,6 +476,7 @@ export function useEditorFileSession({
     (value: string | undefined) => {
       const content = String(value ?? '');
       const changed = content !== savedText.current;
+      untouchedText.current = null;
       skipUnmountBackup.current = false;
       setRevertError('');
       markDirty(changed);

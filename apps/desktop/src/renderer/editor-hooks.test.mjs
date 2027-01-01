@@ -786,6 +786,7 @@ test('a file that was never on screen is saved with the edit of its backup', asy
   const dirty = [];
   let backups = 1;
   let handle;
+  let session;
   window.mixdogDesktop = {
     readProjectFile: async () => ({ content: 'disk\r\n', mtimeMs: 2, binary: false, tooLarge: false }),
     readEditorBackup: async () => ({ content: 'edited\r\n', expectedContent: 'disk\r\n', updatedAt: 1 }),
@@ -798,7 +799,7 @@ test('a file that was never on screen is saved with the edit of its backup', asy
     },
   };
   function Harness() {
-    useEditorFileSession({
+    session = useEditorFileSession({
       editorRef: useRef(null),
       modelRef: useRef(null),
       syncLspRef: useRef(async () => true),
@@ -823,6 +824,10 @@ test('a file that was never on screen is saved with the edit of its backup', asy
     assert.deepEqual([writes, dirty.at(-1), backups], [[['unseen.txt', 'edited\r\n', 'disk\r\n']], false, 0]);
     await act(async () => assert.equal(await handle.save(), true));
     assert.equal(writes.length, 1, 'there is nothing more to save');
+    // Typed since, and its model gone: what was loaded is not what the user last had.
+    await act(async () => session.onEditorChange('typed'));
+    await act(async () => assert.equal(await handle.save(), false));
+    assert.equal(writes.length, 1);
   } finally {
     await act(async () => root.unmount());
     delete window.mixdogDesktop;
