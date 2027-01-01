@@ -123,31 +123,38 @@ async fn acp_antigravity_irreducible_mandatory_content_fails_before_summary_with
         assert!(model.sent.lock().unwrap().is_empty(), "active_turn={active_turn}: irreducible ACP replay must fail before calling summary route");
     }
 
-    // Sub-case B: each mandatory message fits individually, but protected prefix + pending notification + latest user exceed 150k UTF-8 bytes together.
-    let protected_policy = format!("<system-reminder>\n{}\n</system-reminder>", "규".repeat(18_000));
-    let pending_notif = format!(
+    // Sub-case B: each mandatory message fits individually, but protected prefix + latest user exceed 150k UTF-8 bytes together.
+    // Where only an unanswered notification beside them is too much, it is quoted and its whole is in the archive.
+    let notice = format!(
         "<task-notification>\n<task-id>job-mandatory</task-id>\n<status>completed</status>\n<summary>완료</summary>\n<result>\n{}\n</result>\n</task-notification>",
         "알".repeat(18_000)
     );
-    let latest_user = format!("요청: {}", "요".repeat(18_000));
-    assert!(protected_policy.len() < PROMPT_TEXT_LIMIT && pending_notif.len() < PROMPT_TEXT_LIMIT && latest_user.len() < PROMPT_TEXT_LIMIT);
-    let combined_mandatory = vec![
-        system("Session rules."),
-        AgentMessage::user(protected_policy),
-        context_ack_message(),
-        AgentMessage::user("이전 질문"),
-        AgentMessage::assistant("이전 답변", Vec::new()),
-        AgentMessage::user(latest_user),
-        AgentMessage::sourced(Source::TaskNotification, pending_notif),
-    ];
+    for (each, fits) in [(26_000, false), (18_000, true)] {
+        let protected_policy = format!("<system-reminder>\n{}\n</system-reminder>", "규".repeat(each));
+        let latest_user = format!("요청: {}", "요".repeat(each));
+        assert!(protected_policy.len() < PROMPT_TEXT_LIMIT && notice.len() < PROMPT_TEXT_LIMIT && latest_user.len() < PROMPT_TEXT_LIMIT);
+        let combined_mandatory = vec![
+            system("Session rules."),
+            AgentMessage::user(protected_policy.as_str()),
+            context_ack_message(),
+            AgentMessage::user("이전 질문"),
+            AgentMessage::assistant("이전 답변", Vec::new()),
+            AgentMessage::user(latest_user.as_str()),
+            AgentMessage::sourced(Source::TaskNotification, notice.as_str()),
+        ];
 
-    let model = Model::new(0, usual);
-    let compactor = writing(&model, PROVIDER_ID, NEON_WINDOW, false);
-    assert!(
-        compactor.compact(pass_over(&combined_mandatory, true)).await.is_err(),
-        "combined mandatory content exceeding 150KB must refuse rather than silently dropping protected prefix or pending notification"
-    );
-    assert!(model.sent.lock().unwrap().is_empty(), "combined irreducible mandatory content must fail before calling summary route");
+        let model = Model::new(0, usual);
+        let compactor = writing(&model, PROVIDER_ID, NEON_WINDOW, false);
+        let out = compactor.compact(pass_over(&combined_mandatory, true)).await;
+        assert_eq!(out.is_ok(), fits, "never by dropping the protected prefix or the request");
+        let Ok(out) = out else {
+            assert!(model.sent.lock().unwrap().is_empty(), "combined irreducible mandatory content must fail before calling summary route");
+            continue;
+        };
+        let texts = texts(&out.messages);
+        assert!(texts.contains(&protected_policy) && texts.contains(&latest_user) && acp_fresh_replay_bytes(&out.messages) <= PROMPT_TEXT_LIMIT);
+        assert!(texts.iter().any(|text| text.contains("job-mandatory") && text.contains("; whole: line ")));
+    }
 }
 
 #[tokio::test]
@@ -291,14 +298,16 @@ impl Tight {
     }
 }
 
-/// What was written and does not fit beside the latest request marks the room there was; a pass that failed before anything was
-/// written says nothing of it.
+/// What was written and does not fit beside the latest request marks the room there was; one that reached no model says nothing of
+/// it, whether it failed or, of a conversation refused as too long, went on without.
 #[tokio::test]
 async fn a_note_that_does_not_fit_marks_the_room_there_was() {
-    let tight = Tight::new(true).await;
-    *tight.note.lock().unwrap() = "FAILS";
-    assert!(tight.compactor(PROVIDER_ID, false).compact(tight.pass(&tight.full())).await.is_err());
-    assert_eq!(tight.room(), None, "nothing was written");
+    for refused in [true, false] {
+        let tight = Tight::new(refused).await;
+        *tight.note.lock().unwrap() = "FAILS";
+        assert_eq!(tight.compactor(PROVIDER_ID, false).compact(tight.pass(&tight.full())).await.is_ok(), refused);
+        assert_eq!(tight.room(), None, "nothing was written");
+    }
     let short = "SHORT".len();
     let room = Tight::overflown(true).await.room().expect("marked");
     assert!((short..short + 200).contains(&room), "{room}");

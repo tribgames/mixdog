@@ -33,6 +33,7 @@ use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
 use super::messages::request_start;
 use super::messages::split_protected_context_indexed;
+use super::recap::RecapRow;
 use super::sizes::{CompactSizes, INDEX_MAX_TOKENS, estimated, in_window};
 use super::skills::{CurrentSkills, SkillState, is_restored_load};
 use super::triggers::RequestMediaLimit;
@@ -351,9 +352,60 @@ pub struct FreshOptions {
 #[derive(Clone, Debug, Default)]
 pub struct Beside {
     pub kept: Kept,
+    /// What of the recaps stays where the rebuild is larger than [`FreshOptions::restore_ceiling`].
+    pub recaps_most: u64,
     pub verbatim_from: usize,
     pub results: usize,
     pub unseen_from: Option<usize>,
+    /// The turns from `verbatim_from` on, the oldest first, as they would leave.
+    pub turns: Vec<Turn>,
+    /// What the user said in the message that began a request steered since.
+    pub begun_by: Option<RecapRow>,
+    /// Nothing but the request in progress is whole ([`TailOptions::tight`]).
+    pub tight: bool,
+}
+
+/// A turn kept word for word that may have to leave.
+#[derive(Clone, Debug, Default)]
+pub struct Turn {
+    /// What the user said in it.
+    pub said: Vec<RecapRow>,
+    /// [`Beside::verbatim_from`] and [`Kept::apart`] without it.
+    pub verbatim_from: usize,
+    pub apart: usize,
+}
+
+impl Beside {
+    /// Takes about `over` tokens off what is written and kept, in this order: the oldest recaps, the recent tool results, the work
+    /// note, the oldest of the history. `false` where nothing is left to take. In a `replay` the results have given way already, and
+    /// of the last two a little stays.
+    fn give_way(&mut self, over: u64, replay: bool) -> bool {
+        if self.kept.recaps_give_way(over) {
+            return true;
+        }
+        if !replay && self.results > 0 {
+            self.results /= 2;
+            return true;
+        }
+        (!replay && self.unseen_from.take().is_some()) || self.kept.texts_give_way(over, replay)
+    }
+
+    /// What goes after all of [`Self::give_way`]: the quotes of the user's unread words, the newest turns from the oldest on, and the
+    /// whole of what stands beside the request in progress. Every word of the user's that leaves so is held for the next merge. The
+    /// rules in force and the request in progress are not among them.
+    fn turns_give_way(&mut self, over: u64) -> bool {
+        if self.kept.words_give_way(over) {
+            return true;
+        }
+        if !self.turns.is_empty() {
+            let turn = self.turns.remove(0);
+            (self.verbatim_from, self.kept.apart) = (turn.verbatim_from, turn.apart);
+            self.kept.hold_unread(turn.said);
+            return true;
+        }
+        self.kept.hold_unread(self.begun_by.take());
+        !std::mem::replace(&mut self.tight, true)
+    }
 }
 
 /// How the compacted list's trailing tool round closes when its signed thinking no longer binds.
@@ -887,6 +939,7 @@ async fn fresh_layout(
         verbatim_from: opts.beside.as_ref().map_or(0, |beside| beside.verbatim_from),
         results: opts.beside.as_ref().map_or(0, |beside| beside.results),
         unseen_from: opts.beside.as_ref().and_then(|beside| beside.unseen_from),
+        tight: opts.beside.as_ref().is_some_and(|beside| beside.tight),
         previous_dump: previous_dump.as_deref(),
     };
     let tail_reminder = opts.tail_reminder.as_deref();
@@ -1012,6 +1065,30 @@ pub async fn fresh_context_compact_messages(
     fresh_context_compact_messages_restoring(ctx, messages, budget_tokens, opts, None, None, None).await
 }
 
+/// What of a rebuild beside a written summary has to go: what is over its budget or the `max_replay_bytes` of a replay, and of the
+/// recaps what their merge has not brought within their share of a conversation this large. `None` where it may stay as it is.
+fn excess(layout: &Layout, beside: &Beside, budget: u64, max_replay_bytes: Option<usize>, opts: &FreshOptions) -> Option<Excess> {
+    let total = layout.mandatory_cost + layout.summary_cost;
+    let replay = max_replay_bytes.map_or(0, |limit| projected_fresh_replay_bytes(&layout.finalized, opts.tail_reminder.as_deref()).saturating_sub(limit));
+    let over = total.saturating_sub(budget);
+    if over > 0 || replay > 0 {
+        // Room too small for anything to stay in a replay is marked ([`FreshError::HandoffReplayOverflow`]).
+        return Some(Excess::Any { over: over.max((replay as u64).div_ceil(4)), replay: over == 0 });
+    }
+    let unmerged = beside.kept.recap_tokens().saturating_sub(beside.recaps_most);
+    let over = unmerged.min(total.saturating_sub(opts.restore_ceiling?));
+    (over > 0).then_some(Excess::Recaps(over))
+}
+
+enum Excess {
+    /// `replay`: of the bytes of a replay alone.
+    Any {
+        over: u64,
+        replay: bool,
+    },
+    Recaps(u64),
+}
+
 /// The handoff's fresh replay must leave the room its summary needs within the Antigravity CLI byte `limit`.
 fn check_replay_room(layout: &Layout, tail_reminder: Option<&str>, limit: usize, opts: &FreshOptions) -> Result<(), FreshError> {
     let bytes = projected_fresh_replay_bytes(&layout.finalized, tail_reminder);
@@ -1048,6 +1125,9 @@ pub async fn fresh_context_compact_messages_restoring(
     file_restorer: Option<&dyn FileRestorer>,
     min_handoff_room_bytes: Option<usize>,
 ) -> Result<FreshResult, FreshError> {
+    let mut opts = opts.clone();
+    opts.beside.iter_mut().for_each(|beside| beside.kept.quote_words());
+    let opts = &opts;
     let target = effective_budget(budget_tokens, opts.reserve_tokens)?;
     let max_replay_bytes = antigravity_fresh_replay_limit(ctx.tail.meter.replay_owner.as_str());
     let tail_reminder = opts.tail_reminder.as_deref();
@@ -1061,13 +1141,18 @@ pub async fn fresh_context_compact_messages_restoring(
     crate::project::mark_answered_steers(&mut source.live);
     // The caller compares the result with the transcript as it came.
     let before_tokens = before_tokens.min(ctx.tail.meter.compact_messages(messages));
-    let mut skills = SkillState::read(&source.live, resolver, opts.preview, &opts.restore_time).await;
     // Restored files and skills never widen the conversation past this, so the next compaction stays well away.
     let widest = if opts.max_budget_tokens > budget_tokens { effective_budget(opts.max_budget_tokens, opts.reserve_tokens)? } else { target };
     let ceiling = opts.restore_ceiling.unwrap_or(target).min(widest);
-    let mut layout =
-        fresh_layout(ctx, messages, &base, &source, &mut skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes, before_tokens, ceiling).await?;
-    let mut budget = fresh_budget(target, budget_tokens, &layout, opts)?;
+    let laid_out = async |source: &Source_, opts: &FreshOptions| -> Result<(Layout, u64), FreshError> {
+        let mut skills = SkillState::read(&source.live, resolver, opts.preview, &opts.restore_time).await;
+        let layout =
+            fresh_layout(ctx, messages, &base, source, &mut skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes, before_tokens, ceiling)
+                .await?;
+        let budget = fresh_budget(target, budget_tokens, &layout, opts)?;
+        Ok((layout, budget))
+    };
+    let (mut layout, mut budget) = laid_out(&source, opts).await?;
     let replay_overflows = |finalized: &[AgentMessage]| max_replay_bytes.is_some_and(|limit| projected_fresh_replay_bytes(finalized, tail_reminder) > limit);
     let replay_needs_room = |layout: &Layout| {
         max_replay_bytes.is_some_and(|limit| projected_fresh_replay_bytes(&layout.finalized, tail_reminder).saturating_add(layout.extra_room_bytes) > limit)
@@ -1075,16 +1160,76 @@ pub async fn fresh_context_compact_messages_restoring(
     // The latest request is kept verbatim — except its attachments: when they
     // are what does not fit (or the provider already refused the request as
     // too long), they travel by reference instead of failing the turn.
+    let mut referenced = false;
     if (opts.reference_latest_attachments || mandatory_overflows(budget, layout.mandatory_cost, &layout.summary) || replay_needs_room(&layout))
         && let Some(latest) = latest_actual_user_instruction_index(&source.live)
         && ctx.attachments.has_referencable_media(&source.live[latest])
     {
         source.live[latest] = ctx.attachments.reference_media(&source.live[latest]).await;
-        skills = SkillState::read(&source.live, resolver, opts.preview, &opts.restore_time).await;
-        layout =
-            fresh_layout(ctx, messages, &base, &source, &mut skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes, before_tokens, ceiling)
-                .await?;
-        budget = fresh_budget(target, budget_tokens, &layout, opts)?;
+        referenced = true;
+        (layout, budget) = laid_out(&source, opts).await?;
+    }
+    // What was written never ends a conversation by its own size. Each round takes something off it, so they end. A marked room
+    // was measured with nothing taken off.
+    let mut smaller = opts.clone();
+    while let Some(beside) = smaller.beside.as_mut().filter(|_| min_handoff_room_bytes.is_none())
+        && let Some(excess) = excess(&layout, beside, budget, max_replay_bytes, opts)
+    {
+        let gave = match excess {
+            Excess::Any { over, replay } => {
+                let media = latest_actual_user_instruction_index(&source.live).filter(|_| !referenced);
+                let media = media.filter(|latest| ctx.attachments.has_referencable_media(&source.live[*latest]));
+                if beside.give_way(over, replay) {
+                    true
+                } else if let Some(latest) = media {
+                    source.live[latest] = ctx.attachments.reference_media(&source.live[latest]).await;
+                    referenced = true;
+                    true
+                } else {
+                    beside.turns_give_way(over)
+                }
+            }
+            Excess::Recaps(over) => beside.kept.recaps_give_way(over) || beside.kept.words_give_way(over),
+        };
+        if !gave {
+            if matches!(excess, Excess::Any { replay: true, .. }) {
+                // The room marked is what the next pass finds before anything gives way.
+                (layout, budget) = laid_out(&source, opts).await?;
+            }
+            break;
+        }
+        (layout, budget) = laid_out(&source, &smaller).await?;
+    }
+    // What the user said that no merge has read for rules is cut only where nothing else can make the room: a ban may stand in the
+    // middle of it. The size stays the one restored content keeps to, so that the next compaction stays away.
+    let total = layout.mandatory_cost + layout.summary_cost;
+    if !opts.preview && total <= budget && !replay_overflows(&layout.finalized) && smaller.beside.as_ref().is_some_and(|beside| beside.kept.cuts_words()) {
+        let without_results = |opts: &FreshOptions| {
+            let mut without = opts.clone();
+            without.beside.iter_mut().for_each(|beside| beside.results = 0);
+            without
+        };
+        let (bare, _) = laid_out(&source, &without_results(&smaller)).await?;
+        let results = total.saturating_sub(bare.mandatory_cost + bare.summary_cost);
+        let limit = ceiling.max(total);
+        let mut free = limit - total;
+        loop {
+            let mut wide = smaller.clone();
+            let Some(needed) = wide.beside.as_mut().and_then(|beside| beside.kept.words_whole(free, results)) else { break };
+            if needed.without_results {
+                wide = without_results(&wide);
+            }
+            let (wider, its_budget) = laid_out(&source, &wide).await?;
+            let over = (wider.mandatory_cost + wider.summary_cost).saturating_sub(limit);
+            if over == 0 && !replay_overflows(&wider.finalized) {
+                (layout, budget) = (wider, its_budget);
+                break;
+            }
+            if free == 0 {
+                break;
+            }
+            free = free.saturating_sub(over.max(free / 4 + 1));
+        }
     }
     assert_mandatory_fits(ctx, budget, layout.mandatory_cost, &layout.summary, opts.context_window, &layout.tail.latest_user)?;
     if let Some(limit) = max_replay_bytes {
@@ -1092,6 +1237,11 @@ pub async fn fresh_context_compact_messages_restoring(
     }
     let room = budget as i64 - layout.mandatory_cost as i64;
     if layout.summary.is_some() && layout.summary_cost as i64 > room {
+        if opts.beside.is_some() {
+            // All that could go has: the rest of the summary is its header and the rules in force.
+            let cost = layout.mandatory_cost + layout.summary_cost;
+            assert_mandatory_fits(ctx, budget, cost, &layout.summary, opts.context_window, &layout.tail.latest_user)?;
+        }
         return Err(FreshError::Failed(format!(
             "freshContextCompactMessages: complete handoff exceeds the compact budget={room}; refusing to drop older context"
         )));

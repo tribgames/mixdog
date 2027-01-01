@@ -2,9 +2,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mixdog_agent::compact::summary_run::{
-    ForkRequest, ForkSource, RouteCandidate, RouteResolver, RouteStep, SummaryFailure, SummaryResponse, SummaryRoute, SummarySender,
+    ForkRequest, ForkSource, RouteCandidate, RouteResolver, RouteStep, SummaryCall, SummaryFailure, SummaryResponse, SummaryRoute, SummarySender,
 };
 use mixdog_agent::env::Clock;
+use mixdog_ai::providers::antigravity_cli::acp_wire::strip_effort_suffix;
 use mixdog_ai::service::routes::{compaction_cache_warm, lighter_subscription_model, request_cache_lifetime};
 use serde_json::Value;
 
@@ -54,6 +55,25 @@ pub trait SummaryHost: Send + Sync {
     /// Session id for daemon-log attribution; `None` for sessionless callers.
     fn session_id(&self) -> Option<&str> {
         None
+    }
+}
+
+/// The lighter model only saves cost: whatever keeps it from being asked or from answering, a cancellation apart, leaves
+/// the summary to the next route.
+fn to_next_route(failure: SummaryFailure) -> SummaryFailure {
+    match failure {
+        SummaryFailure::Failed(text) => SummaryFailure::NextRoute(text),
+        SummaryFailure::NotSent => SummaryFailure::NextRoute("summary request was refused before it was sent".to_owned()),
+        other => other,
+    }
+}
+
+struct LighterSender(Arc<dyn SummarySender>);
+
+#[async_trait]
+impl SummarySender for LighterSender {
+    async fn send(&self, system: &str, prompt: &str, call: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+        self.0.send(system, prompt, call).await.map_err(to_next_route)
     }
 }
 
@@ -124,6 +144,24 @@ impl SummaryRoutes {
     async fn maintainer(&self, route: MaintainerRoute) -> Result<Option<SummaryRoute>, SummaryFailure> {
         self.route(RouteStep::Maintainer, &route.provider, &route.model, Some(&route), route.account.as_deref()).await.map(Some)
     }
+
+    /// The lighter model of a subscription provider's saved catalog; none on any other provider, without a saved
+    /// catalog, when none is listed, or when the conversation already runs on it, at any effort.
+    async fn lighter(&self) -> Result<Option<SummaryRoute>, SummaryFailure> {
+        // The session step's route is only compared against: it is checked as that step checks it, and no sender is made for it.
+        let session = self.host.session();
+        let model = Self::session_model(&session);
+        self.ensure_ready(RouteStep::Session, &session.provider, model).await?;
+        let catalog = self.host.saved_catalog(&session.provider).await.unwrap_or_default();
+        let base = strip_effort_suffix(model).map_or(model, |(base, _)| base);
+        match lighter_subscription_model(&session.provider, &catalog) {
+            Some(lighter) if lighter != model && lighter != base => {
+                let route = self.route(RouteStep::Lighter, &session.provider, &lighter, None, session.account.as_deref()).await?;
+                Ok(Some(SummaryRoute { sender: Arc::new(LighterSender(route.sender)), ..route }))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 #[async_trait]
@@ -146,22 +184,7 @@ impl RouteResolver for SummaryRoutes {
                 None => Ok(None),
                 Some(route) => self.maintainer(route).await,
             },
-            // The newest lighter model of a subscription provider's saved catalog; none on any
-            // other provider, without a saved catalog, when none is listed, or when the
-            // conversation already runs on it.
-            RouteStep::Lighter => {
-                // The session step's route is only compared against: it is checked as that step checks it, and no sender is made for it.
-                let session = self.host.session();
-                let model = Self::session_model(&session);
-                self.ensure_ready(RouteStep::Session, &session.provider, model).await?;
-                let catalog = self.host.saved_catalog(&session.provider).await.unwrap_or_default();
-                match lighter_subscription_model(&session.provider, &catalog) {
-                    Some(lighter) if lighter != model => {
-                        self.route(RouteStep::Lighter, &session.provider, &lighter, None, session.account.as_deref()).await.map(Some)
-                    }
-                    _ => Ok(None),
-                }
-            }
+            RouteStep::Lighter => self.lighter().await.map_err(to_next_route),
         }
     }
 }

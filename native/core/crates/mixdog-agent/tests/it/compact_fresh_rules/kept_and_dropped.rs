@@ -6,7 +6,7 @@ use super::*;
 async fn a_rebuild_with_a_handoff_keeps_the_rules_then_the_summary_then_the_current_request_with_its_work() {
     fresh!(meter, ctx, &NoAttachments);
     let messages = conversation();
-    let opts = FreshOptions { beside: Some(Beside { kept: noted("first handoff"), verbatim_from: 2, results: 10, unseen_from: None }), ..options("") };
+    let opts = FreshOptions { beside: Some(Beside { kept: noted("first handoff"), verbatim_from: 2, results: 10, ..Beside::default() }), ..options("") };
     let result = fresh_context_compact_messages(&ctx, &messages, 50_000, &opts).await.expect("fits");
     assert!(result.fresh_context);
     let out = &result.messages;
@@ -121,17 +121,16 @@ async fn a_latest_message_too_large_for_the_model_fails_with_the_size_it_needs()
     assert!(text.contains("The latest message and protected session context"), "no attachments to blame: {text}");
 }
 
+/// Its first and last units stay, as many as there is room for.
 #[tokio::test]
-async fn a_handoff_too_large_for_the_budget_fails_instead_of_dropping_older_context() {
-    fresh!(_meter, ctx, &NoAttachments);
-    let huge = "- detail ".repeat(20_000);
-    let Err(error) = fresh_context_compact_messages(&ctx, &conversation(), 20_000, &options(&huge)).await else { panic!("accepted") };
-    assert!(matches!(error, FreshError::Failed(_)));
-    assert!(
-        error.message().contains("complete handoff exceeds the compact budget") && error.message().contains("refusing to drop older context"),
-        "{}",
-        error.message()
-    );
+async fn a_note_too_large_for_the_budget_is_cut_and_the_request_stays() {
+    fresh!(meter, ctx, &NoAttachments);
+    let huge = format!("- the goal\n{}- what is open", "- a detail\n".repeat(20_000));
+    let out = fresh_context_compact_messages(&ctx, &conversation(), 20_000, &options(&huge)).await.expect("compacts").messages;
+    let note = Kept::of(summary_of(&out)).note;
+    assert!(note.starts_with("- the goal\n") && note.ends_with("\n- what is open") && note.contains(" chars omitted]"), "{}", note.len());
+    assert!((15_000..=20_000).contains(&meter.messages(&out)), "{}", meter.messages(&out));
+    assert_eq!(out.last().map(AgentMessage::text).as_deref(), Some("current request"));
 }
 
 #[tokio::test]
@@ -242,7 +241,7 @@ async fn every_earlier_archive_is_reached_from_the_newest_note() {
         messages.push(AgentMessage::assistant("done", Vec::new()));
         // All but the last request leaves.
         let live = messages.iter().filter(|m| !matches!(m.source, Some(Source::CompactSummary | Source::ContextAck))).count();
-        let opts = FreshOptions { beside: Some(Beside { kept: noted("forgets"), verbatim_from: live - 4, results: 4, unseen_from: None }), ..options("") };
+        let opts = FreshOptions { beside: Some(Beside { kept: noted("forgets"), verbatim_from: live - 4, results: 4, ..Beside::default() }), ..options("") };
         let out = fresh_context_compact_messages(&ctx, &messages, 50_000, &opts).await.unwrap().messages;
         messages = stored(&out);
     }

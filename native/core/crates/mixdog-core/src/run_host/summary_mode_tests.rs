@@ -31,7 +31,17 @@ impl SummarySender for NoSend {
     }
 }
 
+struct Fails(fn() -> SummaryFailure);
+
+#[async_trait]
+impl SummarySender for Fails {
+    async fn send(&self, _: &str, _: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+        Err((self.0)())
+    }
+}
+
 struct Host {
+    failure: Option<fn() -> SummaryFailure>,
     session: SessionRoute,
     maintainer: Option<MaintainerRoute>,
     ready: HashSet<String>,
@@ -43,7 +53,7 @@ struct Host {
 
 impl Host {
     fn new(session: SessionRoute) -> Self {
-        Self { session, maintainer: None, ready: HashSet::new(), windows: HashMap::new(), catalog: None, asked: Mutex::default() }
+        Self { failure: None, session, maintainer: None, ready: HashSet::new(), windows: HashMap::new(), catalog: None, asked: Mutex::default() }
     }
 
     fn ready(mut self, providers: &[&str]) -> Self {
@@ -77,7 +87,10 @@ impl SummaryHost for Host {
         1.25
     }
     fn sender(&self, _: &str, _: Option<&str>, _: Option<Value>) -> Arc<dyn SummarySender> {
-        Arc::new(NoSend)
+        match self.failure {
+            Some(failure) => Arc::new(Fails(failure)),
+            None => Arc::new(NoSend),
+        }
     }
     async fn saved_catalog(&self, _: &str) -> Option<Vec<Value>> {
         self.catalog.clone()
@@ -107,6 +120,54 @@ async fn the_session_step_summarizes_on_the_conversations_own_model_and_window()
     assert_eq!((route.provider_name.as_str(), route.model.as_str(), route.context_window, route.fast, route.effort), ("openai", "gpt-a", 200_000, false, None));
     assert_eq!(route.calibration, 1.25);
     assert_eq!(*host.asked.lock().unwrap(), [("openai".to_owned(), false)], "the conversation's own provider is already there: nothing is initialized");
+}
+
+#[tokio::test]
+async fn antigravitys_lighter_step_is_helium_when_listed_and_not_already_in_use() {
+    for provider in ["acp-antigravity", "acp-antigravity-cli"] {
+        let step = async |model: &str, listed: &[&str]| {
+            let mut host = Host::new(session(provider, model, Some(1), None)).ready(&[provider]);
+            host.catalog = Some(listed.iter().map(|id| serde_json::json!({ "id": id })).collect());
+            let (routes, _) = host.routes();
+            resolved(&routes, RouteStep::Lighter).await.map(|route| (route.provider_name, route.model, route.effort))
+        };
+        let listed = ["gemini-4-neon", "gemini-helium"];
+        assert_eq!(step("gemini-4-neon", &listed).await, Some((provider.to_owned(), "gemini-helium".to_owned(), None)));
+        assert_eq!(step("gemini-4-neon", &["gemini-4-neon"]).await, None, "{provider}: not in the account's list");
+        assert_eq!(step("gemini-helium", &listed).await, None, "{provider}: already the conversation's model");
+        assert_eq!(step("gemini-helium-high", &listed).await, None, "{provider}: already running at an effort");
+    }
+}
+
+#[tokio::test]
+async fn whatever_stops_the_lighter_model_but_a_cancellation_leaves_it_to_the_next_route() {
+    for (provider, lighter) in [("anthropic-oauth", "claude-haiku-4-5"), ("openai-oauth", "gpt-5.6-luna"), ("acp-antigravity", "gemini-helium")] {
+        let host = |failure: fn() -> SummaryFailure| {
+            let mut host = Host::new(session(provider, "lead", Some(1), None)).ready(&[provider]);
+            host.catalog = Some(vec![serde_json::json!({ "id": lighter, "family": "haiku" })]);
+            host.failure = Some(failure);
+            host
+        };
+        let sent = async |step: RouteStep, failure: fn() -> SummaryFailure| {
+            let (routes, _) = host(failure).routes();
+            let route = resolved(&routes, step).await.expect("a route");
+            let call = SummaryCall {
+                model: route.model.clone(),
+                max_output_tokens: None,
+                max_output_tokens_at_most: None,
+                fast: false,
+                shape: mixdog_agent::one_shot::CallShape::compaction(),
+            };
+            route.sender.send("s", "p", &call).await.err().expect("fails")
+        };
+        let refused: fn() -> SummaryFailure = || SummaryFailure::Failed("invalid effort".into());
+        assert!(matches!(sent(RouteStep::Lighter, refused).await, SummaryFailure::NextRoute(_)), "{provider}");
+        assert!(matches!(sent(RouteStep::Lighter, || SummaryFailure::NotSent).await, SummaryFailure::NextRoute(_)), "{provider}");
+        assert!(matches!(sent(RouteStep::Lighter, || SummaryFailure::Aborted).await, SummaryFailure::Aborted), "{provider}");
+        assert!(matches!(sent(RouteStep::Session, refused).await, SummaryFailure::Failed(_)), "{provider}: other routes as before");
+        let (routes, _) = Host::new(session(provider, "lead", Some(1), None)).routes();
+        assert!(matches!(routes.resolve(RouteStep::Lighter).await, Err(SummaryFailure::NextRoute(_))), "{provider}: not ready");
+    }
 }
 
 #[tokio::test]

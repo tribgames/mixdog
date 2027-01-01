@@ -482,12 +482,12 @@ async fn rebind_ack_on_widened_budget_is_counted_before_fitting() {
     assert_eq!(sent[sent.len() - 2]["content"][0]["text"], mixdog_protocol::message_class::CONTEXT_ACK, "the open round is ended: {body}");
     assert_pairs(&body);
 
-    // At the exact pre-rebind token count (5 tokens short of the ack), the hard cap must fail the
-    // handoff budget check rather than passing the fit and failing the post-rebind check.
+    // At the exact pre-rebind token count (5 tokens short of the ack), the fit must count the ack and take something off
+    // rather than pass and fail the post-rebind check.
     let pre_rebind_cap = total - 5;
     let capped = FreshOptions { max_budget_tokens: pre_rebind_cap, ..options };
-    let err = fresh_context_compact_messages(&ctx, &messages, pre_rebind_cap, &capped).await.expect_err("5 tokens short of the ack must fail");
-    assert!(err.message().contains("complete handoff exceeds the compact budget"), "{}", err.message());
+    let smaller = fresh_context_compact_messages(&ctx, &messages, pre_rebind_cap, &capped).await.expect("gives way").messages;
+    assert!(meter.messages(&smaller) <= pre_rebind_cap, "{} of {pre_rebind_cap}", meter.messages(&smaller));
 }
 
 #[tokio::test]

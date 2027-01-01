@@ -748,12 +748,13 @@ fn compare_gpt_version(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// `lighterSubscriptionModel`: the newest lighter-family model the saved
-/// catalog of a subscription provider lists. API-key providers bill per token
-/// and get no lighter step.
+/// catalog of a subscription provider lists, Gemini Helium on Antigravity.
+/// API-key providers bill per token and get no lighter step.
 pub fn lighter_subscription_model(provider: &str, catalog: &[Value]) -> Option<String> {
     let (matches, compare): LighterModelRules = match provider {
         "anthropic-oauth" => (|row, _| row.get("family").and_then(Value::as_str) == Some("haiku"), compare_anthropic_version),
         "openai-oauth" => (|_, id| id.contains("-luna") && gpt_version(id).is_some(), compare_gpt_version),
+        "acp-antigravity" | "acp-antigravity-cli" => (|_, id| id == "gemini-helium", |_, _| std::cmp::Ordering::Equal),
         _ => return None,
     };
     let mut best: Option<String> = None;

@@ -539,8 +539,11 @@ impl Run {
         let over =
             !session.unanchored && !(policy.single_shot && session.single_shot_consumed) && self.ordinary_pressure_over_trigger(pressure, trigger, &session);
         let guard_stopped = self.compaction_guard.is_stopped();
-        let mut should =
-            !skip_proactive && !guard_stopped && (reactive || media_pressure || (over && !self.runs_on_past_trigger(compactor.as_ref(), &policy, pressure)));
+        let waits = !reactive && self.waits_for_a_model(compactor.as_ref(), &policy, pressure);
+        let mut should = !skip_proactive
+            && !guard_stopped
+            && !waits
+            && (reactive || media_pressure || (over && !self.runs_on_past_trigger(compactor.as_ref(), &policy, pressure)));
         let budget = if should { policy.target_budget() } else { policy.boundary_tokens };
         let trigger_kind = if reactive { CompactTrigger::Reactive } else { CompactTrigger::Auto };
         // A proactive pass never replaces the transcript with an equal-sized
@@ -573,7 +576,7 @@ impl Run {
             return Ok(self.uncompacted(compactor.as_ref(), !skip_proactive && media_pressure));
         }
         if !should {
-            return Ok(BeforeSend::Ready);
+            return Ok(self.uncompacted(compactor.as_ref(), waits && !skip_proactive && media_pressure));
         }
         // A summary request leaves as any other: behind the rows it carries.
         self.until_saved().await?;
@@ -658,6 +661,9 @@ impl Run {
         let trigger = policy.trigger_tokens.max(1);
         if (pressure as f64 / trigger as f64) * 100.0 < COLD_COMPACT_MIN_CONTEXT_PERCENT {
             return Ok(Resolution::Irreducible);
+        }
+        if self.waits_for_a_model(compactor.as_ref(), &policy, pressure) {
+            return Ok(Resolution::Failed);
         }
         let budget = policy.target_budget();
         let tail_reminder = self.pending_tail_reminder();
@@ -751,6 +757,10 @@ impl Run {
                 Some(Ok(output)) if !output.skipped => outcome = Some(Some(Ok(output))),
                 // A swap that fails or reduces nothing leaves the pass to write its own summary.
                 Some(Ok(_)) => mixdog_rt::turn_trace!("[compact] prep session={} event=discarded reason=no_reduction", self.config.thread_id.as_str()),
+                // A pass of its own would reach no model either.
+                Some(Err(error)) if !matches!(error, CompactError::Aborted) && compactor.summary_prep().is_some_and(|prep| prep.unreached()) => {
+                    outcome = Some(Some(Err(error)));
+                }
                 Some(Err(CompactError::Failed(reason) | CompactError::Overflow(reason) | CompactError::RouteFailed(reason, _))) => {
                     mixdog_rt::turn_trace!("[compact] prep session={} event=discarded reason={}", self.config.thread_id.as_str(), reason);
                 }
@@ -778,6 +788,13 @@ impl Run {
                 };
                 let failed = make_pass(pre_pass, request_tools, PassStage::Failed { message: message.clone(), duration_ms: duration(&*self.env.clock) });
                 let compact = event(CompactStatus::Failed, before, pressure, duration(&*self.env.clock), 0, None);
+                // The conversation fits: it goes on as it is, and is compacted at the next occasion.
+                if let Some(prep) = compactor.summary_prep().filter(|prep| !reactive && prep.unreached()) {
+                    let limit = policy.boundary_tokens.saturating_sub(policy.configured_reserve_tokens);
+                    prep.wait(&self.swap_point(policy, compactor.as_ref()), pressure, limit);
+                    self.report_failed_pass(failed, compact, false);
+                    return Ok(Ran::QuietFailure);
+                }
                 self.report_failed_pass(failed, compact, counts_against_guard);
                 // Agent mode retries a failed compaction quietly once per
                 // turn: the context is still under the model's boundary and
@@ -955,10 +972,8 @@ impl Run {
     /// as a stopped one ends); either way what waits is billed.
     fn precompute_on(&mut self, prep: &crate::compact::prep::SummaryPrep) -> bool {
         let (on, resting) = self.config.compact.as_ref().map_or((false, false), |settings| (settings.precompute, settings.idle_precompute));
-        if !on && resting {
-            prep.cancel_for_trigger(self.config.thread_id.as_str(), "precompute_off");
-        } else if !on {
-            prep.cancel(self.config.thread_id.as_str(), "precompute_off");
+        if !on {
+            prep.switched_off(self.config.thread_id.as_str(), resting);
         }
         self.bill_prepared(prep);
         on
@@ -981,6 +996,11 @@ impl Run {
             return false;
         }
         prep.runs_on(&self.swap_point(policy, compactor), pressure)
+    }
+
+    /// Whether the last compaction reached no model, and the next has still to wait.
+    fn waits_for_a_model(&self, compactor: &dyn Compactor, policy: &CompactPolicy, pressure: u64) -> bool {
+        compactor.summary_prep().is_some_and(|prep| prep.waits(&self.swap_point(policy, compactor), pressure))
     }
 
     fn swap_point<'a>(&'a self, policy: &CompactPolicy, by: &'a dyn Compactor) -> crate::compact::prep::SwapPoint<'a> {

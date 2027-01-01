@@ -36,6 +36,7 @@ use super::fresh::FreshError;
 use super::fresh::FreshOptions;
 use super::fresh::FreshResult;
 use super::fresh::Source_;
+use super::fresh::Turn;
 use super::fresh::antigravity_fresh_replay_limit;
 use super::fresh::effective_budget;
 use super::fresh::fresh_context_compact_messages_restoring;
@@ -52,11 +53,13 @@ use super::history::expected_tokens;
 use super::history::held_tokens;
 use super::kept::Kept;
 use super::lanes::Lanes;
-use super::messages::latest_actual_user_instruction_index;
 use super::prep::Part;
 use super::prep::Preparation;
 use super::prep::PreparedSummary;
+use super::recap::RecapRow;
 use super::recap::RecapStore;
+use super::running::RuleEntry;
+use super::running::RunningSummary;
 use super::sizes::CompactSizes;
 use super::sizes::RESULTS_AFTER_ANSWER;
 use super::sizes::RESULTS_IN_TURN;
@@ -74,6 +77,7 @@ use super::summary_run::RouteResolver;
 use super::summary_run::RouteStep;
 use super::summary_run::SummaryMode;
 use super::summary_run::Writer;
+use super::summary_run::answered;
 use super::summary_run::elapsed_ms;
 use super::summary_run::plan;
 use super::triggers::ToolMediaMeter;
@@ -140,6 +144,9 @@ pub struct Work<'a> {
     /// Written ahead: the note by a fork of the session's warm cached request or not at all, and of the history what fails is
     /// left to be written.
     pub forked_only: bool,
+    /// The conversation goes on as it is where no model is reached ([`super::history::Recipe::may_wait`]): then nothing stands in
+    /// for what was to be written.
+    pub may_wait: bool,
     /// Each billed request is entered here as it is answered.
     pub spent: Option<&'a SummarySpendLog>,
 }
@@ -269,6 +276,9 @@ struct Read {
     verbatim_from: usize,
     unseen_from: Option<usize>,
     results: usize,
+    /// [`Beside::turns`] and [`Beside::begun_by`].
+    turns: Vec<Turn>,
+    begun_by: Option<RecapRow>,
 }
 
 /// A history written ahead, as a pass reads the conversation with it.
@@ -302,7 +312,10 @@ impl Ahead<'_> {
 impl Read {
     fn beside(&self, kept: Kept) -> Beside {
         let kept = Kept { apart: self.apart, ..kept };
-        Beside { kept, verbatim_from: self.verbatim_from, results: self.results, unseen_from: self.unseen_from }
+        let recaps_most = self.shares.recaps_most(estimate_tokens(&kept.running.history));
+        let (turns, begun_by) = (self.turns.clone(), self.begun_by.clone());
+        let (verbatim_from, results, unseen_from) = (self.verbatim_from, self.results, self.unseen_from);
+        Beside { kept, recaps_most, verbatim_from, results, unseen_from, turns, begun_by, tight: false }
     }
 
     /// All of it to be written.
@@ -318,6 +331,7 @@ impl Read {
             history: true,
             note: true,
             forked_only: false,
+            may_wait: false,
             spent,
         }
     }
@@ -481,11 +495,12 @@ impl FreshCompactor {
     async fn read(
         &self,
         ctx: &FreshContext<'_>,
-        messages: &[AgentMessage],
-        in_turn: bool,
+        request: &CompactRequest<'_>,
         ahead: Option<Ahead<'_>>,
         note_from: Option<usize>,
+        time: &RestoreTime,
     ) -> Result<Read, CompactError> {
+        let messages = request.messages;
         let base = sanitized(messages);
         let mut source = split_fresh_source(ctx, &base).await;
         crate::project::mark_answered_steers(&mut source.live);
@@ -499,7 +514,7 @@ impl FreshCompactor {
             }
             None => Kept::default(),
         };
-        let shares = self.shares(ctx, &source);
+        let shares = self.shares(ctx, request, &previous.running.rules, source.live.len(), time).await;
         let newest = |most: usize| verbatim_from(&ctx.tail, &live, shares.verbatim, most);
         let mut from = newest(VERBATIM_TURNS);
         let ids = match &self.parts.ids {
@@ -522,26 +537,68 @@ impl FreshCompactor {
         let material = read(from).0;
         let covers = material.whole(&before);
         let material = material.after(&covered);
-        let apart = standing.iter().filter(|at| **at < from && is_row(&live[**at])).count();
+        let apart = |from: usize| standing.iter().filter(|at| **at < from && is_row(&live[**at])).count();
+        let (turns, begun_by) = self.turns(ctx, &live, from, &standing, &ids, &apart);
+        let apart = apart(from);
         let newest_step = live.iter().rposition(|m| m.role() == Role::Assistant).filter(|at| !live[*at].tool_calls().is_empty());
         let unseen_from = note_from.map(|at| live_from(&source.live, messages, at)).or(newest_step);
-        let in_turn = in_turn || live.last().is_some_and(|m| m.role() == Role::Tool);
+        let in_turn = request.active_turn || live.last().is_some_and(|m| m.role() == Role::Tool);
         let results = if in_turn { RESULTS_IN_TURN } else { RESULTS_AFTER_ANSWER };
-        Ok(Read { source, previous, shares, material, covers, apart, verbatim_from: from, unseen_from, results })
+        Ok(Read { source, previous, shares, material, covers, apart, verbatim_from: from, unseen_from, results, turns, begun_by })
     }
 
-    /// The parts' shares beside what every rebuild holds: the protected context and the request in progress.
-    fn shares(&self, ctx: &FreshContext<'_>, source: &Source_) -> Shares {
-        let latest = latest_actual_user_instruction_index(&source.live);
-        let held: Vec<AgentMessage> = source.protected_prefix.iter().chain(latest.map(|at| &source.live[at])).cloned().collect();
-        let mandatory = ctx.tail.meter.compact_messages(&held);
+    /// The turns from `from` on as they would leave one after the other, and what the message that began a steered request says.
+    fn turns(
+        &self,
+        ctx: &FreshContext<'_>,
+        live: &[AgentMessage],
+        from: usize,
+        standing: &[usize],
+        ids: &HashMap<String, String>,
+        apart: &dyn Fn(usize) -> usize,
+    ) -> (Vec<Turn>, Option<RecapRow>) {
+        let (all, places) = material(live, live.len(), &[], 0, ids, ctx.tail.redactor);
+        let rows = places.rows.into_iter().zip(all.rows);
+        let (said, answers): (Vec<_>, Vec<_>) = (rows.filter(|(_, row)| row.user).collect(), places.answers.into_iter().zip(all.answers).collect());
+        let ends: Vec<usize> = said.iter().map(|(at, _)| *at).filter(|at| *at > from).chain((from < live.len()).then_some(live.len())).collect();
+        let begun_by = match standing {
+            [begun_by, _] => said.iter().find(|(at, _)| at == begun_by).map(|(_, row)| row.clone()),
+            _ => None,
+        };
+        let mut leaving: Vec<(usize, RecapRow)> = said.into_iter().filter(|(at, _)| !standing.contains(at)).collect();
+        leaving.extend(answers.into_iter().map(|(at, (_, row))| (at, row)));
+        leaving.retain(|(at, _)| *at >= from);
+        leaving.sort_by_key(|(at, _)| *at);
+        let turns = ends.into_iter().map(|end| {
+            let rest = leaving.split_off(leaving.partition_point(|(at, _)| *at < end));
+            let said = std::mem::replace(&mut leaving, rest).into_iter().map(|(_, row)| row).collect();
+            Turn { said, verbatim_from: end, apart: apart(end) }
+        });
+        (turns.collect(), begun_by)
+    }
+
+    /// The parts' shares beside what every rebuild holds, as one of `live` messages with nothing else in it measures it: the protected
+    /// context, the rules in force, the request in progress with what goes with it, and what nothing has read yet.
+    async fn shares(&self, ctx: &FreshContext<'_>, request: &CompactRequest<'_>, rules: &[RuleEntry], live: usize, time: &RestoreTime) -> Shares {
+        let meter = ctx.tail.meter;
+        let running = RunningSummary { rules: rules.to_vec(), history: String::new() };
+        let alone = Beside { kept: Kept { running, ..Kept::default() }, verbatim_from: live, ..Beside::default() };
+        let held = self.preview(&self.parts.context(meter, true), request, Some(alone), None, time).await;
+        let held = held.map(|held| held.messages).ok();
+        let mandatory = held.as_ref().map_or(u64::MAX, |held| meter.compact_messages(held));
         let widest = effective_budget(self.config.max_budget_tokens.max(1), self.config.reserve_tokens).unwrap_or(0);
         let mut room = Shares::room(mandatory, self.config.restore_ceiling.unwrap_or(widest).min(widest), widest);
-        if let Some(limit) = antigravity_fresh_replay_limit(ctx.tail.meter.replay_owner.as_str()) {
+        if let Some(limit) = antigravity_fresh_replay_limit(meter.replay_owner.as_str()) {
+            let taken = held.map_or(limit, |held| projected_fresh_replay_bytes(&held, request.tail_reminder));
             // No text has less than four bytes a token.
-            room = room.min(limit.saturating_sub(projected_fresh_replay_bytes(&held, None)) as u64 / 4);
+            room = room.min(limit.saturating_sub(taken) as u64 / 4);
         }
         Shares::within(room, self.config.token_calibration)
+    }
+
+    /// Whether `messages` can still go out as they are.
+    fn still_fits(&self, meter: &MessageMeter<'_>, messages: &[AgentMessage]) -> bool {
+        effective_budget(self.config.max_budget_tokens.max(1), self.config.reserve_tokens).is_ok_and(|widest| meter.compact_messages(messages) <= widest)
     }
 
     /// A zero-write rebuild beside `beside`, leaving at least `handoff_room` bytes for what is written in a byte-limited
@@ -647,6 +704,9 @@ impl FreshCompactor {
         let meter = self.parts.replay_meter(&request.trigger);
         let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
         let copy = matches!(request.trigger, CompactTrigger::Heir(_));
+        if !copy && let Some(prep) = self.summary_prep() {
+            prep.set_unreached(false);
+        }
         let restore_time = RestoreTime::default();
         let ctx = self.parts.context(&meter, false);
         let mut beside = None;
@@ -655,7 +715,7 @@ impl FreshCompactor {
             let note = prepared.and_then(|prepared| prepared.note.as_ref()).filter(|note| note.anchor <= request.messages.len());
             let ahead = prepared.and_then(|prepared| prepared.history.as_ref());
             let ahead = ahead.map(Ahead::SwappedIn);
-            let read = self.read(&ctx, request.messages, request.active_turn, ahead, note.map(|note| note.anchor)).await?;
+            let read = self.read(&ctx, &request, ahead, note.map(|note| note.anchor), &restore_time).await?;
             let summarize = match note {
                 Some(note) => {
                     self.preview_noted(&ctx, &request, summary.as_ref(), &read, &note.text, &restore_time).await.map_err(failure)?;
@@ -672,9 +732,17 @@ impl FreshCompactor {
                 if !copy && let Some(prep) = &prep {
                     prep.make_way("", "not_waited_for");
                 }
-                let lanes = prep.map(|prep| prep.lanes()).unwrap_or_default();
-                let work = Work { note: note.is_none(), ..read.work(&self.parts, &lanes, request.spent) };
-                let mut handoff = summary.write(work).await?;
+                let lanes = prep.as_ref().map(|prep| prep.lanes()).unwrap_or_default();
+                let may_wait = request.trigger != CompactTrigger::Reactive && self.still_fits(&meter, request.messages);
+                let work = Work { note: note.is_none(), may_wait, ..read.work(&self.parts, &lanes, request.spent) };
+                let handoff = summary.write(work).await;
+                if let Some(prep) = prep.filter(|_| !copy) {
+                    match &handoff {
+                        Ok(_) => prep.written(),
+                        Err(error) => prep.set_unreached(may_wait && !answered(error) && !matches!(error, CompactError::Aborted)),
+                    }
+                }
+                let mut handoff = handoff?;
                 if let Some(note) = note {
                     handoff.kept.note.clone_from(&note.text);
                     handoff.route.clone_from(&note.route);
@@ -724,6 +792,9 @@ impl FreshCompactor {
             && let Some(summary) = self.summary.as_ref()
         {
             summary.clear_acp_handoff_overflow();
+            if let Some(prep) = summary.summary_prep() {
+                prep.written();
+            }
         }
         // What was written ahead was billed as it was written; its time is the summary's all the same.
         let ahead_ms = prepared.map_or(0.0, |prepared| prepared.summary_ms);
@@ -809,8 +880,9 @@ impl Compactor for FreshCompactor {
         let meter = self.parts.replay_meter(&request.trigger);
         let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
         let ctx = self.parts.context(&meter, true);
-        let Ok(read) = self.read(&ctx, request.messages, request.active_turn, None, None).await else { return Err(()) };
-        let (summary_triggered, outcome) = self.plan_preview(request, &meter, &read, &RestoreTime::default()).await;
+        let time = RestoreTime::default();
+        let Ok(read) = self.read(&ctx, request, None, None, &time).await else { return Err(()) };
+        let (summary_triggered, outcome) = self.plan_preview(request, &meter, &read, &time).await;
         match outcome {
             Ok(planned) => {
                 let after = meter.compact_messages(&planned.messages) + if summary_triggered { read.to_write() } else { 0 };
@@ -833,8 +905,9 @@ impl Compactor for FreshCompactor {
     async fn summary_reduces(&self, request: &CompactRequest<'_>) -> bool {
         let meter = self.parts.replay_meter(&request.trigger);
         let ctx = self.parts.context(&meter, true);
-        let Ok(read) = self.read(&ctx, request.messages, request.active_turn, None, None).await else { return false };
-        let planned = self.preview(&ctx, request, Some(read.beside(read.merged())), None, &RestoreTime::default()).await;
+        let time = RestoreTime::default();
+        let Ok(read) = self.read(&ctx, request, None, None, &time).await else { return false };
+        let planned = self.preview(&ctx, request, Some(read.beside(read.merged())), None, &time).await;
         planned.is_ok_and(|planned| meter.compact_messages(&planned.messages) + read.to_write() < meter.compact_messages(request.messages))
     }
 
@@ -889,7 +962,19 @@ impl Compactor for FreshCompactor {
         self.prepare(messages).await;
         let meter = self.parts.meter();
         let ctx = self.parts.context(&meter, false);
-        let read = match self.read(&ctx, messages, false, ahead.map(Ahead::Extended), None).await {
+        // The prefix and the reminder of the request that will compact are not known yet.
+        let request = CompactRequest {
+            messages,
+            budget_tokens: self.config.max_budget_tokens.max(1),
+            trigger: CompactTrigger::Auto,
+            require_reduction: false,
+            reference_latest_attachments: false,
+            active_turn: false,
+            latest_user_prefix: "",
+            tail_reminder: None,
+            spent: None,
+        };
+        let read = match self.read(&ctx, &request, ahead.map(Ahead::Extended), None, &RestoreTime::default()).await {
             Ok(read) => read,
             Err(error) => return Some(Err(error)),
         };
@@ -989,8 +1074,16 @@ impl HandoffSource for PlannedHandoff {
         // The memory's own model is the Maintainer's.
         let recap_steps: Vec<RouteStep> = work.recaps.map(|_| RouteStep::Maintainer).into_iter().chain(steps.iter().copied()).collect();
         let lanes = work.lanes.clone();
-        let recipe =
-            Recipe { writer: &writer, recap_steps: &recap_steps, merge_steps: &steps, store: work.recaps, shares: work.shares, lanes, ahead: work.forked_only };
+        let recipe = Recipe {
+            writer: &writer,
+            recap_steps: &recap_steps,
+            merge_steps: &steps,
+            store: work.recaps,
+            shares: work.shares,
+            lanes,
+            ahead: work.forked_only,
+            may_wait: work.may_wait,
+        };
         let note = async {
             if !work.note {
                 return Ok(None);
@@ -1004,13 +1097,22 @@ impl HandoffSource for PlannedHandoff {
                 prompt: &|room: &Room| isolated_note_request(room, &work.previous.note, records.get_or_init(|| note_records(work.live, work.redactor))),
                 read: &|text: &str| Ok(text.to_owned()),
             };
-            writer.note(&route_plan, &isolated).await.map(Some)
+            match writer.note(&route_plan, &isolated).await {
+                Ok(written) => Ok(Some(written)),
+                // Written ahead, the compaction still can.
+                Err(error) if work.forked_only || matches!(error, CompactError::Aborted) || (work.may_wait && !answered(&error)) => Err(error),
+                Err(error) => {
+                    mixdog_rt::turn_trace!("[compact] note failed, the earlier one stays: {error:?}");
+                    Ok(None)
+                }
+            }
         };
         let history = async { if work.history { recipe.write(work.previous, work.material).await } else { Ok((Kept::default(), false)) } };
         let (note, (mut kept, failed)) = tokio::try_join!(note, history)?;
         writer.finished();
         let (usage, input_excludes_cache) = writer.usage();
-        let (note, route) = note.map_or((String::new(), None), |(note, route)| (note, Some(route)));
+        let earlier = || if work.note { work.previous.note.clone() } else { String::new() };
+        let (note, route) = note.map_or_else(|| (earlier(), None), |(note, route)| (note, Some(route)));
         kept.note = note;
         Ok(Handoff { kept, failed, covers: None, usage, input_excludes_cache, summary_ms: elapsed_ms(started), route })
     }

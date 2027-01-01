@@ -585,6 +585,8 @@ async fn summarize_pass<'a>(
             Ok(output) if !output.skipped => return (Ok(output), true),
             Ok(_) => mixdog_rt::turn_trace!("[compact] prep session={} event=discarded reason=no_reduction", thread.as_str()),
             Err(CompactError::Aborted) => return (Err(CompactError::Aborted), false),
+            // A pass of its own would reach no model either.
+            Err(error) if compactor.summary_prep().is_some_and(|prep| prep.unreached()) => return (Err(error), false),
             Err(CompactError::Failed(reason) | CompactError::Overflow(reason) | CompactError::RouteFailed(reason, _)) => {
                 mixdog_rt::turn_trace!("[compact] prep session={} event=discarded reason={}", thread.as_str(), reason);
             }

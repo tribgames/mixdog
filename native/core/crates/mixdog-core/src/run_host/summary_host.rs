@@ -296,18 +296,19 @@ impl SummaryHost for ProcessSummaryHost {
 
     /// `loadAnthropicCatalogCache()` / `loadSavedCodexCatalog()`: the provider's saved catalog
     /// file of the signed-in identity, no auth or network. Anthropic's within its 24 h age at the schema version that wrote
-    /// it, Codex's stale or not; any other provider has no lighter step.
+    /// it, Codex's and Antigravity's stale or not; any other provider has no lighter step.
     async fn saved_catalog(&self, provider: &str) -> Option<Vec<Value>> {
-        let (version, ttl_ms) = match provider {
-            "anthropic-oauth" => (2, Some(DAY_MS)),
-            "openai-oauth" => (7, None),
+        let (roster, version, ttl_ms) = match provider {
+            "anthropic-oauth" => ("anthropic-oauth", 2, Some(DAY_MS)),
+            "openai-oauth" => ("openai-oauth", 7, None),
+            "acp-antigravity" | "acp-antigravity-cli" => ("acp-antigravity", 1, None),
             _ => return None,
         };
         // The signed-in identity's own roster file; with none known nothing is read.
-        let path = self.deps.data_dir.as_path().join(self.deps.catalog.roster_file(provider)?);
+        let path = self.deps.data_dir.as_path().join(self.deps.catalog.roster_file(roster)?);
         let now = self.deps.clock.now_ms() as f64;
         let bytes = on_lane(self.deps.io.interactive, &CancellationToken::new(), move |lane| read_saved(lane, &path)).await.ok()??;
-        saved_models(&bytes, version, ttl_ms, now, &|record| self.deps.catalog.roster_serves(provider, record))
+        saved_models(&bytes, version, ttl_ms, now, &|record| self.deps.catalog.roster_serves(roster, record))
     }
 }
 
@@ -421,6 +422,24 @@ mod tests {
         let thread = ThreadId::from("sess_a");
         assert_eq!(attributed_session(&thread, true).as_deref(), Some("sess_a:compact"));
         assert_eq!(attributed_session(&thread, false), None);
+    }
+
+    #[tokio::test]
+    async fn antigravitys_saved_list_is_read_for_the_lighter_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = crate::run_host::compaction_world::tests::services(dir.path(), json!({}), Arc::default()).await;
+        let catalog = services.summaries.deps.catalog.clone();
+        catalog.sign_in_roster("acp-antigravity", "k");
+        let write = |file: String, record: Value| crate::run_host::fixture_fs::write(&dir.path().join(file), serde_json::to_vec(&record).unwrap());
+        let models = json!([{ "id": "gemini-helium" }]);
+        write(
+            catalog.roster_file("acp-antigravity").unwrap(),
+            json!({ "version": 1, "fetchedAt": 1, "account": "k", "provenance": "fetched", "models": models }),
+        );
+        let host = services.summaries.host(&ThreadId::from("sess_a"), &Header::new());
+        for provider in ["acp-antigravity", "acp-antigravity-cli"] {
+            assert_eq!(host.saved_catalog(provider).await.map(Value::Array), Some(models.clone()), "{provider}");
+        }
     }
 
     #[tokio::test]

@@ -1389,6 +1389,19 @@ mod tests {
         assert!(!Arc::ptr_eq(&store.summary_prep(&thread()), &prep), "the closed thread's summary is let go");
     }
 
+    /// A compaction that waits since no model was reached does not where the transcript or the route changed since.
+    #[test]
+    fn a_rewind_and_a_changed_route_end_the_wait_for_a_model() {
+        let store = SideQuestionStore::new();
+        let (prep, id, by) = (store.summary_prep(&thread()), thread(), Writes(Default::default()));
+        for end in [SideEnd::Transcript, SideEnd::Route] {
+            prep.wait(&at_rest(&id, &by), 100_000, 200_000);
+            assert!(prep.waits(&at_rest(&id, &by), 100_000));
+            store.end(&id, end);
+            assert!(!prep.waits(&at_rest(&id, &by), 100_000), "{end:?}");
+        }
+    }
+
     /// A bot's resting chat keeps the summary written ahead across its unload, its spend recorded at the close, until the
     /// bots' switch goes off; a chat closed or deleted for good keeps none.
     #[tokio::test]

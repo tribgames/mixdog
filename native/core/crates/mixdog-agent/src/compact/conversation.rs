@@ -159,7 +159,7 @@ fn split_points(units: &[u16], head_units: usize, tail_units: usize) -> (usize, 
 }
 
 /// What the omission markers whole inside `dropped` stood for, less their own length.
-fn omitted_before(dropped: &str) -> usize {
+pub(super) fn omitted_before(dropped: &str) -> usize {
     const OPEN: &str = "\n… [";
     const OMITTED: &str = " chars omitted";
     const CLOSE: &str = "]\n";

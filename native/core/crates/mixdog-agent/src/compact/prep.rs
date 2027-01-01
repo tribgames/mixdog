@@ -252,6 +252,16 @@ struct State {
     last_prompt: Option<u64>,
     /// Told as each job that was let go in flight has ended and billed.
     ending: Vec<tokio::sync::watch::Receiver<bool>>,
+    /// The last compaction reached no model.
+    unreached: bool,
+    waiting: Option<Waiting>,
+}
+
+/// A compaction that reached no model waits for the next occasion: another route of the session, or so much more in it.
+struct Waiting {
+    provider: String,
+    model: String,
+    until: u64,
 }
 
 /// Where a closed session's summary spend goes: the usage ledger, as its runs' summary spend does.
@@ -681,6 +691,34 @@ impl SummaryPrep {
         (taken.history.is_some() || taken.note.is_some()).then_some(taken)
     }
 
+    /// A compaction of the session begins, or ended because it reached no model.
+    pub fn set_unreached(&self, unreached: bool) {
+        self.state().unreached = unreached;
+    }
+
+    /// What a compaction needs is written, or it needed nothing written: none waits any more.
+    pub fn written(&self) {
+        self.state().waiting = None;
+    }
+
+    /// Whether the last compaction failed because no model was reached.
+    pub fn unreached(&self) -> bool {
+        self.state().unreached
+    }
+
+    /// The next compaction nobody asked for waits until the conversation, of `pressure` tokens now, has grown by half the room left
+    /// to `limit`, at least by a request and at most by what one grows by while a summary is written. At the limit none waits.
+    pub fn wait(&self, point: &SwapPoint<'_>, pressure: u64, limit: u64) {
+        let more = (limit.saturating_sub(pressure) / 2).clamp(DEFAULT_LEAD_GROWTH_TOKENS, PREP_WRITING_TOKENS);
+        let (provider, model) = (point.provider.to_owned(), point.model.to_owned());
+        self.state().waiting = Some(Waiting { provider, model, until: pressure.saturating_add(more).min(limit) });
+    }
+
+    pub fn waits(&self, point: &SwapPoint<'_>, pressure: u64) -> bool {
+        let of = |waiting: &Waiting| waiting.provider == point.provider && waiting.model == point.model && pressure < waiting.until;
+        self.state().waiting.as_ref().is_some_and(of)
+    }
+
     /// The lanes of the session's compactions, which its preparations take too.
     pub fn lanes(&self) -> Lanes {
         self.lanes.clone()
@@ -735,15 +773,17 @@ impl SummaryPrep {
     }
 
     /// The session closed, its transcript was rewritten (undo, rewind, compaction) or its route moved: whatever is in
-    /// flight is stopped and whatever is held let go.
+    /// flight is stopped and whatever is held let go, and no compaction waits for what the one before it did not reach.
     pub fn cancel(&self, session: &str, reason: &str) {
-        self.state().discard_where(session, reason, |_| true);
+        let mut state = self.state();
+        state.discard_where(session, reason, |_| true);
+        state.waiting = None;
     }
 
     /// Writing ahead of the trigger is switched off: whatever is held or being written is let go, except what stands for the
-    /// session's rest, which has a switch of its own.
-    pub fn cancel_for_trigger(&self, session: &str, reason: &str) {
-        self.state().discard_where(session, reason, |job| !job.resting);
+    /// session's rest where that is still `resting`, which has a switch of its own.
+    pub fn switched_off(&self, session: &str, resting: bool) {
+        self.state().discard_where(session, "precompute_off", |job| !(resting && job.resting));
     }
 
     /// Something that was let go is still ending, its spend not billed yet.

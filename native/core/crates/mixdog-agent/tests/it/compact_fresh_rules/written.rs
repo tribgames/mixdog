@@ -3,7 +3,7 @@
 
 use super::*;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
@@ -14,7 +14,7 @@ use mixdog_agent::compact::recap::{Recap, RecapRow, RecapStore};
 use mixdog_agent::env::SummarySpendLog;
 
 /// `count` turns of about `tokens` tokens each, every message with its number.
-fn talk(from: usize, count: usize, tokens: usize) -> Vec<AgentMessage> {
+pub(super) fn talk(from: usize, count: usize, tokens: usize) -> Vec<AgentMessage> {
     (from..from + count)
         .flat_map(|n| {
             let mut ask = AgentMessage::user(format!("ask{n} {}", "please look at this ".repeat(tokens / 8)));
@@ -30,7 +30,7 @@ fn position(all: &[String], part: &str) -> usize {
 }
 
 /// A plan for a window of 200,000 tokens that writes whatever leaves.
-fn planned(fork: Arc<dyn summary_run::ForkSource>, resolver: Arc<dyn summary_run::RouteResolver>, mode: summary_run::SummaryMode) -> PlannedHandoff {
+pub(super) fn planned(fork: Arc<dyn summary_run::ForkSource>, resolver: Arc<dyn summary_run::RouteResolver>, mode: summary_run::SummaryMode) -> PlannedHandoff {
     let config = SummaryConfig { mode, context_window: 200_000, token_calibration: 1.0, conversation_threshold_tokens: Some(1), timeout_ms: None };
     PlannedHandoff { fork, resolver, config }
 }
@@ -100,20 +100,32 @@ async fn a_stop_ends_the_writing_and_keeps_what_it_spent() {
     assert_eq!(spent.take().len(), sent - 4, "every answered request, and none of the four that were out");
 }
 
-/// A stretch no route could recap stands in word for word, and so does one whose request was refused; the pass goes on.
+/// A stretch no route could recap, or told no shorter than it is, is asked for once more and then stands in as quotes, never as
+/// all of its text; the pass goes on.
 #[tokio::test]
-async fn a_recap_that_cannot_be_made_leaves_its_messages_word_for_word() {
-    let model = Model::new(0, |piece, prompt| match piece {
-        Piece::Recap if prompt.contains("ask2 ") => Ok("I would rather not".to_owned()),
-        _ => usual(piece, prompt),
-    });
-    let compactor = writing(&model, "openai", 200_000, false);
-    let messages = talk(0, 12, 1_600);
-    let out = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
-    let kept = Kept::of(summary_of(&out));
-    assert!(kept.recaps[0].recap.text.starts_with("recap of "));
-    let words = kept.recaps.iter().find(|held| held.recap.text.contains("ask2 ")).expect("told");
-    assert_eq!(words.recap.text, format!("USER: {}\n\nASSISTANT: {}", messages[4].text().trim(), messages[5].text().trim()));
+async fn a_recap_that_cannot_be_made_leaves_the_ends_of_its_messages() {
+    use mixdog_js::token_estimate::estimate_tokens;
+    for bad in ["I would rather not".to_owned(), format!("key|fact\n{}", "the same again ".repeat(900))] {
+        let model = Model::new(0, move |piece, prompt| match piece {
+            Piece::Recap if own_first(prompt) == "ask2" => Ok(bad.clone()),
+            _ => usual(piece, prompt),
+        });
+        let compactor = writing(&model, "openai", 200_000, false);
+        let messages = talk(0, 12, 1_600);
+        let out = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
+        let kept = Kept::of(summary_of(&out));
+        assert!(kept.recaps[0].recap.text.starts_with("recap of "));
+        let words = &kept.recaps.iter().find(|held| held.recap.text.contains("ask2 ")).expect("told").recap.text;
+        assert!(words.starts_with("USER: ask2 ") && words.contains("\n\nASSISTANT: answer2 ") && words.matches(" chars omitted]").count() == 2, "{words}");
+        let source = estimate_tokens(&messages[4].text()) + estimate_tokens(&messages[5].text());
+        assert!(estimate_tokens(words) <= source * 6 / 10, "{} of {source}", estimate_tokens(words));
+        assert_eq!(model.asked(Piece::Recap).iter().filter(|prompt| own_first(prompt) == "ask2").count(), 4, "on each route and once more");
+    }
+}
+
+/// A pass once the provider has refused the conversation as too long: it goes on where no model is reached.
+fn overflowed(messages: &[AgentMessage]) -> CompactRequest<'_> {
+    CompactRequest { trigger: CompactTrigger::Reactive, ..request(messages, false) }
 }
 
 /// A merge no route could write, or none whole, leaves the running summary as it was and what the user said unread; the next
@@ -140,7 +152,7 @@ async fn failed_merge(answer: Option<&'static str>) {
     let compactor = writing(&model, "openai", 200_000, false);
     let mut messages = vec![AgentMessage::user("never touch prod"), AgentMessage::assistant("I will not", Vec::new())];
     messages.extend(talk(0, 8, 1_600));
-    let first = compactor.compact(request(&messages, false)).await.expect("goes on without a merge").messages;
+    let first = compactor.compact(overflowed(&messages)).await.expect("goes on without a merge").messages;
     let kept = Kept::of(summary_of(&first));
     assert!(kept.running.rules.is_empty() && kept.render().contains("never touch prod"), "{}", kept.render());
 
@@ -152,6 +164,86 @@ async fn failed_merge(answer: Option<&'static str>) {
     assert_eq!(next.running.rules.iter().map(|rule| (rule.quote.as_str(), rule.scope.as_str())).collect::<Vec<_>>(), [("never touch prod", "servers")]);
     assert!(next.recaps.iter().all(|held| held.unread.is_empty()));
     assert_eq!(next.recaps[..kept.recaps.len()].iter().map(|h| &h.recap).collect::<Vec<_>>(), kept.recaps.iter().map(|h| &h.recap).collect::<Vec<_>>());
+}
+
+/// While the conversation fits, one no model is reached for stays as it is, also where the first recaps were written already: the
+/// compaction fails, whoever asked for it. One the provider refused as too long, or that fits no more, goes on with quotes.
+#[tokio::test]
+async fn a_conversation_that_fits_is_not_compacted_without_a_model() {
+    for answered in [0, 3] {
+        let recaps = Arc::new(AtomicUsize::new(0));
+        let model = Model::new(0, {
+            let recaps = recaps.clone();
+            move |piece, prompt| match piece {
+                Piece::Recap if recaps.fetch_add(1, Ordering::SeqCst) < answered => usual(piece, prompt),
+                _ => Err(SummaryFailure::NextRoute("overloaded".into())),
+            }
+        });
+        let (compactor, prep) = preparing(&model);
+        let (fitting, too_long) = (talk(0, 14, 1_600), talk(0, 140, 1_600));
+        for (messages, trigger, goes_on) in [
+            (&fitting, CompactTrigger::Auto, false),
+            (&fitting, CompactTrigger::AutoClear, false),
+            (&fitting, CompactTrigger::Reactive, true),
+            (&too_long, CompactTrigger::Auto, true),
+        ] {
+            recaps.store(0, Ordering::SeqCst);
+            let sent = model.sent.lock().unwrap().len();
+            let out = compactor.compact(CompactRequest { trigger: trigger.clone(), ..request(messages, false) }).await;
+            assert_eq!((out.is_ok(), prep.unreached()), (goes_on, !goes_on), "{answered} {trigger:?}");
+            match out {
+                Err(error) => {
+                    assert!(matches!(&error, CompactError::RouteFailed(text, _) if text.starts_with("overloaded")), "{error:?}");
+                    assert!(model.sent.lock().unwrap().len() - sent <= 16, "nothing more is asked for");
+                }
+                Ok(out) => assert!(summary_of(&out.messages).text().contains("USER: ask3 "), "{answered} {trigger:?}"),
+            }
+        }
+    }
+}
+
+/// After a compaction that reached no model the next waits for the conversation to grow, never past the limit, or to change or move
+/// to another model; a compaction by rules alone ends the wait too, and writing ahead that is switched off does not.
+#[tokio::test]
+async fn a_compaction_that_reached_no_model_waits_for_the_next_occasion() {
+    let (compactor, prep) = preparing(&Model::new(0, usual));
+    let here = point(&compactor, &[]);
+    for (at, boundary, until) in [(100_000, 200_000, 125_000), (100_000, 120_000, 110_000), (199_000, 200_000, 200_000)] {
+        prep.wait(&here, at, boundary);
+        assert!(prep.waits(&here, at) && prep.waits(&here, until - 1) && !prep.waits(&here, until), "{at} of {boundary}");
+        assert!(!prep.waits(&SwapPoint { model: "another", ..point(&compactor, &[]) }, at));
+    }
+    prep.wait(&here, 200_000, 200_000);
+    assert!(!prep.waits(&here, 200_000), "at the limit every request tries");
+
+    prep.wait(&here, 100_000, 200_000);
+    prep.switched_off("s", false);
+    assert!(prep.waits(&here, 100_000));
+    prep.cancel("s", "prefix_changed");
+    assert!(!prep.waits(&here, 100_000));
+
+    let (mut compactor, prep) = (writing(&Model::new(0, usual), "openai", 200_000, false), Arc::new(SummaryPrep::new()));
+    compactor.summary = Some(Arc::new(NeedsNone(prep.clone())));
+    prep.wait(&here, 100_000, 200_000);
+    let messages: Vec<AgentMessage> = (0..40).flat_map(|n| ran(&format!("c{n}"), &"row ".repeat(3_000))).collect();
+    let out = compactor.compact(CompactRequest { active_turn: true, ..request(&messages, true) }).await.expect("by rules");
+    assert!(out.messages.len() < messages.len() && out.summary_ms.is_none() && !prep.waits(&here, 100_000));
+}
+
+/// A source no pass drops enough for.
+struct NeedsNone(Arc<SummaryPrep>);
+
+#[async_trait]
+impl HandoffSource for NeedsNone {
+    fn triggered(&self, _: u64) -> bool {
+        false
+    }
+    async fn write(&self, _: Work<'_>) -> Result<Handoff, CompactError> {
+        panic!("nothing is to be written")
+    }
+    fn summary_prep(&self) -> Option<Arc<SummaryPrep>> {
+        Some(self.0.clone())
+    }
 }
 
 /// A provider over its limit is asked once; every other request goes to the next route at once. The answer of a route is
@@ -307,7 +399,7 @@ async fn what_no_merge_has_read_stays_word_for_word() {
     ];
     messages.extend(talk(0, 5, 1_600));
     messages.extend((0..10).flat_map(|n| ran(&format!("r{n}"), "ok")));
-    let first = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
+    let first = compactor.compact(overflowed(&messages)).await.expect("compacts").messages;
     assert!(rules(&first) == 0 && summary_of(&first).text().contains("USER: push whenever you like"), "{}", summary_of(&first).text());
     down.store(false, Ordering::SeqCst);
     let mut messages = stored(&first);
@@ -319,7 +411,7 @@ async fn what_no_merge_has_read_stays_word_for_word() {
     let mut messages = stored(&second);
     messages.extend([AgentMessage::user("no more pushing"), AgentMessage::assistant("understood", Vec::new())]);
     messages.extend(talk(10, 6, 1_600));
-    let third = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
+    let third = compactor.compact(overflowed(&messages)).await.expect("compacts").messages;
     assert!(rules(&third) == 1 && texts(&third).iter().any(|text| text.contains("no more pushing")), "{:?}", texts(&third));
     down.store(false, Ordering::SeqCst);
     let mut messages = stored(&third);
@@ -523,7 +615,7 @@ async fn a_very_long_history_is_condensed_step_by_step_up_to_a_refusal() {
 async fn a_history_is_condensed_before_it_grows_or_does_not_grow() {
     for refused in [false, true] {
         let model = Model::new(0, move |piece, prompt| match piece {
-            Piece::Recap => Ok(format!("key|fact\n{}", "was done ".repeat(1_750))),
+            Piece::Recap => Ok(format!("key|fact\n{}", "was done ".repeat(800))),
             Piece::Condense if refused => Ok("I would rather not\nEND".to_owned()),
             _ => usual(piece, prompt),
         });
@@ -845,7 +937,7 @@ fn preparing(model: &Arc<Model>) -> (FreshCompactor, Arc<SummaryPrep>) {
 /// A model whose recaps are as long as they are kept, about 1,850 tokens.
 fn long_recaps(ms: u64) -> Arc<Model> {
     Model::new(ms, |piece, prompt| match piece {
-        Piece::Recap => Ok(format!("key|fact\n{}", "was done ".repeat(1_750))),
+        Piece::Recap => Ok(format!("key|fact\n{}", "was done ".repeat(800))),
         _ => usual(piece, prompt),
     })
 }
@@ -903,7 +995,7 @@ async fn a_compaction_without_room_for_its_recaps_merges_once() {
 }
 
 /// Of a preparation what was made well is kept; a stretch that failed, and the rules no merge read, are written at the
-/// compaction, and stand in word for word only where that fails too.
+/// compaction, and stand in as quotes only where that fails too.
 #[tokio::test]
 async fn what_failed_ahead_is_written_at_the_compaction() {
     for fails_again in [false, true] {
@@ -932,7 +1024,7 @@ async fn what_failed_ahead_is_written_at_the_compaction() {
         let again = &model.asked(Piece::Recap)[before..];
         assert!(!again.is_empty() && again.iter().all(|prompt| prompt.contains("ask2 ")), "only that one: {}", again.len());
         assert_eq!(kept.recaps.len(), held.len());
-        let words = |n: usize| kept.render().contains(messages[2 * n].text().trim());
+        let words = |n: usize| kept.render().lines().any(|line| line.starts_with(&format!("USER: ask{n} ")));
         assert_eq!((words(0), words(2), kept.recaps.iter().all(|held| held.unread.is_empty())), (fails_again, fails_again, !fails_again));
     }
 }

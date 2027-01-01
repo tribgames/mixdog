@@ -217,6 +217,28 @@ async fn a_swapped_in_background_summary_compacts_without_a_notice() {
     assert!(notices.is_empty(), "{notices:?}");
 }
 
+/// A compaction that reaches no model, with what was written ahead or without, leaves the conversation as it is: the turn goes on,
+/// and its next requests pay for no other, but for those at the limit.
+#[tokio::test]
+async fn a_compaction_that_reaches_no_model_is_not_tried_again_on_every_request() {
+    for (swaps, window, tried) in [(false, 10_000, 1), (true, 10_000, 1), (false, 1_400, 3)] {
+        let step = |id: &str| turn(vec![call(id, "echo", json!({})), done(StopReason::ToolUse)]);
+        let mut h = Harness::new(vec![step("c1"), step("c2"), step("c3"), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        let messages = eleven_messages();
+        let compactor = Arc::new(Compactor100 { prep: Some(Arc::default()), unreached: true, ..Default::default() });
+        if swaps {
+            written_at_rest(&compactor, &messages[..10], h.provider.id().as_str());
+        }
+        h.compactor = Some(compactor);
+        let mut cfg = config();
+        cfg.compact = Some(CompactSettings { precompute: true, context_window: Some(window), auto_limit: Some(1_000), ..compact_settings() });
+        finish(h.run(cfg, vec![Echo::tool()], messages)).await;
+        assert_eq!(h.provider.requests().iter().map(|sent| sent.messages.len()).collect::<Vec<_>>(), [11, 13, 15, 17]);
+        assert_eq!(h.compactor.as_ref().unwrap().requests.lock().unwrap().len(), tried, "swaps={swaps} window={window}");
+        assert!(compact_marker(&h).len() == tried && compact_marker(&h).iter().all(|c| c.status == CompactStatus::Failed));
+    }
+}
+
 /// The merge a compaction left is started once the run has stored it, unless writing ahead is off.
 #[tokio::test]
 async fn a_stored_compaction_starts_the_merge_it_left() {

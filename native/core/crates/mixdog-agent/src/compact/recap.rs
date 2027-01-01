@@ -9,7 +9,7 @@ use mixdog_js::token_estimate::estimate_tokens;
 const MIN_TOKENS: u64 = 1200;
 const MAX_TOKENS: u64 = 3000;
 /// How far a stretch may grow to take in one that is under the minimum.
-const JOINED_MAX_TOKENS: u64 = 3900;
+pub(super) const JOINED_MAX_TOKENS: u64 = 3900;
 /// A stretch below this has no shorter note: its rows are their own recap.
 const MIN_SOURCE_TOKENS: u64 = 30;
 /// The source tokens one request holds beside its rules (16,000 for both): a longer message goes out in parts.
@@ -36,7 +36,7 @@ pub struct RecapText {
 }
 
 /// What stands in for the consecutive rows `first` to `last` (item ids).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Recap {
     pub first: String,
     pub last: String,
@@ -227,12 +227,12 @@ pub fn too_short(rows: &[RecapRow]) -> bool {
     tokens(rows) < MIN_SOURCE_TOKENS
 }
 
-/// The recap of `rows` a reply gives: its note, or the rows themselves where the note is no shorter. `None` for a reply that
-/// cannot be read.
+/// The recap of `rows` a reply gives: its note, or the rows themselves where those are short and the note is no shorter.
+/// `None` for a reply that cannot be read, or is no shorter than a whole stretch.
 pub fn told(rows: &[RecapRow], reply: &str) -> Option<RecapText> {
     let source = tokens(rows);
     let read = parse(reply, source)?;
-    Some(if estimate_tokens(&read.text) < source { read } else { verbatim(rows) })
+    if estimate_tokens(&read.text) < source { Some(read) } else { (source < MIN_TOKENS).then(|| verbatim(rows)) }
 }
 
 #[cfg(test)]
@@ -350,5 +350,7 @@ mod tests {
         assert!(too_short(&rows));
         let told = told(&rows, &format!("key|task\n{}", words(50))).unwrap();
         assert_eq!((told.element.as_str(), told.text.as_str()), ("Shall we?", "USER: Shall we?\n\nASSISTANT: Yes."));
+        let stretch = [row(true, words(2_000))];
+        assert_eq!(super::told(&stretch, &format!("key|task\n{}", words(2_000))), None, "a stretch is told shorter or not at all");
     }
 }

@@ -478,7 +478,7 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
         |n: usize| Recap { first: format!("f{n}"), last: format!("l{n}"), element: "k".into(), category: "fact".into(), text: "it was done ".repeat(660) };
     let full = Kept {
         running: RunningSummary { rules: Vec::new(), history: "what was merged ".repeat(1_300) },
-        recaps: (0..10).map(|n| Held { recap: recap(n), unread: Vec::new(), unmade: Vec::new() }).collect(),
+        recaps: (0..10).map(|n| Held { recap: recap(n), ..Held::default() }).collect(),
         note: "found out ".repeat(600),
         apart: 0,
     };

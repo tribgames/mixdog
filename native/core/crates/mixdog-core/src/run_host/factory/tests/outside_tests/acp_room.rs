@@ -302,7 +302,8 @@ async fn setup_acp_armed_idle_overflow_fixture() -> AcpArmedIdleOverflowFixture 
     };
 
     let tight_prompt = format!("{base_latest}{}", "x".repeat(PROMPT_TEXT_LIMIT - 400 - base_header_bytes));
-    let overflowing_summary = format!("{ACP_CONCISE_SUMMARY_599}\n- {}", "y".repeat(2_000));
+    // The least a note is cut to is larger than the room.
+    let overflowing_summary = format!("{ACP_CONCISE_SUMMARY_599}\n- {}", "note ".repeat(400));
     let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
     let (world, provider, id, handle) = setup_world(clock.clone(), vec![acp_text_done("ok"), acp_text_done("ok")], auto_clear).await;
     run_settled_turn(&world, &id, &handle, "op-1", &older_user, 1).await;

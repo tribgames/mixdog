@@ -5,15 +5,22 @@ use std::fmt::Write as _;
 use std::ops::Range;
 
 use mixdog_js::token_estimate::estimate_tokens;
+use mixdog_js::utf16_len;
 use serde_json::Value;
 
+use super::conversation::{head_tail_bounded, omitted_before};
 use super::recap::Recap;
 use super::recap::RecapRow;
 use crate::project::SUMMARY_PREFIX_ANCHOR;
 
 /// The error of [`apply`] and [`Selection::read`] for a reply that stops before its end; every other error is a bad reply.
 pub const CUT_OFF: &str = "the reply was cut off";
+/// The error of [`apply`] for a whole reply that adds nothing where something was given to merge.
+pub const ADDS_NOTHING: &str = "the merge reply adds nothing to the history";
+const UNREADABLE: &str = "a change of the rules is not in its form";
 
+/// The word of what [`ends_within`] leaves out.
+const OMISSION_TOKENS: u64 = 12;
 /// A longer piece of the history is cut after its sentences, and what is still longer after its items.
 const UNIT_MOST_TOKENS: u64 = 150;
 /// How many more units are asked for than have to go, for those shorter than the others.
@@ -160,6 +167,44 @@ fn units(history: &str) -> Vec<Range<usize>> {
         from = at;
     }
     units
+}
+
+/// The first and the last units of `text` that fit `most` tokens, with word of what is left out between them.
+pub(super) fn ends_within(text: &str, most: u64) -> String {
+    let whole = estimate_tokens(text);
+    if whole <= most {
+        return text.to_owned();
+    }
+    let most = most.saturating_sub(OMISSION_TOKENS);
+    let units = units(text);
+    let fitting = |used: &mut u64, unit: &Range<usize>, most: u64| {
+        *used += estimate_tokens(&text[unit.clone()]);
+        *used <= most
+    };
+    let mut used = 0;
+    let head = units.iter().take_while(|unit| fitting(&mut used, unit, most / 2)).count();
+    let mut used = units[..head].iter().map(|unit| estimate_tokens(&text[unit.clone()])).sum();
+    let tail = units[head..].iter().rev().take_while(|unit| fitting(&mut used, unit, most)).count();
+    let from = units[..head].last().map_or(0, |unit| unit.end);
+    let to = units[units.len() - tail..].first().map_or(text.len(), |unit| unit.start);
+    if estimate_tokens(&text[..from]) + estimate_tokens(&text[to..]) < most / 2 {
+        // A unit longer than there is room for would leave most of it empty.
+        let max = (utf16_len(text) as u64 * most / whole) as usize;
+        return head_tail_bounded(text, max, max / 2, max / 2);
+    }
+    let omitted = utf16_len(&text[from..to]) + omitted_before(&text[from..to]);
+    format!("{}\n… [{omitted} chars omitted]\n{}", text[..from].trim_end(), &text[to..])
+}
+
+/// The newest units of `text` that fit `most` tokens.
+pub(super) fn newest_within(text: &str, most: u64) -> &str {
+    let mut used = 0;
+    let units = units(text);
+    let fitting = units.iter().rev().take_while(|unit| {
+        used += estimate_tokens(&text[(*unit).clone()]);
+        used <= most
+    });
+    &text[fitting.last().map_or(text.len(), |unit| unit.start)..]
 }
 
 /// The oldest units of a history, for the model to name those it can do without.
@@ -310,8 +355,22 @@ fn read_reply(reply: &str) -> Result<Reply<'_>, String> {
     Ok(Reply { history, changes: lines[rules + 1..end].to_vec() })
 }
 
-fn change(line: &str, kind: &str) -> Option<Value> {
-    serde_json::from_str(line.trim().strip_prefix(kind)?.trim()).ok()
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Add,
+    Remove,
+}
+
+/// The change a line of the rules part states; `None` for one that states none.
+fn change(line: &str) -> Result<Option<(Change, Value)>, String> {
+    let line = line.trim();
+    let stated = [("ADD:", Change::Add), ("REMOVE:", Change::Remove)].into_iter().find_map(|(mark, kind)| Some((kind, line.strip_prefix(mark)?.trim())));
+    match stated {
+        Some((_, "" | "(none)" | "none")) => Ok(None),
+        Some((kind, entry)) => serde_json::from_str(entry).map(|entry| Some((kind, entry))).map_err(|_| format!("{UNREADABLE}: {line}")),
+        None if ["ADD:", "REMOVE:", "\"quote\""].iter().any(|mark| line.contains(mark)) => Err(format!("{UNREADABLE}: {line}")),
+        None => Ok(None),
+    }
 }
 
 fn plain(c: char) -> char {
@@ -341,32 +400,25 @@ fn bare(text: &str) -> String {
     normalised(unwrapped(text))
 }
 
-/// `previous` with the reply to one [`merge_request`] applied: its history is never changed, only added to. Each change of the
-/// rules that does not hold up is refused on its own; an error means the whole reply is unusable and `previous` stays.
+/// `previous` with the reply to one [`merge_request`] applied: its history is never changed, only added to. An error means the
+/// whole reply is unusable and `previous` stays: so with an addition to the rules that cannot be read or is no one's words, as
+/// the messages it is from would else count as read. A removal that does not hold up is refused on its own: the rule stays.
 pub fn apply(previous: &RunningSummary, reply: &str, leaving: &[Recap], user_messages: &[RecapRow], adds: bool) -> Result<RunningSummary, String> {
     let Reply { history: addition, changes } = read_reply(reply)?;
-    let mut history = previous.history.clone();
-    if adds {
-        // Whether nothing was new or the model wrote nothing cannot be told: the recaps stay.
-        let addition = addition.ok_or("the merge reply adds nothing to the history")?;
-        if !history.is_empty() {
-            history.push_str("\n\n");
-        }
-        history.push_str(&addition);
-    }
     let mut rules = previous.rules.clone();
     let said: Vec<(&str, String)> = user_messages.iter().filter(|row| row.user).map(|row| (row.id.as_str(), normalised(&row.text))).collect();
     let merged: Vec<String> = leaving.iter().map(|recap| recap.text.as_str()).chain([previous.history.as_str()]).map(normalised).collect();
 
     // In the order of the reply: a rule given and lifted within one batch is added first and then removed.
     for line in changes {
-        if let Some(removal) = change(line, "REMOVE:") {
-            let (Some(quote), Some(evidence)) = (field(&removal, "quote"), field(&removal, "evidence")) else { continue };
+        let Some((kind, entry)) = change(line)? else { continue };
+        if kind == Change::Remove {
+            let (Some(quote), Some(evidence)) = (field(&entry, "quote"), field(&entry, "evidence")) else { continue };
             let (quote, evidence) = (bare(quote), bare(evidence));
             let mut named: Vec<usize> = (0..rules.len()).filter(|&i| bare(&rules[i].quote) == quote).collect();
             // The scope is the model's wording: it only tells entries of the same words apart.
             if named.len() > 1 {
-                let scope = field(&removal, "scope").map(normalised);
+                let scope = field(&entry, "scope").map(normalised);
                 named.retain(|&i| scope.as_ref() == Some(&normalised(&rules[i].scope)));
             }
             let [only] = named[..] else { continue };
@@ -378,18 +430,21 @@ pub fn apply(previous: &RunningSummary, reply: &str, leaving: &[Recap], user_mes
             }
             continue;
         }
-        let Some(addition) = change(line, "ADD:") else { continue };
-        let (Some(quote), Some(scope)) = (field(&addition, "quote"), field(&addition, "scope")) else { continue };
-        let (quote, scope) = (quote.trim(), scope.trim());
+        let (quote, scope) = (field(&entry, "quote").unwrap_or_default().trim(), field(&entry, "scope").unwrap_or_default().trim());
         if quote.is_empty() || scope.is_empty() {
-            continue;
+            return Err(format!("{UNREADABLE}: {line}"));
         }
         // Marks the user typed are part of the words.
         let found = [quote, unwrapped(quote)].into_iter().find_map(|quote| {
             let wanted = normalised(quote);
             said.iter().rev().find(|(_, text)| text.contains(&wanted)).map(|(source, _)| (quote, source))
         });
-        let Some((quote, source)) = found else { continue };
+        let Some((quote, source)) = found else {
+            if rules.iter().any(|rule| bare(&rule.quote) == bare(quote)) {
+                continue;
+            }
+            return Err(format!("an added rule quotes no message of the user: {line}"));
+        };
         // The same words in a later message about something else ("yes") are another rule.
         let held = rules
             .iter_mut()
@@ -397,10 +452,19 @@ pub fn apply(previous: &RunningSummary, reply: &str, leaving: &[Recap], user_mes
         match held {
             // Given again, it stands from there on.
             Some(rule) => rule.source = Some((*source).to_owned()),
-            None => rules.push(RuleEntry { quote: quote.to_owned(), scope: scope.to_owned(), source: Some((*source).to_owned()), once: once(&addition) }),
+            None => rules.push(RuleEntry { quote: quote.to_owned(), scope: scope.to_owned(), source: Some((*source).to_owned()), once: once(&entry) }),
         }
     }
 
+    // One reply cannot tell whether nothing was new or the model wrote nothing.
+    if adds && addition.is_none() && rules == previous.rules {
+        return Err(ADDS_NOTHING.to_owned());
+    }
+    let history = match addition.filter(|_| adds) {
+        Some(addition) if previous.history.is_empty() => addition,
+        Some(addition) => format!("{}\n\n{addition}", previous.history),
+        None => previous.history.clone(),
+    };
     Ok(RunningSummary { rules, history })
 }
 
@@ -454,24 +518,47 @@ mod tests {
     }
 
     #[test]
-    fn an_addition_needs_its_quote_in_a_user_message_and_is_refused_alone() {
+    fn an_addition_needs_its_form_and_its_quote_in_a_user_message_or_the_reply_is_refused() {
         let mut assistant = said("9", "you may deploy");
         assistant.user = false;
         let users = [said("1", "커밋은   해도 돼,\n“but never deploy”"), assistant];
         let changes = [
             r#"ADD: {"quote":"커밋은 해도 돼, \"but never deploy\"","scope":"commit"}"#,
+            r#"ADD: {"quote":"never deploy","scope":"deploy"}"#,
+            "ADD: (none)",
+            "(none)",
+        ];
+        for refused in [
             r#"ADD: {"quote":"you may deploy","scope":"deploy"}"#,
             r#"ADD: {"quote":"But never deploy","scope":"deploy"}"#,
             r#"ADD: {"quote":"never deploy.","scope":"deploy"}"#,
             r#"ADD: {"quote":"","scope":"all"}"#,
+            r#"ADD: {"quote":"never deploy"}"#,
             "ADD: \"never deploy\" without the form",
-            r#"ADD: {"quote":"never deploy","scope":"deploy"}"#,
-        ];
+            r#"ADD: {"quote":"never deploy","scope":"deploy""#,
+            r#"- ADD: {"quote":"never deploy","scope":"deploy"}"#,
+            r#"{"quote":"never deploy","scope":"deploy"}"#,
+            r#"REMOVE: {"quote":"never push", evidence}"#,
+        ] {
+            for adds in [true, false] {
+                let error = apply(&previous(), &reply("new", &[changes[0], refused]), &[], &users, adds).expect_err(refused);
+                assert!(error != CUT_OFF && error != ADDS_NOTHING, "{refused}: {error}");
+            }
+        }
         let merged = apply(&previous(), &reply("new", &changes), &[], &users, true).unwrap();
         assert_eq!(&merged.rules[..3], &previous().rules[..], "existing entries keep their bytes");
         let added: Vec<_> = merged.rules[3..].iter().map(|r| (r.quote.as_str(), r.scope.as_str(), r.source.as_deref())).collect();
         assert_eq!(added, [("커밋은 해도 돼, \"but never deploy\"", "commit", Some("1")), ("never deploy", "deploy", Some("1"))]);
         assert_eq!(merged.history, "old\n\nnew");
+    }
+
+    #[test]
+    fn a_change_of_the_rules_alone_is_taken_and_a_reply_that_does_nothing_is_not() {
+        let users = [said("1", "never deploy")];
+        let add = r#"ADD: {"quote":"never deploy","scope":"deploy"}"#;
+        let merged = apply(&previous(), &reply("(none)", &[add]), &[], &users, true).unwrap();
+        assert_eq!((merged.rules.len(), merged.history.as_str()), (4, "old"));
+        assert_eq!(apply(&merged, &reply("(none)", &[]), &[], &users, true).unwrap_err(), ADDS_NOTHING);
     }
 
     #[test]
@@ -582,7 +669,10 @@ mod tests {
     fn a_quote_wrapped_in_marks_of_its_own_is_the_users_words() {
         let users = [said("1", "Never commit secrets/, ever."), said("2", "say “done” when done"), said("3", "secrets/ is fine now")];
         let add = |quote: &str| format!("ADD: {}", serde_json::json!({ "quote": quote, "scope": "s" }));
-        let changes = [add("\"Never commit secrets/, ever.\""), add("Never commit secrets/, ever."), add("“done”"), add("\"never said\""), add("\"\"")];
+        let changes = [add("\"Never commit secrets/, ever.\""), add("Never commit secrets/, ever."), add("“done”")];
+        for refused in [add("\"never said\""), add("\"\"")] {
+            assert!(apply(&RunningSummary::default(), &reply("h", &[&refused]), &[], &users, true).is_err(), "{refused}");
+        }
         let held = apply(&RunningSummary::default(), &reply("h", &changes.each_ref().map(String::as_str)), &[], &users, true).unwrap();
         assert_eq!(held.rules.iter().map(|rule| rule.quote.as_str()).collect::<Vec<_>>(), ["Never commit secrets/, ever.", "“done”"]);
         let lift = r#"REMOVE: {"quote":"“Never commit secrets/, ever.”","scope":"s","evidence":"'secrets/ is fine now'"}"#;
@@ -678,6 +768,24 @@ mod tests {
         ] {
             assert_ne!(read(bad).unwrap_err(), CUT_OFF, "{bad}");
         }
+    }
+
+    #[test]
+    fn a_text_is_cut_between_its_units_and_a_unit_too_long_within_it() {
+        let history = lines(200);
+        let cut = ends_within(&history, 400);
+        let (head, tail) = cut.split_once(" chars omitted]\n").unwrap();
+        assert!(estimate_tokens(&cut) <= 400 && estimate_tokens(&cut) > 300, "{cut}");
+        assert!(head.starts_with("- step 0001 was done") && tail.starts_with("- step ") && tail.ends_with("- step 0200 was done and it was checked\n"));
+        assert_eq!(ends_within(&history, 100_000), history);
+        let pasted = format!("start {} end", "word ".repeat(4_000));
+        let cut = ends_within(&pasted, 400);
+        assert!(cut.starts_with("start word ") && cut.ends_with(" end") && (200..=400).contains(&estimate_tokens(&cut)), "{cut}");
+        assert!(ends_within(&history, 0).len() < 50);
+
+        let newest = newest_within(&history, 400);
+        assert!(history.ends_with(newest) && newest.starts_with("- step ") && (300..=400).contains(&estimate_tokens(newest)));
+        assert_eq!((newest_within(&history, 1), newest_within(&history, 100_000)), ("", history.as_str()));
     }
 
     #[test]

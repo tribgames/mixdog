@@ -89,7 +89,9 @@ mod tests {
         let own: Vec<Lane> = std::iter::from_fn(|| conversations[0].try_enter()).collect();
         assert_eq!(own.len(), CALLS_AT_ONCE - 1, "a compaction takes what its own preparation leaves");
         let fifth = conversations[4].preparing(waited.clone());
-        let (_lane, ()) = tokio::join!(fifth.enter(), async { drop(told.send(true)) });
+        let (_lane, ()) = tokio::join!(fifth.enter(), async {
+            let _ = told.send(true);
+        });
         assert!(conversations[3].preparing(waited).try_enter().is_some());
     }
 }

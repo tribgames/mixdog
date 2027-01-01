@@ -233,6 +233,8 @@ pub(super) struct Compactor100 {
     pub(super) skip: bool,
     /// The pass fails.
     pub(super) fail: bool,
+    /// A pass, and a swap, reaches no model.
+    pub(super) unreached: bool,
     /// What the user types while the pass is running.
     pub(super) typed: Option<(Arc<Steer>, &'static str)>,
     /// The clock this pass moves, and by how much.
@@ -342,7 +344,10 @@ impl Compactor for Compactor100 {
         if let Some((clock, ms)) = &self.takes {
             clock.0.fetch_add(*ms, Ordering::Relaxed);
         }
-        if self.fail {
+        if self.unreached {
+            self.prep.as_ref().expect("a slot").set_unreached(true);
+        }
+        if self.fail || self.unreached {
             return Err(CompactError::Failed("boom".into()));
         }
         let system = request.messages.iter().take_while(|m| self.keeps_system && m.role() == mixdog_core_api::domain::provider::Role::System);
@@ -372,6 +377,9 @@ impl Compactor for Compactor100 {
         if let Some(spend) = &self.swap_spends {
             request.spent.expect("a log").push(spend.clone());
             return Err(CompactError::Failed("boom".into()));
+        }
+        if self.unreached {
+            return self.compact(request).await;
         }
         let note = prepared.note.as_ref().expect("a note");
         let mut messages = vec![AgentMessage::user(note.text.clone())];

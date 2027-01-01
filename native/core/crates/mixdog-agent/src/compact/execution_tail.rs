@@ -85,6 +85,8 @@ pub struct TailOptions<'a> {
     pub results: usize,
     /// The first message the work note has not seen the results of: those from there on are all kept.
     pub unseen_from: Option<usize>,
+    /// What is kept whatever its place is quoted as well, but for the request in progress.
+    pub tight: bool,
     /// The dump the previous summary names, which no message of the transcript does.
     pub previous_dump: Option<&'a str>,
 }
@@ -195,6 +197,7 @@ pub(super) fn verbatim_from(ctx: &TailContext<'_>, messages: &[AgentMessage], ro
     let written = last_written(messages);
     let quoter = Quoter::new("00000000");
     let opens = |at: usize| is_actual_user_instruction(&messages[at]) && messages[at].source != Some(Source::Steering);
+    let asked: HashSet<&str> = messages.iter().flat_map(|m| m.tool_calls()).filter(|call| asks_user(call)).map(|call| call.id.as_str()).collect();
     let (mut turns, mut used, mut from) = (0, 0, messages.len());
     for (at, m) in messages.iter().enumerate().rev() {
         let outside = standing.contains(&at) || is_unread_notification(m, at, written);
@@ -204,6 +207,7 @@ pub(super) fn verbatim_from(ctx: &TailContext<'_>, messages: &[AgentMessage], ro
             Role::Assistant => spoken(m),
             Role::User if is_actual_user_instruction(m) => Some(m.clone()),
             Role::User if is_compact_conversation_row(m) => Some(quoter.notice(m, at)),
+            Role::Tool if m.tool_call_id().is_some_and(|id| asked.contains(id)) => Some(m.clone()),
             _ => None,
         };
         used += text.map_or(0, |text| ctx.meter.message(&text));
@@ -747,13 +751,13 @@ impl TailSource<'_> {
         let written = last_written(messages);
         books.rows.always.extend(standing(messages));
         books.rows.always.extend(pending_task_notification_indexes(messages));
+        let latest = latest_actual_user_instruction_index(messages);
         for (index, message) in messages.iter().enumerate() {
-            if books.rows.always.contains(&index) {
-                continue;
-            }
             if self.loaded_by_newest_step(index) || is_unread_notification(message, index, written) {
                 books.rows.always.insert(index);
-            } else if dump.is_some() && is_compact_conversation_row(message) {
+            }
+            let always = books.rows.always.contains(&index);
+            if dump.is_some() && Some(index) != latest && if always { options.tight } else { is_compact_conversation_row(message) } {
                 let quoted = quoter.notice(message, index);
                 if quoted != *message {
                     shortened = true;

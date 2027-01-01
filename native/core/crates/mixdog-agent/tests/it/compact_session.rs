@@ -254,7 +254,9 @@ async fn swapped(messages: &[AgentMessage], anchor: usize, active_turn: bool) ->
         summary_ms: 1.0,
     };
     let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), Some(1), Arc::default())).expect("a compactor");
-    let output = compactor.compact_prepared(CompactRequest { active_turn, ..request(messages) }, &prepared).await.expect("the held summary is swapped in");
+    // No route writes the history beside it.
+    let request = CompactRequest { active_turn, trigger: CompactTrigger::Reactive, ..request(messages) };
+    let output = compactor.compact_prepared(request, &prepared).await.expect("the held summary is swapped in");
     assert!(!output.skipped);
     assert!(output.messages.iter().all(|m| m.message.thinking_blocks.is_none()), "the unbound thinking is dropped");
     output.messages
