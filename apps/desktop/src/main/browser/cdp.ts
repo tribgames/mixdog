@@ -184,10 +184,9 @@ export function createBrowserGuestCdp(host: BrowserGuestCdpHost): BrowserGuestCd
   }
 
   function releaseObject(guest: WebContents, objectId: string, sessionId?: string): void {
-    void attachment
-      .guestDebugger(guest)
-      .then((cdp) => dispatch(guest, cdp, 'Runtime.releaseObject', { objectId }, sessionId))
-      .catch(() => undefined);
+    // The object went with the debugger it was read through.
+    const cdp = attachment.attachedDebugger(guest);
+    if (cdp) void dispatch(guest, cdp, 'Runtime.releaseObject', { objectId }, sessionId).catch(() => undefined);
   }
 
   return {

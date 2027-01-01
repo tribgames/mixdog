@@ -4,6 +4,7 @@ import * as nodeModule from 'node:module';
 import { constants as osConstants, freemem, hostname, setPriority, totalmem } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setMainOutputDir } from './built-paths';
+import { guardPageTeardown } from './browser/guest-teardown';
 import { loginTakeoverOf } from './browser/login-takeover-snapshot';
 import { installRendererConsoleErrorTail } from './renderer-console-error-tail';
 import { inlineBootScriptHash, withInlineBootScript } from './renderer-csp';
@@ -354,6 +355,9 @@ if (holdsSingleInstanceLock && process.platform === 'win32') {
     console.warn('Mixdog desktop crash handler failed to start:', error);
   }
 }
+guardPageTeardown(app, (key, value) => {
+  if (crashReporterStatus === 'local') crashReporter.addExtraParameter(key, value);
+});
 // A second crashReporter.start() is a silent no-op and children inherit CHROME_CRASHPAD_PIPE_NAME, so after the Crashpad
 // handler dies the watcher drops the dead pipe and later children fall back to Windows' own handler.
 let stopCrashHandlerWatch: (() => void) | null = null;

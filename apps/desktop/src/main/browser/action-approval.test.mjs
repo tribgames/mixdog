@@ -360,6 +360,31 @@ test('approval-inspect.js reads the text a target sends from the editor that bel
   assert.equal(text(`${other}<form><input value="single line"><button>Reply</button></form>`, 'button'), undefined);
   assert.equal(text('<textarea style="display:none">hidden</textarea><button>Post</button>', 'button'), undefined);
 
+  // A long text comes back cut to what a reply carries, with what tells the whole from another.
+  const long = (value, targets = 1) => {
+    const window = open('<textarea></textarea>');
+    const area = window.document.querySelector('textarea');
+    area.value = value;
+    area.focus();
+    return window.eval(approvalInspectExpression(Array.from({ length: targets }, () => ({ useActive: true }))));
+  };
+  const korean = '\uac00'.repeat(102_400);
+  // What a card takes changes of is handed back whole.
+  const whole = long(korean.slice(0, 40_000))[0].sentText;
+  assert.deepEqual([whole.text, whole.omitted], [korean.slice(0, 40_000), undefined]);
+  const reply = long(korean);
+  assert.ok(Buffer.byteLength(JSON.stringify(reply)) < 130 * 1024);
+  const [{ sentText: cut }] = reply;
+  assert.deepEqual([cut.text, cut.omitted], [korean.slice(0, 43_690), 102_400 - 43_690]);
+  assert.notEqual(long(`${korean.slice(1)}!`)[0].sentText.textKey, cut.textKey);
+  assert.equal(long(`${'a'.repeat(131_071)}\u{1F600}`)[0].sentText.text.length, 131_071);
+  const several = long(korean, 3);
+  assert.ok(Buffer.byteLength(JSON.stringify(several)) < 192 * 1024);
+  assert.deepEqual(
+    Array.from(several, ({ sentText }) => sentText.text.length),
+    [43_690, 5_461, 5_461]
+  );
+
   // Beside it: the filled single-line fields of its scope, never the editor's own text, a secret masked.
   const draft =
     '<input aria-label="Search" value="x"><div id="page"><section><input aria-label="To" value="ann"><input aria-label="Cc"><input aria-label="password" value="p">' +

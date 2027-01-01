@@ -5,7 +5,7 @@ import { app, BrowserWindow } from 'electron';
 import { makeTempDirSync, removeTempDir } from '../../../../../scripts/lib/scoped-temp.mjs';
 import { createBrowserGuestCdp } from './cdp';
 import { createBrowserDisplayCapture } from './display-capture';
-import { guestTearingDown } from './guest-teardown';
+import { guardPageTeardown, guestTearingDown } from './guest-teardown';
 import { BrowserGuestStateStore } from './host-state';
 import { createBrowserNativeViews } from './native-view';
 import { captureBrowserPageThumbnail } from './page-identity-capture';
@@ -17,6 +17,8 @@ import { captureViewportImage } from './screenshot-engines';
 const profile = makeTempDirSync('cdp-lifecycle');
 app.setPath('userData', profile);
 app.commandLine.appendSwitch('site-per-process');
+const notes = new Map<string, string>();
+guardPageTeardown(app, (key, value) => notes.set(key, value));
 const server = createServer((req, res) => {
   if (req.url === '/slow') {
     const timer = setTimeout(() => res.end('<p>slow frame</p>'), 250);
@@ -340,6 +342,8 @@ async function run() {
       await cdp.guestDebugger(takeoverGuest);
       await takeoverGuest.loadURL(`http://localhost:${port}/webauthn-takeover`);
       assert.equal(cdp.isWebAuthnSuppressed(takeoverGuest), true);
+      // Chromium drops input to a page that has not put up its first frame; a person cannot press what is not there yet.
+      await takeoverGuest.executeJavaScript('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))');
       // Do NOT call heldRelease(): takeover must succeed with the drive hold still live.
       takeoverGuest.sendInputEvent({ type: 'mouseDown', x: 50, y: 50, button: 'left', clickCount: 1 });
       takeoverGuest.sendInputEvent({ type: 'mouseUp', x: 50, y: 50, button: 'left', clickCount: 1 });
@@ -448,6 +452,72 @@ async function run() {
         assert.deepEqual(outcome, { status: 'fulfilled', value: null }, `${teardown}: thumbnail must be refused`);
       }
       assert.equal(throttlingCalls, 0, `${teardown}: throttling must not change during teardown`);
+    }
+
+    // A command fails as its page goes: its own cleanup (snapshot-ref-calls) attaches no debugger again, and what else
+    // asks for one while the page is still going is refused.
+    for (const teardown of ['close', 'destroy'] as const) {
+      const popup = await openPopup();
+      const guest = popup.webContents;
+      const { result } = await cdp.call<{ result: { objectId: string } }>(guest, 'Runtime.evaluate', {
+        expression: 'document.body',
+      });
+      let attached = 0;
+      const attach = guest.debugger.attach.bind(guest.debugger);
+      guest.debugger.attach = (...args) => {
+        attached++;
+        attach(...args);
+      };
+      let again: Promise<PromiseSettledResult<unknown>> | undefined;
+      const command = cdp
+        .call(guest, 'Runtime.callFunctionOn', {
+          objectId: result.objectId,
+          functionDeclaration: '() => new Promise(() => {})',
+          awaitPromise: true,
+        })
+        .finally(() => {
+          assert.equal(guest.isDestroyed(), false, `${teardown}: the page is still going`);
+          cdp.releaseObject(guest, result.objectId);
+          assert.equal(attached, 0, `${teardown}: a release attaches nothing`);
+          again = settle(() => cdp.guestDebugger(guest));
+        });
+      const ended = settle(() => command);
+      await cdp.evaluate(guest, '1');
+      const destroyed = new Promise<void>((resolve) => guest.once('destroyed', () => resolve()));
+      if (teardown === 'close') void guest.executeJavaScript('window.close()').catch(() => undefined);
+      else popup.destroy();
+      await destroyed;
+      assert.equal((await ended).status, 'rejected', `${teardown}: the command ends with its page`);
+      assert.equal((await again)?.status, 'rejected', `${teardown}: no debugger for a page that goes`);
+    }
+
+    // Chromium reports the frames of a page that goes before it detaches its debugger.
+    {
+      const popup = await openPopup();
+      const guest = popup.webContents;
+      const page = guest.debugger;
+      await guest.loadURL(`http://127.0.0.1:${port}/`);
+      assert.ok(state.for(guest).cdpSessions.size > 0, 'the page has a frame of another site');
+      const outcomes: Promise<PromiseSettledResult<unknown>>[] = [];
+      await cdp.evaluate(guest, '1');
+      assert.equal(notes.get('page-call'), `${guest.id} Runtime.evaluate returned`);
+      assert.equal(notes.get('page-life'), `${guest.id} did-navigate`);
+      guest.once('render-view-deleted' as 'destroyed', () => {
+        assert.equal(guest.isDestroyed(), false);
+        assert.equal(page.isAttached(), true);
+        guest.setBackgroundThrottling(false);
+        guest.backgroundThrottling = false;
+        outcomes.push(
+          settle(() => guest.capturePage()),
+          settle(() => page.sendCommand('Page.captureScreenshot')),
+          settle(() => page.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }))
+        );
+      });
+      const destroyed = new Promise<void>((resolve) => guest.once('destroyed', () => resolve()));
+      popup.destroy();
+      await destroyed;
+      assert.equal(outcomes.length, 3, 'the page was still attached as it went');
+      for (const outcome of await Promise.all(outcomes)) assert.equal(outcome.status, 'rejected');
     }
 
     // A page that survives a detach is usable again on the next turn, and a
